@@ -618,16 +618,23 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
         </div>
         {autoplan.jlcaWarningDeg !== null && <p className="deformity-caution" role="note" data-testid="deformity-autoplan-jlca-warn">
           {t('deformity.autoplan.jlcaWarn', { angle: autoplan.jlcaWarningDeg.toFixed(1) })}</p>}
-        {leg.values.JLCA.value !== null && Math.abs(leg.values.JLCA.value) > 2 && <label className="deformity-check">
+        {leg.values.JLCA.value !== null && Math.abs(leg.values.JLCA.value) > autoplan.rules.jlcaNormalMax && <label className="deformity-check">
           <input type="checkbox" data-action="deformity-autoplan-jlca" checked={compensateJlca} onChange={event => setCompensateJlca(event.target.checked)} />
-          {t('deformity.autoplan.jlcaComp', { wbl: autoplan.effectiveWblPercent.toFixed(1) })}
+          {t('deformity.autoplan.jlcaComp', {
+            deg: (autoplan.rules.jlcaCompFactor * (Math.abs(leg.values.JLCA.value) - autoplan.rules.jlcaNormalMax)).toFixed(1),
+          })}
         </label>}
+        {autoplan.status === 'no_strategy_within_limits' && <p className="deformity-caution" role="note" data-testid="deformity-autoplan-no-limits">
+          {t('deformity.autoplan.noLimits')}</p>}
         {autoplan.borderline && <p className="deformity-autoplan-borderline" role="note" data-testid="deformity-autoplan-borderline">
           <span className="deformity-badge is-warn">{t('deformity.autoplan.borderline')}</span>
-          <span>{autoplan.status === 'aligned'
-            ? t('deformity.autoplan.borderlineAligned')
-            : autoplan.alternativeId
-              ? t('deformity.autoplan.borderlineWithAlt', { strategy: t(`deformity.autoplan.strategy.${autoplan.alternativeId}` as MessageKey) })
+          <span>{autoplan.stability && autoplan.alternativeId
+            ? t('deformity.autoplan.borderlineStabilityAlt', {
+              pct: Math.round(autoplan.stability.flipShare * 100),
+              strategy: t(`deformity.autoplan.strategy.${autoplan.alternativeId}` as MessageKey),
+            })
+            : autoplan.stability
+              ? t('deformity.autoplan.borderlineStability', { pct: Math.round(autoplan.stability.flipShare * 100) })
               : t('deformity.autoplan.borderlinePlain')}</span>
         </p>}
         {autoplan.status === 'aligned' ? <p className="deformity-note">{t('deformity.autoplan.aligned')}</p>
@@ -635,12 +642,14 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
             {autoplan.candidates.map(cand => {
               const post = cand.simulation.leg.values;
               const cutParts = cand.simulation.cuts.map(cs => `${t(`deformity.bone.${cs.osteotomy.bone}` as MessageKey)} ${cs.osteotomy.degrees.toFixed(1)}° ${t((cs.wedge ?? cs.osteotomy.wedge) === 'opening' ? 'deformity.hud.opening' : 'deformity.hud.closing')}`);
+              const widths = cand.simulation.cuts.map(cs => `${cs.boneWidth.toFixed(1)} ${leg.unit}`).join(' / ');
               const wedgePart = cand.postSigma?.wedge !== null && cand.postSigma?.wedge !== undefined
                 ? t('deformity.autoplan.wedgeSigma', { wedge: cand.totalWedge.toFixed(1), sigma: cand.postSigma.wedge.toFixed(1), unit: leg.unit })
                 : t('deformity.autoplan.wedgeTotal', { wedge: cand.totalWedge.toFixed(1), unit: leg.unit });
               const isAlternative = autoplan.borderline && autoplan.alternativeId === cand.id;
               return <button key={cand.id} type="button" className={`deformity-strategy${cand.recommended ? ' is-recommended' : ''}`}
                 data-action="deformity-autoplan-apply" data-strategy={cand.id} data-feasible={cand.feasible}
+                title={t('deformity.autoplan.wedgeWidthHint', { widths })}
                 onClick={() => applyStrategy(cand)}>
                 <span className="deformity-strategy-top">
                   <strong>{t(`deformity.autoplan.strategy.${cand.id}` as MessageKey)}</strong>
@@ -658,7 +667,11 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
                   wbl: post.WBL.value !== null ? post.WBL.value.toFixed(1) : '–',
                 })}</span>
                 {cand.violations.length > 0 && <span className="deformity-strategy-guards">
-                  {cand.violations.map(v => t(`deformity.autoplan.guard.${v.code}` as MessageKey, { value: v.value.toFixed(1), limit: v.limit.toFixed(0) })).join(' · ')}
+                  {cand.violations.map(v => {
+                    const value = v.value.toFixed(1) === v.limit.toFixed(1) ? v.value.toFixed(2) : v.value.toFixed(1);
+                    const limit = Number.isInteger(v.limit) ? v.limit.toFixed(0) : v.limit.toFixed(1);
+                    return t(`deformity.autoplan.guard.${v.code}` as MessageKey, { value, limit });
+                  }).join(' · ')}
                 </span>}
               </button>;
             })}

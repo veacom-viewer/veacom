@@ -2,8 +2,11 @@
 // Accepts either a saved `veacom.deformity-plan` v1 JSON (docs/deformity-labels.md) or a compact direct leg JSON on
 // stdin or as a file path, and writes deterministic `veacom.autoplan-result` v1 JSON to stdout.
 //
+// Coordinate note: `lateral` is a direction vector in image pixel space (the same space as `points`). For anisotropic
+// pixel spacing `mmPerPixel = [sx, sy]`, a physical unit vector `(lx, ly)` converts to image space as `[lx / sx, ly / sy]`.
+//
 // Usage:
-//   node tools/autoplan-cli.ts input.json [--target-wbl 62.5] [--compensate-jlca] [--plan-index 0] [--rules '{"jloMax":4}']
+//   node tools/autoplan-cli.ts input.json [--target-wbl 62.5] [--compensate-jlca] [--plan-index 0] [--rules '{"jloMax":5}']
 //   cat input.json | node tools/autoplan-cli.ts -
 //   node tools/autoplan-cli.ts --list-rules
 import fs from 'node:fs';
@@ -31,7 +34,9 @@ registerHooks({
 });
 
 const { coras, malalignmentTest } = await import('../src/imaging/deformity/analysis.ts');
-const { AUTOPLAN_RULE_SPECS, WBL_PRESET_SPECS, autoPlanOsteotomy } = await import('../src/imaging/deformity/autoplan.ts');
+const {
+  AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, WBL_PRESET_SPECS, autoPlanOsteotomy,
+} = await import('../src/imaging/deformity/autoplan.ts');
 const { LANDMARKS } = await import('../src/imaging/deformity/landmarks.ts');
 const { lateralOnImage, measureLeg } = await import('../src/imaging/deformity/measure.ts');
 
@@ -41,6 +46,7 @@ export const AUTOPLAN_CLI_VERSION = 1;
 interface DirectLegJson {
   side: Side;
   mmPerPixel?: [number, number] | null;
+  /** Direction pointing laterally in image pixel space (same coordinate space as `points`). */
   lateral?: [number, number] | null;
   patientOrientation?: [string, string];
   patientRight?: 'left' | 'right';
@@ -151,7 +157,8 @@ export function runAutoPlanJson(
   return {
     schema: AUTOPLAN_CLI_SCHEMA,
     version: AUTOPLAN_CLI_VERSION,
-    notice: 'Research planning aid only: verify all landmarks, angles and cuts clinically.',
+    rulesVersion: plan.rulesVersion,
+    notice: 'Research planning aid only: shows which geometry fits the chosen target if an osteotomy is indicated. Verify all landmarks, angles and cuts clinically.',
     side: input.side,
     mmPerPixel: input.mmPerPixel,
     unit: leg.unit,
@@ -163,19 +170,22 @@ export function runAutoPlanJson(
       tibia: legCora.tibia ? { point: legCora.tibia.point, magnitude: legCora.tibia.magnitude, level: legCora.tibia.level, bisector: legCora.tibia.bisector } : null,
     },
     autoplan: {
+      rulesVersion: plan.rulesVersion,
       status: plan.status,
       ...(plan.missing ? { missing: plan.missing } : {}),
       deformity: plan.deformity,
+      correctionDirection: plan.correctionDirection,
       origin: plan.origin,
       targetWblPercent: plan.targetWblPercent,
-      effectiveWblPercent: plan.effectiveWblPercent,
+      jlcaReductionDeg: plan.jlcaReductionDeg,
       jlcaWarningDeg: plan.jlcaWarningDeg,
       limits: plan.limits,
       rules: plan.rules,
       metricSigma: plan.metricSigma,
+      stability: plan.stability,
       borderline: plan.borderline,
       alternativeId: plan.alternativeId,
-      borderlineReasons: plan.borderlineReasons,
+      why: plan.why,
       recommendedId: plan.recommendedId,
       candidates: plan.candidates.map(c => ({
         id: c.id,
@@ -183,6 +193,7 @@ export function runAutoPlanJson(
         feasible: c.feasible,
         maxAngle: c.maxAngle,
         totalWedge: c.totalWedge,
+        wedgeApproximate: c.wedgeApproximate,
         jloAfter: c.jloAfter,
         lengthChange: c.simulation.lengthChange,
         violations: c.violations,
@@ -195,6 +206,8 @@ export function runAutoPlanJson(
           degrees: cs.osteotomy.degrees,
           direction: cs.osteotomy.direction,
           wedgeHeight: cs.wedgeHeight,
+          wedgeHeightApproximate: c.wedgeApproximate,
+          assumedBoneWidth: cs.boneWidth,
           boneWidth: cs.boneWidth,
         })),
         postValues: valuesOf(c.simulation.leg),
@@ -214,7 +227,7 @@ function main() {
     else if (arg === '--plan-index') overrides.planIndex = Number(args[++i]);
     else if (arg === '--rules' || arg === '--limits') overrides.rules = { ...overrides.rules, ...(JSON.parse(args[++i]) as Partial<AutoPlanRules>) };
     else if (arg === '--list-rules') {
-      process.stdout.write(`${JSON.stringify({ rules: AUTOPLAN_RULE_SPECS, wblPresets: WBL_PRESET_SPECS }, null, 2)}\n`);
+      process.stdout.write(`${JSON.stringify({ rulesVersion: AUTOPLAN_RULES_VERSION, rules: AUTOPLAN_RULE_SPECS, wblPresets: WBL_PRESET_SPECS }, null, 2)}\n`);
       return;
     } else if (arg === '--help' || arg === '-h') {
       process.stdout.write('Usage: node tools/autoplan-cli.ts [input.json|-] [--target-wbl N] [--compensate-jlca] [--plan-index N] [--rules JSON] [--list-rules]\n');

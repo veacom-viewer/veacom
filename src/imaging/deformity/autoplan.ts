@@ -1,11 +1,13 @@
 // Automated coronal-plane osteotomy strategy analysis and pre-planning (Paley 2002; Nakayama 2018; Schröter 2019;
-// Feucht 2021). All numerical thresholds and their sources live in autoplanRules.ts and are surgeon-editable.
+// Feucht 2021). Every numerical threshold and geometric parameter lives as sourced data in autoplanRules.ts and can be
+// edited by the surgeon.
 //
 // Pure float64 geometry, no DOM: given a measured leg, optional per-landmark uncertainty (sigmaMm), and a target
 // weight-bearing line (WBL %), evaluates single tibial (HTO), single femoral (DFO), double-level (DLO: DFO + HTO)
-// and mid-shaft CORA strategies, checks standing knee joint-line obliquity (KJLO) and joint orientation guardrails,
-// propagates landmark uncertainty, and returns borderline flags with an explicit alternative when near a threshold.
-import type { Cora } from './analysis';
+// and mid-shaft CORA strategies, applies an explicit ordered surgeon-readable rule list (no magic weights), reports
+// `no_strategy_within_limits` with `recommendedId: null` when nothing meets the guardrails, and runs deterministic
+// Monte Carlo landmark perturbation when `sigmaMm` is supplied to quantify strategy stability and post-op uncertainty.
+import { coras, type Cora } from './analysis';
 import type { LandmarkName } from './landmarks';
 import { type Landmarks, type Leg, type LegInput, measureLeg, toImage, toPlane } from './measure';
 import { NORMALS } from './normals';
@@ -13,13 +15,13 @@ import {
   coraCut, fragmentFor, type MultiSimulation, type Osteotomy, simulateMany, solveAngleMany, type Target,
 } from './osteotomy';
 import {
-  AUTOPLAN_RULE_SPECS, type AutoPlanLimits, type AutoPlanRules, DEFAULT_AUTOPLAN_LIMITS,
+  AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, type AutoPlanLimits, type AutoPlanRules, DEFAULT_AUTOPLAN_LIMITS,
   DEFAULT_AUTOPLAN_RULES, WBL_PRESETS, WBL_PRESET_SPECS,
 } from './autoplanRules';
 import { acrossAxis, add, distance, dot, midpoint, type Point, rotate, scale, signedAngle, sub, unit } from './plane';
 
 export {
-  AUTOPLAN_RULE_SPECS, DEFAULT_AUTOPLAN_LIMITS, DEFAULT_AUTOPLAN_RULES, WBL_PRESETS, WBL_PRESET_SPECS,
+  AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, DEFAULT_AUTOPLAN_LIMITS, DEFAULT_AUTOPLAN_RULES, WBL_PRESETS, WBL_PRESET_SPECS,
   type AutoPlanLimits, type AutoPlanRules,
 };
 
@@ -48,24 +50,35 @@ export interface CandidateSigma {
   mLDFA: number | null;
   MPTA: number | null;
   KJLO: number | null;
+  degrees: number | null;
   wedge: number | null;
 }
 
-export type BorderlineCode = GuardCode | 'strategy_close' | 'alignment_threshold';
+export type DecisionOutcome = StrategyId | 'aligned' | 'no_strategy_within_limits';
 
-export interface BorderlineReason {
-  code: BorderlineCode;
-  candidateId: StrategyId | null;
-  /** Signed or unsigned distance from the relevant threshold or runner-up, in degrees or %. */
-  margin: number;
-  /** Effective 1-sigma or rule margin against which the boundary was tested. */
-  uncertainty: number;
+export interface DecisionStability {
+  samples: number;
+  /** Fraction of perturbed runs that kept the baseline outcome (0..1). */
+  agreementShare: number;
+  /** Fraction of perturbed runs where the outcome changed (0..1). */
+  flipShare: number;
+  /** Most frequent alternative outcome across perturbed runs, or null if 100% stable. */
+  alternativeOutcome: DecisionOutcome | null;
+  /** Share of perturbed runs landing on `alternativeOutcome` (0..1). */
+  alternativeShare: number;
+  /** Outcome distribution across all `samples` perturbed runs. */
+  outcomeShares: Partial<Record<DecisionOutcome, number>>;
+}
+
+export interface DecisionStep {
+  rule: string;
+  summary: string;
 }
 
 export interface AutoPlanOptions {
-  /** Target weight-bearing line crossing on tibial plateau, % from medial edge (default: 62.5 varus, 50 valgus). */
+  /** Target weight-bearing line crossing on tibial plateau, % from medial edge (default: 62.5 varus, 50 neutral/valgus). */
   targetWblPercent?: number;
-  /** Reduce bony correction for excess intra-articular JLCA above 2°. */
+  /** Subtract optional soft-tissue JLCA angular reduction directly from bony cut angle. */
   compensateJlca?: boolean;
   /** Optional per-landmark 1-sigma uncertainty (σ_x, σ_y) in millimetres (e.g. from Stage B v3 RLE sigmaMm). */
   sigmaMm?: LandmarkSigma;
@@ -81,45 +94,56 @@ export interface StrategyCandidate {
   simulation: MultiSimulation;
   /** Predicted standing knee joint-line obliquity after correction, degrees (positive = lateral downward slope). */
   jloAfter: number | null;
-  /** Maximum single-cut correction angle among this strategy's cuts, degrees. */
+  /** Maximum single-cut correction angle among this strategy's cuts, degrees (primary planning output). */
   maxAngle: number;
-  /** Sum of wedge base heights across all cuts in plane units (mm, or px uncalibrated). */
+  /** Sum of approximate wedge base heights across all cuts in plane units (mm, or px uncalibrated). */
   totalWedge: number;
+  /** True for default metaphyseal auto-cuts whose cortex width is inferred from joint-line ratios until marked. */
+  wedgeApproximate: boolean;
   violations: GuardViolation[];
   feasible: boolean;
   recommended: boolean;
-  /** Propagated 1-sigma uncertainty of post-op alignment and wedge height when `sigmaMm` is supplied; null otherwise. */
+  /** Empirical 1-sigma uncertainty of post-op values across Monte Carlo draws when `sigmaMm` is supplied; null otherwise. */
   postSigma: CandidateSigma | null;
 }
 
 export type AutoPlanMissing = 'landmarks' | 'side' | 'axis';
 
 export interface AutoPlanResult {
-  status: 'ready' | 'aligned' | 'unavailable';
+  rulesVersion: string;
+  status: 'ready' | 'aligned' | 'no_strategy_within_limits' | 'unavailable';
   missing?: AutoPlanMissing;
+  /** Pre-op coronal mechanical deformity from HKA alone (never derived from target WBL). */
   deformity: 'varus' | 'valgus' | 'neutral';
+  /** Direction the osteotomy turns the distal segment to reach `targetWblPercent`. */
+  correctionDirection: 'valgus' | 'varus' | 'none';
   origin: 'tibia' | 'femur' | 'combined' | 'intra_articular' | 'diaphyseal' | 'none';
   targetWblPercent: number;
-  effectiveWblPercent: number;
+  /** Exact angular bony reduction subtracted when `compensateJlca` is active, in degrees (0 when inactive). */
+  jlcaReductionDeg: number;
   jlcaWarningDeg: number | null;
   jloBefore: number | null;
   limits: AutoPlanLimits;
   rules: AutoPlanRules;
-  /** Propagated 1-sigma uncertainty of pre-op alignment metrics when `sigmaMm` is supplied; null otherwise. */
+  /** Analytic central-difference 1-sigma uncertainty of pre-op metrics when `sigmaMm` is supplied; null otherwise. */
   metricSigma: MetricSigma | null;
-  /** True when the recommended strategy or aligned verdict sits within measurement uncertainty of a threshold. */
+  /** Seeded Monte Carlo stability summary when `sigmaMm` is supplied; null otherwise. */
+  stability: DecisionStability | null;
+  /** True when `stability.flipShare >= rules.borderlineFlipThreshold` (requires `sigmaMm`). */
   borderline: boolean;
-  /** Runner-up strategy to inspect alongside the top recommendation when `borderline` is true. */
+  /** Most frequent alternative strategy in Monte Carlo perturbation when `borderline` is true, else null. */
   alternativeId: StrategyId | null;
-  borderlineReasons: BorderlineReason[];
+  /** Ordered surgeon-readable decision trace explaining how the outcome was reached. */
+  why: DecisionStep[];
   candidates: StrategyCandidate[];
   recommendedId: StrategyId | null;
 }
 
 /**
  * Standing knee joint-line obliquity (KJLO) relative to the film's transverse horizontal, in degrees
- * (Nakayama et al., KSSTA 2018; Park et al., AJSM 2021). Positive when the tibial plateau slopes downward laterally
- * (medial edge higher, the direction induced by medial opening-wedge HTO); negative when sloping downward medially.
+ * (Nakayama et al., KSSTA 2018, DOI 10.1007/s00167-017-4680-x). Positive when the tibial plateau slopes downward
+ * laterally (medial edge higher, the direction induced by medial opening-wedge HTO); negative when sloping downward
+ * medially.
  */
 export function kneeJointLineObliquity(
   leg: Leg,
@@ -172,16 +196,17 @@ export function simulatedKneeJointLineObliquity(
   return Math.atan2(dot(standingPlateau, down), dot(standingPlateau, lat)) * 180 / Math.PI;
 }
 
-export function defaultTargetWbl(leg: Leg): number {
+export function defaultTargetWbl(leg: Leg, rules: AutoPlanRules = DEFAULT_AUTOPLAN_RULES): number {
   const hka = leg.values.HKA.value;
-  if (hka !== null && hka > 1.5) return 62.5;
-  return 50;
+  if (hka !== null && hka > rules.defaultVarusHkaMin) return rules.defaultVarusTargetWbl;
+  return rules.defaultNeutralTargetWbl;
 }
 
 const PROPAGATED_LANDMARKS: readonly LandmarkName[] = [
-  'femoralHeadContour', 'kneeCentre', 'ankleCentre',
+  'femoralHeadContour', 'greaterTrochanterTip', 'kneeCentre', 'ankleCentre',
   'femoralCondyleMedial', 'femoralCondyleLateral',
   'tibialPlateauMedial', 'tibialPlateauLateral',
+  'plafondMedial', 'plafondLateral',
 ];
 
 function shiftLandmarkPoints(
@@ -257,86 +282,46 @@ export function propagateMetricSigma(
   };
 }
 
-/**
- * Propagates per-landmark uncertainty onto a strategy's simulated post-op mLDFA, MPTA, KJLO and wedge height.
- * Uses local finite-difference derivatives with respect to each cut's angle (±0.5°) to fold pre-op WBL/HKA
- * uncertainty through the target-WBL angle solver into post-op joint orientation and cortex wedge uncertainty.
- */
-function propagateCandidateSigma(
-  cand: StrategyCandidate,
-  input: LegInput,
-  before: Leg,
-  metricSigma: MetricSigma | null,
-  rules: AutoPlanRules,
-): CandidateSigma | null {
-  if (!metricSigma) return null;
-  const cuts = cand.cuts;
-  const hDeg = 0.5;
-  const lastIdx = cuts.length - 1;
-  const bump = (idx: number, delta: number) => {
-    const tweaked = cuts.map((c, i) => i === idx ? { ...c, degrees: Math.max(0, c.degrees + delta) } : c);
-    const sim = simulateMany(input, before, tweaked);
-    if (!sim) return null;
-    const jlo = simulatedKneeJointLineObliquity(before, sim.leg, input.mmPerPixel, input.lateral);
-    return {
-      wbl: sim.leg.values.WBL.value,
-      mpta: sim.leg.values.MPTA.value,
-      mldfa: sim.leg.values.mLDFA.value,
-      jlo,
-      wedge: sim.cuts.reduce((s, cs) => s + cs.wedgeHeight, 0),
-    };
+/** Deterministic Mulberry32 PRNG + Box-Muller standard normal sampler for reproducible Monte Carlo stability. */
+function makeGaussianRng(seed: number): () => number {
+  let state = seed >>> 0;
+  let spare: number | null = null;
+  const uniform = () => {
+    state = (state + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-
-  const plus = bump(lastIdx, hDeg);
-  const minus = bump(lastIdx, -hDeg);
-  const deriv = (a: number | null | undefined, b: number | null | undefined) => (
-    a !== null && a !== undefined && b !== null && b !== undefined ? (a - b) / (2 * hDeg) : null
-  );
-  const dWbl = deriv(plus?.wbl, minus?.wbl);
-  const dMpta = deriv(plus?.mpta, minus?.mpta) ?? 0;
-  const dMldfa = deriv(plus?.mldfa, minus?.mldfa) ?? 0;
-  const dJlo = deriv(plus?.jlo, minus?.jlo) ?? 0;
-  const dWedge = deriv(plus?.wedge, minus?.wedge);
-
-  const wblSlope = dWbl !== null && Math.abs(dWbl) > 0.25 ? Math.abs(dWbl) : rules.wblPercentPerDegHka;
-  const sigmaThetaWbl = metricSigma.WBL !== null ? metricSigma.WBL / wblSlope : metricSigma.HKA;
-  const quad = (a: number | null, b: number | null) => {
-    if (a === null && b === null) return null;
-    return Math.hypot(a ?? 0, b ?? 0);
+  return () => {
+    if (spare !== null) {
+      const out = spare;
+      spare = null;
+      return out;
+    }
+    const u1 = Math.max(1e-12, uniform());
+    const u2 = uniform();
+    const r = Math.sqrt(-2 * Math.log(u1));
+    const theta = 2 * Math.PI * u2;
+    spare = r * Math.sin(theta);
+    return r * Math.cos(theta);
   };
+}
 
-  if (cand.id === 'dlo' && cuts.length === 2) {
-    // Femoral cut solves to mLDFA target (carries mLDFA uncertainty); tibial cut absorbs remaining WBL + femoral shift.
-    const sigmaFem = metricSigma.mLDFA ?? 0;
-    const sigmaTib = sigmaThetaWbl !== null ? Math.hypot(sigmaThetaWbl, sigmaFem) : null;
-    const wFem = cand.simulation.cuts[0]?.boneWidth ?? 0;
-    const wTib = cand.simulation.cuts[1]?.boneWidth ?? 0;
-    const wedge = sigmaTib !== null
-      ? Math.hypot(wFem * sigmaFem * Math.PI / 180, wTib * sigmaTib * Math.PI / 180)
-      : null;
-    return {
-      mLDFA: metricSigma.mLDFA,
-      MPTA: sigmaTib !== null ? quad(metricSigma.MPTA, Math.abs(dMpta) * sigmaTib) : metricSigma.MPTA,
-      KJLO: sigmaTib !== null ? quad(metricSigma.KJLO, Math.abs(dJlo) * sigmaTib) : metricSigma.KJLO,
-      wedge,
-    };
-  }
-
-  const sigmaTheta = sigmaThetaWbl;
-  const totalWidth = cand.simulation.cuts.reduce((sum, cs) => sum + cs.boneWidth, 0);
-  const wedgePerDeg = dWedge !== null && Math.abs(dWedge) > 1e-4 ? Math.abs(dWedge) : totalWidth * Math.PI / 180;
-  return {
-    mLDFA: sigmaTheta !== null ? quad(metricSigma.mLDFA, Math.abs(dMldfa) * sigmaTheta) : metricSigma.mLDFA,
-    MPTA: sigmaTheta !== null ? quad(metricSigma.MPTA, Math.abs(dMpta) * sigmaTheta) : metricSigma.MPTA,
-    KJLO: sigmaTheta !== null ? quad(metricSigma.KJLO, Math.abs(dJlo) * sigmaTheta) : metricSigma.KJLO,
-    wedge: sigmaTheta !== null && wedgePerDeg > 0 ? wedgePerDeg * sigmaTheta : null,
-  };
+function sampleSd(values: readonly number[]): number | null {
+  if (values.length < 2) return null;
+  let mean = 0;
+  for (const v of values) mean += v;
+  mean /= values.length;
+  let sq = 0;
+  for (const v of values) sq += (v - mean) ** 2;
+  return Math.sqrt(sq / (values.length - 1));
 }
 
 function metaphysealFrame(
   bone: 'femur' | 'tibia',
   leg: Leg,
   input: LegInput,
+  rules: AutoPlanRules,
 ): { top: Point; bottom: Point; axis: Point; lateral: Point; boneLen: number; jointWidth: number; k: number } | null {
   const mm = input.mmPerPixel;
   const topImg = bone === 'femur' ? leg.hip?.centre : leg.knee;
@@ -352,7 +337,7 @@ function metaphysealFrame(
   const boneLen = distance(top, bottom);
   const jointWidth = distance(toPlane(jointLine[0], mm), toPlane(jointLine[1], mm));
   if (!(boneLen > 1e-6) || !(jointWidth > 1e-6)) return null;
-  const k = mm ? 1 : boneLen / (bone === 'femur' ? 430 : 380);
+  const k = mm ? 1 : boneLen / (bone === 'femur' ? rules.uncalibratedFemurMm : rules.uncalibratedTibiaMm);
   return { top, bottom, axis, lateral, boneLen, jointWidth, k };
 }
 
@@ -362,17 +347,17 @@ function buildTibialCut(
   direction: 'valgus' | 'varus',
   rules: AutoPlanRules,
 ): Osteotomy | null {
-  const frame = metaphysealFrame('tibia', leg, input);
+  const frame = metaphysealFrame('tibia', leg, input, rules);
   if (!frame || !leg.tibialLine) return null;
   const mm = input.mmPerPixel;
   const p0 = toPlane(leg.tibialLine[0], mm), p1 = toPlane(leg.tibialLine[1], mm);
   const medialEdge = dot(sub(p1, p0), frame.lateral) >= 0 ? p0 : p1;
   const lateralEdge = medialEdge === p0 ? p1 : p0;
   const plateauMid = midpoint(medialEdge, lateralEdge);
-  const halfSpan = Math.max(frame.jointWidth * rules.tibiaHalfSpanRatio, 20 * frame.k);
-  const hingeInset = Math.min(rules.hingeInsetMm * frame.k, halfSpan * 0.2);
-  const medialDrop = Math.min(rules.tibiaMedialDropMm * frame.k, frame.boneLen * 0.12);
-  const lateralDrop = Math.min(rules.tibiaLateralDropMm * frame.k, frame.boneLen * 0.06);
+  const halfSpan = Math.max(frame.jointWidth * rules.tibiaHalfSpanRatio, rules.minHalfSpanMm * frame.k);
+  const hingeInset = Math.min(rules.hingeInsetMm * frame.k, halfSpan * rules.hingeInsetMaxRatio);
+  const medialDrop = Math.min(rules.tibiaMedialDropMm * frame.k, frame.boneLen * rules.cortexDropMaxBoneRatio);
+  const lateralDrop = Math.min(rules.tibiaLateralDropMm * frame.k, frame.boneLen * rules.tibiaHingeDropMaxBoneRatio);
 
   const medialCortex = add(add(plateauMid, scale(frame.lateral, -halfSpan)), scale(frame.axis, medialDrop));
   const lateralHinge = add(add(plateauMid, scale(frame.lateral, halfSpan - hingeInset)), scale(frame.axis, lateralDrop));
@@ -393,15 +378,15 @@ function buildFemoralCut(
   direction: 'valgus' | 'varus',
   rules: AutoPlanRules,
 ): Osteotomy | null {
-  const frame = metaphysealFrame('femur', leg, input);
+  const frame = metaphysealFrame('femur', leg, input, rules);
   if (!frame || !leg.femoralLine) return null;
   const mm = input.mmPerPixel;
   const p0 = toPlane(leg.femoralLine[0], mm), p1 = toPlane(leg.femoralLine[1], mm);
   const condyleMid = midpoint(p0, p1);
-  const halfSpan = Math.max(frame.jointWidth * rules.femurHalfSpanRatio, 20 * frame.k);
-  const hingeInset = Math.min(rules.hingeInsetMm * frame.k, halfSpan * 0.2);
-  const cortexRise = Math.min(rules.femurCortexRiseMm * frame.k, frame.boneLen * 0.12);
-  const hingeRise = Math.min(rules.femurHingeRiseMm * frame.k, frame.boneLen * 0.08);
+  const halfSpan = Math.max(frame.jointWidth * rules.femurHalfSpanRatio, rules.minHalfSpanMm * frame.k);
+  const hingeInset = Math.min(rules.hingeInsetMm * frame.k, halfSpan * rules.hingeInsetMaxRatio);
+  const cortexRise = Math.min(rules.femurCortexRiseMm * frame.k, frame.boneLen * rules.cortexDropMaxBoneRatio);
+  const hingeRise = Math.min(rules.femurHingeRiseMm * frame.k, frame.boneLen * rules.femurHingeRiseMaxBoneRatio);
   const prox = scale(frame.axis, -1);
 
   const isValgusCorrection = direction === 'valgus';
@@ -419,22 +404,45 @@ function buildFemoralCut(
   };
 }
 
+/**
+ * Checks post-op guardrails on the bones operated on by `cuts`, plus standing KJLO and single-cut angle cap.
+ * An untouched bone's pre-op deformity is handled explicitly by the ordered origin rules, never as a hidden guard
+ * violation on a single-level cut that does not touch that bone.
+ */
 function checkGuards(
   sim: MultiSimulation,
   jloAfter: number | null,
   limits: AutoPlanLimits,
 ): GuardViolation[] {
   const violations: GuardViolation[] = [];
+  const touchesTibia = sim.cuts.some(c => c.osteotomy.bone === 'tibia');
+  const touchesFemur = sim.cuts.some(c => c.osteotomy.bone === 'femur');
   const mpta = sim.leg.values.MPTA.value;
   const mldfa = sim.leg.values.mLDFA.value;
-  if (mpta !== null && mpta > limits.mptaMax + 1e-4) violations.push({ code: 'mpta_high', value: mpta, limit: limits.mptaMax });
-  if (mpta !== null && mpta < limits.mptaMin - 1e-4) violations.push({ code: 'mpta_low', value: mpta, limit: limits.mptaMin });
-  if (mldfa !== null && mldfa < limits.mldfaMin - 1e-4) violations.push({ code: 'mldfa_low', value: mldfa, limit: limits.mldfaMin });
-  if (mldfa !== null && mldfa > limits.mldfaMax + 1e-4) violations.push({ code: 'mldfa_high', value: mldfa, limit: limits.mldfaMax });
-  if (jloAfter !== null && Math.abs(jloAfter) > limits.jloMax + 1e-4) violations.push({ code: 'jlo_high', value: Math.abs(jloAfter), limit: limits.jloMax });
+  if (touchesTibia && mpta !== null) {
+    if (mpta > limits.mptaMax + 1e-4) violations.push({ code: 'mpta_high', value: mpta, limit: limits.mptaMax });
+    if (mpta < limits.mptaMin - 1e-4) violations.push({ code: 'mpta_low', value: mpta, limit: limits.mptaMin });
+  }
+  if (touchesFemur && mldfa !== null) {
+    if (mldfa < limits.mldfaMin - 1e-4) violations.push({ code: 'mldfa_low', value: mldfa, limit: limits.mldfaMin });
+    if (mldfa > limits.mldfaMax + 1e-4) violations.push({ code: 'mldfa_high', value: mldfa, limit: limits.mldfaMax });
+  }
+  if (jloAfter !== null && Math.abs(jloAfter) > limits.jloMax + 1e-4) {
+    violations.push({ code: 'jlo_high', value: Math.abs(jloAfter), limit: limits.jloMax });
+  }
   const maxAngle = sim.cuts.reduce((best, c) => Math.max(best, c.osteotomy.degrees), 0);
-  if (maxAngle > limits.maxSingleAngle + 1e-4) violations.push({ code: 'angle_large', value: maxAngle, limit: limits.maxSingleAngle });
+  if (maxAngle > limits.maxSingleAngle + 1e-4) {
+    violations.push({ code: 'angle_large', value: maxAngle, limit: limits.maxSingleAngle });
+  }
   return violations;
+}
+
+function maxViolationExcess(cand: StrategyCandidate): number {
+  return cand.violations.reduce((worst, v) => Math.max(worst, Math.abs(v.value - v.limit)), 0);
+}
+
+function sumViolationExcess(cand: StrategyCandidate): number {
+  return cand.violations.reduce((sum, v) => sum + Math.abs(v.value - v.limit), 0);
 }
 
 function evaluateCandidate(
@@ -443,8 +451,6 @@ function evaluateCandidate(
   input: LegInput,
   before: Leg,
   limits: AutoPlanLimits,
-  rules: AutoPlanRules,
-  metricSigma: MetricSigma | null,
 ): StrategyCandidate | null {
   const simulation = simulateMany(input, before, cuts);
   if (!simulation) return null;
@@ -452,141 +458,498 @@ function evaluateCandidate(
   const violations = checkGuards(simulation, jloAfter, limits);
   const maxAngle = simulation.cuts.reduce((best, c) => Math.max(best, c.osteotomy.degrees), 0);
   const totalWedge = simulation.cuts.reduce((sum, c) => sum + c.wedgeHeight, 0);
-  const cand: StrategyCandidate = {
-    id, cuts, simulation, jloAfter, maxAngle, totalWedge, violations,
+  return {
+    id, cuts, simulation, jloAfter, maxAngle, totalWedge,
+    wedgeApproximate: true,
+    violations,
     feasible: violations.length === 0,
     recommended: false,
     postSigma: null,
   };
-  cand.postSigma = propagateCandidateSigma(cand, input, before, metricSigma, rules);
-  return cand;
-}
-
-function effectiveTargetWbl(
-  leg: Leg,
-  requestedWbl: number,
-  compensateJlca: boolean,
-  rules: AutoPlanRules,
-): { effectiveWbl: number; jlcaWarningDeg: number | null } {
-  const jlca = leg.values.JLCA.value;
-  if (jlca === null) return { effectiveWbl: requestedWbl, jlcaWarningDeg: null };
-  const absJlca = Math.abs(jlca);
-  const jlcaWarningDeg = absJlca > rules.jlcaWarningMin ? absJlca : null;
-  if (!compensateJlca || absJlca <= NORMALS.JLCA.high) return { effectiveWbl: requestedWbl, jlcaWarningDeg };
-  const excessDeg = absJlca - NORMALS.JLCA.high;
-  const bonyReductionDeg = rules.jlcaCompFactor * excessDeg;
-  const sign = jlca > 0 ? -1 : 1;
-  const shifted = requestedWbl + sign * bonyReductionDeg * rules.wblPercentPerDegHka;
-  return { effectiveWbl: Math.max(30, Math.min(75, Number(shifted.toFixed(1)))), jlcaWarningDeg };
-}
-
-function classifyOrigin(
-  leg: Leg,
-  cora: { femur: Cora | null; tibia: Cora | null },
-  deformity: 'varus' | 'valgus' | 'neutral',
-  rules: AutoPlanRules,
-): AutoPlanResult['origin'] {
-  if (deformity === 'neutral') return 'none';
-  const mldfa = leg.values.mLDFA.value;
-  const mpta = leg.values.MPTA.value;
-  const jlca = leg.values.JLCA.value;
-  const inShaft = (c: Cora | null) => Boolean(c && c.magnitude >= rules.coraMinDeg && c.level >= rules.coraLevelMin && c.level <= rules.coraLevelMax);
-  const femurCorMid = inShaft(cora.femur);
-  const tibiaCorMid = inShaft(cora.tibia);
-  const femurOff = mldfa !== null && (deformity === 'varus' ? mldfa > NORMALS.mLDFA.high + 1e-4 : mldfa < NORMALS.mLDFA.low - 1e-4);
-  const tibiaOff = mpta !== null && (deformity === 'varus' ? mpta < NORMALS.MPTA.low - 1e-4 : mpta > NORMALS.MPTA.high + 1e-4);
-  if (femurOff && tibiaOff) return 'combined';
-  if ((femurCorMid || tibiaCorMid) && !tibiaOff && !femurOff) return 'diaphyseal';
-  if (femurOff) return 'femur';
-  if (tibiaOff) return 'tibia';
-  if (jlca !== null && Math.abs(jlca) > NORMALS.JLCA.high) return 'intra_articular';
-  if (femurCorMid || tibiaCorMid) return 'diaphyseal';
-  return deformity === 'varus' ? 'tibia' : 'femur';
 }
 
 /**
- * Evaluates whether the top recommendation (or runner-up) sits within measurement uncertainty of a guardrail or
- * decision flip, returning structured reasons and the alternative strategy to inspect alongside it.
+ * Exact angular JLCA soft-tissue reduction (degrees) when `compensateJlca` is active:
+ * subtracts `jlcaCompFactor * (|JLCA| - jlcaNormalMax)` from the bony correction angle when JLCA converges in the
+ * same sense as the deformity (medial convergence JLCA > 2° under valgus-producing correction, or lateral convergence
+ * JLCA < -2° under varus-producing correction).
  */
-function assessBorderline(
-  candidates: readonly StrategyCandidate[],
-  scores: readonly number[],
+function jlcaAngularReduction(
+  leg: Leg,
+  correctionDir: 'valgus' | 'varus',
+  compensateJlca: boolean,
+  rules: AutoPlanRules,
+): { reductionDeg: number; warningDeg: number | null } {
+  const jlca = leg.values.JLCA.value;
+  if (jlca === null) return { reductionDeg: 0, warningDeg: null };
+  const absJlca = Math.abs(jlca);
+  const warningDeg = absJlca > rules.jlcaWarningMin ? absJlca : null;
+  if (!compensateJlca || absJlca <= rules.jlcaNormalMax) return { reductionDeg: 0, warningDeg };
+  const alignedWithDeformity = (correctionDir === 'valgus' && jlca > 0) || (correctionDir === 'varus' && jlca < 0);
+  if (!alignedWithDeformity) return { reductionDeg: 0, warningDeg };
+  const reductionDeg = Number((rules.jlcaCompFactor * (absJlca - rules.jlcaNormalMax)).toFixed(2));
+  return { reductionDeg, warningDeg };
+}
+
+function dloFemoralGoals(correctionDir: 'valgus' | 'varus', limits: AutoPlanLimits, rules: AutoPlanRules): number[] {
+  const lo = limits.mldfaMin + rules.dloGuardMarginDeg;
+  const hi = limits.mldfaMax - rules.dloGuardMarginDeg;
+  if (lo > hi) return [Number(((limits.mldfaMin + limits.mldfaMax) / 2).toFixed(2))];
+  const step = Math.max(0.25, rules.dloFemoralGoalStepDeg);
+  const ideal = Math.max(lo, Math.min(hi, rules.dloFemoralIdealDeg));
+  const goals: number[] = [Number(ideal.toFixed(2))];
+  const sign = correctionDir === 'valgus' ? -1 : 1;
+  for (let g = ideal + sign * step; sign < 0 ? g >= lo - 1e-6 : g <= hi + 1e-6; g += sign * step) {
+    goals.push(Number(Math.max(lo, Math.min(hi, g)).toFixed(2)));
+  }
+  const bound = Number((sign < 0 ? lo : hi).toFixed(2));
+  if (!goals.some(g => Math.abs(g - bound) < 0.05)) goals.push(bound);
+  return goals;
+}
+
+/** Lexicographic comparator for two DLO solutions (zero arbitrary weights). */
+function dloBetter(a: StrategyCandidate, b: StrategyCandidate): boolean {
+  if (a.feasible !== b.feasible) return a.feasible;
+  if (a.violations.length !== b.violations.length) return a.violations.length < b.violations.length;
+  const exDiff = sumViolationExcess(a) - sumViolationExcess(b);
+  if (Math.abs(exDiff) > 0.05) return exDiff < 0;
+  const jloDiff = Math.abs(a.jloAfter ?? 0) - Math.abs(b.jloAfter ?? 0);
+  if (Math.abs(jloDiff) > 0.15) return jloDiff < 0;
+  const dev = (c: StrategyCandidate) => Math.abs((c.simulation.leg.values.MPTA.value ?? NORMALS.MPTA.typical) - NORMALS.MPTA.typical)
+    + Math.abs((c.simulation.leg.values.mLDFA.value ?? NORMALS.mLDFA.typical) - NORMALS.mLDFA.typical);
+  return dev(a) < dev(b);
+}
+
+interface CorePlan {
+  status: 'ready' | 'aligned' | 'no_strategy_within_limits' | 'unavailable';
+  missing?: AutoPlanMissing;
+  deformity: 'varus' | 'valgus' | 'neutral';
+  correctionDirection: 'valgus' | 'varus' | 'none';
+  origin: 'tibia' | 'femur' | 'combined' | 'intra_articular' | 'diaphyseal' | 'none';
+  targetWblPercent: number;
+  jlcaReductionDeg: number;
+  jlcaWarningDeg: number | null;
+  jloBefore: number | null;
+  why: DecisionStep[];
+  candidates: StrategyCandidate[];
+  recommendedId: StrategyId | null;
+}
+
+/** Core deterministic rule-based planner without Monte Carlo wrapper (called once at baseline and N times under σ). */
+function runCorePlan(
+  input: LegInput,
+  leg: Leg,
+  cora: { femur: Cora | null; tibia: Cora | null },
+  requestedWbl: number,
+  compensateJlca: boolean,
   limits: AutoPlanLimits,
   rules: AutoPlanRules,
-  metricSigma: MetricSigma | null,
-): { borderline: boolean; alternativeId: StrategyId | null; reasons: BorderlineReason[] } {
-  if (!candidates.length) return { borderline: false, alternativeId: null, reasons: [] };
-  const top = candidates[0];
-  const runnerUp = candidates.length > 1 ? candidates[1] : null;
-  const reasons: BorderlineReason[] = [];
+): CorePlan {
+  const jloBefore = kneeJointLineObliquity(leg, input.mmPerPixel, input.lateral);
+  const jlcaVal = leg.values.JLCA.value;
+  const jlcaWarningBase = jlcaVal !== null && Math.abs(jlcaVal) > rules.jlcaWarningMin ? Math.abs(jlcaVal) : null;
 
-  const effUnc = (sigmaVal: number | null) => Math.max(rules.borderlineMarginDeg, sigmaVal ?? 0);
-  const guardSigma = (cand: StrategyCandidate, code: GuardCode): number | null => {
-    const ps = cand.postSigma;
-    switch (code) {
-      case 'mpta_high':
-      case 'mpta_low':
-        return ps?.MPTA ?? metricSigma?.MPTA ?? null;
-      case 'mldfa_low':
-      case 'mldfa_high':
-        return ps?.mLDFA ?? metricSigma?.mLDFA ?? null;
-      case 'jlo_high':
-        return ps?.KJLO ?? metricSigma?.KJLO ?? null;
-      case 'angle_large':
-        return metricSigma?.HKA ?? null;
-    }
-  };
-  const checkNear = (cand: StrategyCandidate, code: GuardCode, value: number | null, limit: number) => {
-    if (value === null) return;
-    const margin = Math.abs(value - limit);
-    const unc = effUnc(guardSigma(cand, code));
-    if (margin <= unc + 1e-6) reasons.push({ code, candidateId: cand.id, margin: Number(margin.toFixed(2)), uncertainty: Number(unc.toFixed(2)) });
-  };
+  const empty = (
+    status: 'unavailable' | 'aligned',
+    why: DecisionStep[],
+    missing?: AutoPlanMissing,
+    deformity: 'varus' | 'valgus' | 'neutral' = 'neutral',
+  ): CorePlan => ({
+    status, ...(missing ? { missing } : {}), deformity, correctionDirection: 'none', origin: 'none',
+    targetWblPercent: requestedWbl, jlcaReductionDeg: 0, jlcaWarningDeg: jlcaWarningBase, jloBefore,
+    why, candidates: [], recommendedId: null,
+  });
 
-  // Check whether the top strategy sits near any guardrail boundary (just inside or just outside).
-  const checkCandidateBoundaries = (cand: StrategyCandidate) => {
-    const mpta = cand.simulation.leg.values.MPTA.value;
-    const mldfa = cand.simulation.leg.values.mLDFA.value;
-    const jlo = cand.jloAfter !== null ? Math.abs(cand.jloAfter) : null;
-    checkNear(cand, 'mpta_high', mpta, limits.mptaMax);
-    checkNear(cand, 'mpta_low', mpta, limits.mptaMin);
-    checkNear(cand, 'mldfa_low', mldfa, limits.mldfaMin);
-    checkNear(cand, 'mldfa_high', mldfa, limits.mldfaMax);
-    checkNear(cand, 'jlo_high', jlo, limits.jloMax);
-    checkNear(cand, 'angle_large', cand.maxAngle, limits.maxSingleAngle);
-  };
+  if (!input.lateral) return empty('unavailable', [{ rule: 'input', summary: 'Patient orientation or lateral direction is missing.' }], 'side');
+  if (!leg.hip || !leg.knee || !leg.ankle || !leg.femoralLine || !leg.tibialLine) {
+    return empty('unavailable', [{ rule: 'input', summary: 'Required hip, knee, condyle, plateau or ankle landmarks are missing.' }], 'landmarks');
+  }
 
-  checkCandidateBoundaries(top);
+  const hka = leg.values.HKA.value;
+  const wbl = leg.values.WBL.value;
+  const mldfa = leg.values.mLDFA.value;
+  const mpta = leg.values.MPTA.value;
+  if (hka === null || wbl === null || mldfa === null || mpta === null) {
+    return empty('unavailable', [{ rule: 'input', summary: 'Limb axes cannot be formed from the current landmarks.' }], 'axis');
+  }
 
-  // Also check if any non-top strategy (e.g. HTO when DLO won) failed a single guardrail by less than uncertainty,
-  // meaning ±1σ landmark uncertainty could flip the choice between single-level and double-level.
-  for (const other of candidates.slice(1)) {
-    if (other.feasible || other.violations.length !== 1) continue;
-    const v = other.violations[0];
-    const margin = Math.abs(v.value - v.limit);
-    const unc = effUnc(guardSigma(other, v.code));
-    if (margin <= unc + 1e-6) {
-      reasons.push({ code: v.code, candidateId: other.id, margin: Number(margin.toFixed(2)), uncertainty: Number(unc.toFixed(2)) });
+  const deformity: 'varus' | 'valgus' | 'neutral' =
+    hka > rules.deformityNeutralBandDeg ? 'varus'
+    : hka < -rules.deformityNeutralBandDeg ? 'valgus'
+    : 'neutral';
+
+  const wblGap = Math.abs(wbl - requestedWbl);
+  const femurVarus = mldfa > rules.femoralVarusThreshold + 1e-4;
+  const femurValgus = mldfa < rules.femoralValgusThreshold - 1e-4;
+  const tibiaVarus = mpta < rules.tibialVarusThreshold - 1e-4;
+  const tibiaValgus = mpta > rules.tibialValgusThreshold + 1e-4;
+  const jointAbnormal = femurVarus || femurValgus || tibiaVarus || tibiaValgus;
+  const inShaft = (c: Cora | null) => Boolean(c && c.magnitude >= rules.coraMinDeg && c.level >= rules.coraLevelMin && c.level <= rules.coraLevelMax);
+  const femurCoraMid = inShaft(cora.femur);
+  const tibiaCoraMid = inShaft(cora.tibia);
+  const hasMidCora = femurCoraMid || tibiaCoraMid;
+
+  if (Math.abs(hka) < rules.alignedHkaMax && wblGap < rules.alignedWblGap && !jointAbnormal && !hasMidCora) {
+    return empty('aligned', [{
+      rule: 'aligned',
+      summary: `HKA ${Math.abs(hka).toFixed(1)}° (< ${rules.alignedHkaMax}°), WBL ${wbl.toFixed(1)}% within ${rules.alignedWblGap}% of target ${requestedWbl.toFixed(1)}%, and normal joint orientation.`,
+    }], undefined, deformity);
+  }
+
+  const correctionDirection: 'valgus' | 'varus' = requestedWbl >= wbl ? 'valgus' : 'varus';
+  const femurDeformed = correctionDirection === 'valgus' ? femurVarus : femurValgus;
+  const tibiaDeformed = correctionDirection === 'valgus' ? tibiaVarus : tibiaValgus;
+
+  const origin: CorePlan['origin'] =
+    (tibiaCoraMid && !femurDeformed) || (femurCoraMid && !tibiaDeformed) || (femurCoraMid && tibiaCoraMid) ? 'diaphyseal'
+    : femurDeformed && tibiaDeformed ? 'combined'
+    : femurDeformed ? 'femur'
+    : tibiaDeformed ? 'tibia'
+    : jlcaVal !== null && Math.abs(jlcaVal) > rules.jlcaNormalMax ? 'intra_articular'
+    : 'none';
+
+  const why: DecisionStep[] = [{
+    rule: 'origin',
+    summary: origin === 'femur'
+      ? `Femoral deformity present (mLDFA ${mldfa.toFixed(1)}° outside ${rules.femoralValgusThreshold}°–${rules.femoralVarusThreshold}°); tibial MPTA ${mpta.toFixed(1)}° is normal.`
+      : origin === 'tibia'
+        ? `Tibial deformity present (MPTA ${mpta.toFixed(1)}° outside ${rules.tibialVarusThreshold}°–${rules.tibialValgusThreshold}°); femoral mLDFA ${mldfa.toFixed(1)}° is normal.`
+        : origin === 'combined'
+          ? `Combined femoral (mLDFA ${mldfa.toFixed(1)}°) and tibial (MPTA ${mpta.toFixed(1)}°) deformity.`
+          : origin === 'intra_articular'
+            ? `Intra-articular convergence (JLCA ${Math.abs(jlcaVal ?? 0).toFixed(1)}° > ${rules.jlcaNormalMax}°) with normal bony mLDFA (${mldfa.toFixed(1)}°) and MPTA (${mpta.toFixed(1)}°).`
+            : origin === 'diaphyseal'
+              ? `Diaphyseal mid-shaft CORA detected (mLDFA ${mldfa.toFixed(1)}°, MPTA ${mpta.toFixed(1)}°).`
+              : `Normal bony angles (mLDFA ${mldfa.toFixed(1)}°, MPTA ${mpta.toFixed(1)}°); ${correctionDirection} shift requested toward WBL ${requestedWbl.toFixed(1)}%.`,
+  }];
+
+  const { reductionDeg: jlcaReductionDeg, warningDeg: jlcaWarningDeg } = jlcaAngularReduction(leg, correctionDirection, compensateJlca, rules);
+  if (jlcaReductionDeg > 0) {
+    why.push({
+      rule: 'jlca_compensation',
+      summary: `Subtracted ${jlcaReductionDeg.toFixed(1)}° from bony correction for JLCA ${Math.abs(jlcaVal ?? 0).toFixed(1)}° (factor ${rules.jlcaCompFactor}).`,
+    });
+  }
+
+  const wblTarget: Target = { kind: 'wbl', percent: requestedWbl };
+  const candidates: StrategyCandidate[] = [];
+
+  // 1. Single Tibial Osteotomy (HTO)
+  const htoBase = buildTibialCut(leg, input, correctionDirection, rules);
+  if (htoBase) {
+    const solved = solveAngleMany(input, leg, [htoBase], 0, wblTarget);
+    if (solved) {
+      const deg = Number(Math.max(0, solved.degrees - jlcaReductionDeg).toFixed(1));
+      if (deg >= rules.minSingleCutAngle) {
+        const cut: Osteotomy = {
+          ...htoBase, degrees: deg, direction: solved.direction,
+          wedge: solved.direction === 'valgus' ? 'opening' : 'closing',
+        };
+        const cand = evaluateCandidate('hto', [cut], input, leg, limits);
+        if (cand) candidates.push(cand);
+      }
     }
   }
 
-  // Check close score gap between two feasible strategies.
-  if (runnerUp && top.feasible === runnerUp.feasible && scores.length >= 2) {
-    const gap = Math.abs(scores[1] - scores[0]);
-    if (gap <= 12) {
-      reasons.push({ code: 'strategy_close', candidateId: runnerUp.id, margin: Number(gap.toFixed(1)), uncertainty: 12 });
+  // 2. Single Femoral Osteotomy (DFO)
+  const dfoBase = buildFemoralCut(leg, input, correctionDirection, rules);
+  if (dfoBase) {
+    const solved = solveAngleMany(input, leg, [dfoBase], 0, wblTarget);
+    if (solved) {
+      const deg = Number(Math.max(0, solved.degrees - jlcaReductionDeg).toFixed(1));
+      if (deg >= rules.minSingleCutAngle) {
+        const cut: Osteotomy = {
+          ...dfoBase, degrees: deg, direction: solved.direction, wedge: 'closing',
+        };
+        const cand = evaluateCandidate('dfo', [cut], input, leg, limits);
+        if (cand) candidates.push(cand);
+      }
     }
   }
 
-  const borderline = reasons.length > 0;
-  const altFromReason = reasons.find(r => r.candidateId !== null && r.candidateId !== top.id)?.candidateId ?? null;
-  return { borderline, alternativeId: borderline ? (altFromReason ?? runnerUp?.id ?? null) : null, reasons };
+  // 3. Double-Level Osteotomy (DLO: Femoral DFO + Tibial HTO), lexicographic selection inside physiological bounds
+  if (dfoBase && htoBase) {
+    const goals = dloFemoralGoals(correctionDirection, limits, rules);
+    let bestDlo: StrategyCandidate | null = null;
+    for (const mldfaGoal of goals) {
+      const femSolved = solveAngleMany(input, leg, [dfoBase], 0, { kind: 'mLDFA', degrees: mldfaGoal });
+      if (!femSolved || femSolved.degrees < rules.minDloCutAngle || femSolved.direction !== correctionDirection) continue;
+      const femCut: Osteotomy = {
+        ...dfoBase,
+        degrees: Number(femSolved.degrees.toFixed(1)),
+        direction: femSolved.direction,
+        wedge: 'closing',
+      };
+      const tibSolved = solveAngleMany(input, leg, [femCut, htoBase], 1, wblTarget);
+      if (!tibSolved || tibSolved.direction !== correctionDirection) continue;
+      const tibDeg = Number(Math.max(0, tibSolved.degrees - jlcaReductionDeg).toFixed(1));
+      if (tibDeg < rules.minDloCutAngle) continue;
+      const tibCut: Osteotomy = {
+        ...htoBase,
+        degrees: tibDeg,
+        direction: tibSolved.direction,
+        wedge: tibSolved.direction === 'valgus' ? 'opening' : 'closing',
+      };
+      const cand = evaluateCandidate('dlo', [femCut, tibCut], input, leg, limits);
+      if (!cand) continue;
+      if (!bestDlo || dloBetter(cand, bestDlo)) bestDlo = cand;
+    }
+    if (bestDlo) candidates.push(bestDlo);
+  }
+
+  // 4. Mid-shaft diaphyseal CORA osteotomy (Paley Rule 1)
+  for (const bone of ['femur', 'tibia'] as const) {
+    const boneCora = cora[bone];
+    if (!inShaft(boneCora) || !boneCora) continue;
+    const cut = coraCut(boneCora, leg, input, 'opening');
+    if (!cut) continue;
+    const cand = evaluateCandidate(bone === 'femur' ? 'cora_femur' : 'cora_tibia', [cut], input, leg, limits);
+    if (cand) candidates.push(cand);
+  }
+
+  if (!candidates.length) {
+    return {
+      status: 'unavailable', missing: 'axis', deformity, correctionDirection, origin,
+      targetWblPercent: requestedWbl, jlcaReductionDeg, jlcaWarningDeg, jloBefore,
+      why: [...why, { rule: 'solver', summary: 'No osteotomy geometry reached the chosen target within 45°.' }],
+      candidates: [], recommendedId: null,
+    };
+  }
+
+  const byId = (id: StrategyId) => candidates.find(c => c.id === id) ?? null;
+  const hto = byId('hto'), dfo = byId('dfo'), dlo = byId('dlo');
+  const coraFem = byId('cora_femur'), coraTib = byId('cora_tibia');
+  let chosen: StrategyCandidate | null = null;
+
+  // Ordered surgeon-readable decision tree (no magic weights)
+  // Rule 1: Diaphyseal mid-shaft CORA with normal joints
+  if (origin === 'diaphyseal') {
+    const feasibleCoras = [coraFem, coraTib].filter((c): c is StrategyCandidate => {
+      if (!c || !c.feasible) return false;
+      const postWbl = c.simulation.leg.values.WBL.value;
+      return postWbl !== null && Math.abs(postWbl - requestedWbl) <= rules.coraTargetWblTolerance;
+    });
+    if (feasibleCoras.length) {
+      feasibleCoras.sort((a, b) => Math.abs((a.simulation.leg.values.WBL.value ?? requestedWbl) - requestedWbl)
+        - Math.abs((b.simulation.leg.values.WBL.value ?? requestedWbl) - requestedWbl));
+      chosen = feasibleCoras[0];
+      why.push({ rule: 'diaphyseal_cora', summary: `Mid-shaft Paley Rule 1 cut (${chosen.id}) reaches WBL ${chosen.simulation.leg.values.WBL.value?.toFixed(1)}% within all guardrails.` });
+    }
+  }
+
+  // Rule 2: Isolated femoral deformity (mLDFA outside normal, MPTA normal)
+  if (!chosen && (origin === 'femur' || (origin === 'diaphyseal' && femurDeformed && !tibiaDeformed))) {
+    if (dfo?.feasible) {
+      chosen = dfo;
+      why.push({ rule: 'femoral_single', summary: `Single femoral DFO (${dfo.maxAngle.toFixed(1)}°) corrects the deformed femur within all guardrails.` });
+    } else if (dlo?.feasible) {
+      chosen = dlo;
+      const reason = dfo ? `Single DFO violates ${dfo.violations.map(v => v.code).join(', ')}` : 'Single DFO is unavailable';
+      why.push({ rule: 'femoral_to_dlo', summary: `${reason}; double-level DLO corrects the deformed femur and reaches WBL ${requestedWbl.toFixed(1)}% within all guardrails.` });
+    }
+  }
+
+  // Rule 3: Isolated tibial deformity (MPTA outside normal, mLDFA normal)
+  if (!chosen && (origin === 'tibia' || (origin === 'diaphyseal' && tibiaDeformed && !femurDeformed))) {
+    if (hto?.feasible) {
+      chosen = hto;
+      why.push({ rule: 'tibial_single', summary: `Single tibial HTO (${hto.maxAngle.toFixed(1)}°) corrects the deformed tibia within all guardrails.` });
+    } else if (dlo?.feasible) {
+      const htoExcess = hto ? maxViolationExcess(hto) : Infinity;
+      if (htoExcess > rules.dloSingleMissMinDeg) {
+        chosen = dlo;
+        why.push({
+          rule: 'tibial_to_dlo',
+          summary: `Single HTO exceeds guardrails by ${htoExcess.toFixed(1)}° (> ${rules.dloSingleMissMinDeg}° precondition); double-level DLO meets all guardrails.`,
+        });
+      } else {
+        why.push({
+          rule: 'dlo_precondition_blocked',
+          summary: `Single HTO misses a guardrail by ${htoExcess.toFixed(1)}° (<= ${rules.dloSingleMissMinDeg}°); double-level osteotomy is not favoured on a normal femur (mLDFA ${mldfa.toFixed(1)}°).`,
+        });
+      }
+    }
+  }
+
+  // Rule 4: Combined femoral + tibial deformity (both bones deformed -> requires DLO; never silently leave one deformed)
+  if (!chosen && origin === 'combined') {
+    if (dlo?.feasible) {
+      chosen = dlo;
+      why.push({ rule: 'combined_dlo', summary: 'Both femur and tibia are deformed; double-level DLO corrects both bones within all guardrails.' });
+    } else {
+      why.push({ rule: 'combined_no_dlo', summary: 'Both femur and tibia are deformed, and double-level DLO cannot meet all guardrails; a single-level cut leaves one bone uncorrected.' });
+    }
+  }
+
+  // Rule 5: Intra-articular or neutral-bone origin (no bony deformity; prefer matching single level, never cut normal femur for tiny guard miss)
+  if (!chosen && (origin === 'intra_articular' || origin === 'none' || origin === 'diaphyseal')) {
+    const primary = correctionDirection === 'valgus' ? hto : dfo;
+    const secondary = correctionDirection === 'valgus' ? dfo : hto;
+    if (primary?.feasible) {
+      chosen = primary;
+      why.push({ rule: 'single_preferred', summary: `No bony deformity; single ${primary.id.toUpperCase()} reaches WBL ${requestedWbl.toFixed(1)}% within all guardrails.` });
+    } else if (secondary?.feasible) {
+      chosen = secondary;
+      why.push({ rule: 'single_alternate', summary: `Primary single-level option violates guardrails; single ${secondary.id.toUpperCase()} fits within all guardrails.` });
+    } else if (dlo?.feasible) {
+      const primaryExcess = primary ? maxViolationExcess(primary) : Infinity;
+      if (primaryExcess > rules.dloSingleMissMinDeg) {
+        chosen = dlo;
+        why.push({
+          rule: 'neutral_to_dlo',
+          summary: `Single-level correction exceeds guardrails by ${primaryExcess.toFixed(1)}° (> ${rules.dloSingleMissMinDeg}°); double-level DLO fits within all guardrails.`,
+        });
+      } else {
+        why.push({
+          rule: 'dlo_precondition_blocked',
+          summary: `Single-level option misses a guardrail by ${primaryExcess.toFixed(1)}° (<= ${rules.dloSingleMissMinDeg}°); double-level osteotomy is not favoured on normal bones.`,
+        });
+      }
+    }
+  }
+
+  // Deterministic display ordering: chosen first, then feasible before infeasible, then cleanest guard profile
+  const preferredOrder: Record<StrategyId, number> =
+    origin === 'femur' ? { dfo: 0, dlo: 1, hto: 2, cora_femur: 3, cora_tibia: 4 }
+    : origin === 'combined' ? { dlo: 0, hto: 1, dfo: 2, cora_femur: 3, cora_tibia: 4 }
+    : origin === 'diaphyseal' ? { cora_tibia: 0, cora_femur: 1, hto: 2, dfo: 3, dlo: 4 }
+    : { hto: 0, dlo: 1, dfo: 2, cora_tibia: 3, cora_femur: 4 };
+
+  const ordered = [...candidates].sort((a, b) => {
+    if (chosen && a.id === chosen.id) return -1;
+    if (chosen && b.id === chosen.id) return 1;
+    if (a.feasible !== b.feasible) return a.feasible ? -1 : 1;
+    if (!a.feasible && !b.feasible) {
+      if (a.violations.length !== b.violations.length) return a.violations.length - b.violations.length;
+      const exDiff = sumViolationExcess(a) - sumViolationExcess(b);
+      if (Math.abs(exDiff) > 0.05) return exDiff;
+    }
+    return preferredOrder[a.id] - preferredOrder[b.id];
+  });
+
+  if (!chosen) {
+    why.push({
+      rule: 'no_strategy_within_limits',
+      summary: 'No single- or double-level strategy satisfies all joint orientation and obliquity limits for this target.',
+    });
+    return {
+      status: 'no_strategy_within_limits',
+      deformity, correctionDirection, origin,
+      targetWblPercent: requestedWbl, jlcaReductionDeg, jlcaWarningDeg, jloBefore,
+      why, candidates: ordered, recommendedId: null,
+    };
+  }
+
+  chosen.recommended = true;
+  return {
+    status: 'ready',
+    deformity, correctionDirection, origin,
+    targetWblPercent: requestedWbl, jlcaReductionDeg, jlcaWarningDeg, jloBefore,
+    why, candidates: ordered, recommendedId: chosen.id,
+  };
 }
+
+/**
+ * Runs `N = rules.borderlineSampleCount` deterministic Monte Carlo landmark perturbations using `sigmaMm`,
+ * returning strategy stability shares AND covariance-preserving empirical `postSigma` for every candidate.
+ */
+function runStabilityMonteCarlo(
+  input: LegInput,
+  sigmaMm: LandmarkSigma,
+  baseOutcome: DecisionOutcome,
+  requestedWbl: number,
+  compensateJlca: boolean,
+  limits: AutoPlanLimits,
+  rules: AutoPlanRules,
+): { stability: DecisionStability; postSigmaByStrategy: Partial<Record<StrategyId, CandidateSigma>> } | null {
+  if (!input.mmPerPixel || !hasUsableSigma(sigmaMm)) return null;
+  const [sx, sy] = input.mmPerPixel;
+  const samples = Math.max(10, Math.round(rules.borderlineSampleCount));
+  const randn = makeGaussianRng(0x56454101);
+  const counts: Partial<Record<DecisionOutcome, number>> = {};
+  const acc = new Map<StrategyId, { mLDFA: number[]; MPTA: number[]; KJLO: number[]; degrees: number[]; wedge: number[] }>();
+
+  const activeNames = PROPAGATED_LANDMARKS.filter(name => {
+    const s = sigmaMm[name];
+    return Boolean(input.points[name]?.length && s && ((Number.isFinite(s[0]) && s[0] > 0) || (Number.isFinite(s[1]) && s[1] > 0)));
+  });
+
+  for (let i = 0; i < samples; i++) {
+    const perturbed: Landmarks = { ...input.points };
+    for (const name of activeNames) {
+      const s = sigmaMm[name]!;
+      const dxPx = s[0] > 0 ? (randn() * s[0]) / sx : 0;
+      const dyPx = s[1] > 0 ? (randn() * s[1]) / sy : 0;
+      perturbed[name] = input.points[name]!.map(([x, y]): Point => [x + dxPx, y + dyPx]);
+    }
+    const pInput: LegInput = { ...input, points: perturbed };
+    const pLeg = measureLeg(pInput);
+    const pCora = coras(pLeg, pInput.mmPerPixel, pInput.lateral);
+    const pPlan = runCorePlan(pInput, pLeg, pCora, requestedWbl, compensateJlca, limits, rules);
+    const outcome: DecisionOutcome = pPlan.recommendedId ?? (pPlan.status === 'aligned' ? 'aligned' : 'no_strategy_within_limits');
+    counts[outcome] = (counts[outcome] ?? 0) + 1;
+
+    for (const cand of pPlan.candidates) {
+      let bucket = acc.get(cand.id);
+      if (!bucket) {
+        bucket = { mLDFA: [], MPTA: [], KJLO: [], degrees: [], wedge: [] };
+        acc.set(cand.id, bucket);
+      }
+      const pm = cand.simulation.leg.values;
+      if (pm.mLDFA.value !== null) bucket.mLDFA.push(pm.mLDFA.value);
+      if (pm.MPTA.value !== null) bucket.MPTA.push(pm.MPTA.value);
+      if (cand.jloAfter !== null) bucket.KJLO.push(cand.jloAfter);
+      bucket.degrees.push(cand.maxAngle);
+      bucket.wedge.push(cand.totalWedge);
+    }
+  }
+
+  const outcomeShares: Partial<Record<DecisionOutcome, number>> = {};
+  for (const [k, count] of Object.entries(counts) as Array<[DecisionOutcome, number]>) {
+    outcomeShares[k] = Number((count / samples).toFixed(4));
+  }
+  const agreementShare = Number(((counts[baseOutcome] ?? 0) / samples).toFixed(4));
+  const flipShare = Number((1 - agreementShare).toFixed(4));
+
+  let alternativeOutcome: DecisionOutcome | null = null;
+  let altCount = 0;
+  for (const [k, count] of Object.entries(counts) as Array<[DecisionOutcome, number]>) {
+    if (k !== baseOutcome && count > altCount) {
+      altCount = count;
+      alternativeOutcome = k;
+    }
+  }
+
+  const postSigmaByStrategy: Partial<Record<StrategyId, CandidateSigma>> = {};
+  for (const [id, b] of acc.entries()) {
+    postSigmaByStrategy[id] = {
+      mLDFA: sampleSd(b.mLDFA),
+      MPTA: sampleSd(b.MPTA),
+      KJLO: sampleSd(b.KJLO),
+      degrees: sampleSd(b.degrees),
+      wedge: sampleSd(b.wedge),
+    };
+  }
+
+  return {
+    stability: {
+      samples,
+      agreementShare,
+      flipShare,
+      alternativeOutcome,
+      alternativeShare: Number((altCount / samples).toFixed(4)),
+      outcomeShares,
+    },
+    postSigmaByStrategy,
+  };
+}
+
+const STRATEGY_IDS = new Set<string>(['hto', 'dfo', 'dlo', 'cora_femur', 'cora_tibia']);
 
 /**
  * Runs the automated coronal osteotomy analysis and returns ranked, ready-to-simulate candidate strategies
- * (Single HTO, Single DFO, Double-Level DLO, and mid-shaft CORA where indicated) together with guardrail checks
- * and borderline uncertainty classification.
+ * (Single HTO, Single DFO, Double-Level DLO, and mid-shaft CORA where indicated) together with guardrail checks,
+ * an explicit surgeon-readable `why` trace, and Monte Carlo stability when `sigmaMm` is supplied.
  */
 export function autoPlanOsteotomy(
   input: LegInput,
@@ -607,175 +970,56 @@ export function autoPlanOsteotomy(
     jloMax: rules.jloMax,
     maxSingleAngle: rules.maxSingleAngle,
   };
-  const jloBefore = kneeJointLineObliquity(leg, input.mmPerPixel, input.lateral);
-  const requestedWbl = options.targetWblPercent ?? defaultTargetWbl(leg);
-  const { effectiveWbl, jlcaWarningDeg } = effectiveTargetWbl(leg, requestedWbl, Boolean(options.compensateJlca), rules);
+  const requestedWbl = options.targetWblPercent ?? defaultTargetWbl(leg, rules);
+  const compensateJlca = Boolean(options.compensateJlca);
   const metricSigma = propagateMetricSigma(input, options.sigmaMm);
 
-  const empty = (status: 'unavailable' | 'aligned', missing?: AutoPlanMissing, borderline = false, borderlineReasons: BorderlineReason[] = []): AutoPlanResult => ({
-    status, ...(missing ? { missing } : {}), deformity: 'neutral', origin: 'none',
-    targetWblPercent: requestedWbl, effectiveWblPercent: effectiveWbl, jlcaWarningDeg, jloBefore,
-    limits, rules, metricSigma, borderline, alternativeId: null, borderlineReasons, candidates: [], recommendedId: null,
-  });
+  const core = runCorePlan(input, leg, cora, requestedWbl, compensateJlca, limits, rules);
 
-  if (!input.lateral) return empty('unavailable', 'side');
-  if (!leg.hip || !leg.knee || !leg.ankle || !leg.femoralLine || !leg.tibialLine) return empty('unavailable', 'landmarks');
+  let stability: DecisionStability | null = null;
+  let borderline = false;
+  let alternativeId: StrategyId | null = null;
 
-  const hka = leg.values.HKA.value;
-  const wbl = leg.values.WBL.value;
-  const mldfa = leg.values.mLDFA.value;
-  const mpta = leg.values.MPTA.value;
-  if (hka === null || wbl === null || mldfa === null || mpta === null) return empty('unavailable', 'axis');
-
-  const wblGap = Math.abs(wbl - effectiveWbl);
-  const jointAbnormal = mldfa < NORMALS.mLDFA.low - 1e-4 || mldfa > NORMALS.mLDFA.high + 1e-4 || mpta < NORMALS.MPTA.low - 1e-4 || mpta > NORMALS.MPTA.high + 1e-4;
-  const inShaft = (c: Cora | null) => Boolean(c && c.magnitude >= rules.coraMinDeg && c.level >= rules.coraLevelMin && c.level <= rules.coraLevelMax);
-  const hasMidCora = inShaft(cora.femur) || inShaft(cora.tibia);
-  if (Math.abs(hka) < rules.alignedHkaMax && wblGap < rules.alignedWblGap && !jointAbnormal && !hasMidCora) {
-    const hkaUnc = Math.max(rules.borderlineMarginDeg * 0.5, metricSigma?.HKA ?? 0);
-    const margin = Math.max(0, rules.alignedHkaMax - Math.abs(hka));
-    const nearAligned = margin <= hkaUnc;
-    return empty('aligned', undefined, nearAligned, nearAligned
-      ? [{ code: 'alignment_threshold', candidateId: null, margin: Number(margin.toFixed(2)), uncertainty: Number(hkaUnc.toFixed(2)) }]
-      : []);
-  }
-
-  const deformity: 'varus' | 'valgus' | 'neutral' = hka > 0.5 ? 'varus' : hka < -0.5 ? 'valgus' : effectiveWbl >= wbl ? 'varus' : 'valgus';
-  const correctionDir: 'valgus' | 'varus' = effectiveWbl >= wbl ? 'valgus' : 'varus';
-  const origin = classifyOrigin(leg, cora, deformity, rules);
-  const wblTarget: Target = { kind: 'wbl', percent: effectiveWbl };
-  const candidates: StrategyCandidate[] = [];
-
-  // 1. Single Tibial Osteotomy (HTO)
-  const htoBase = buildTibialCut(leg, input, correctionDir, rules);
-  if (htoBase) {
-    const solved = solveAngleMany(input, leg, [htoBase], 0, wblTarget);
-    if (solved && solved.degrees >= 0.5) {
-      const cut: Osteotomy = {
-        ...htoBase,
-        degrees: Number(solved.degrees.toFixed(1)),
-        direction: solved.direction,
-        wedge: solved.direction === 'valgus' ? 'opening' : 'closing',
-      };
-      const cand = evaluateCandidate('hto', [cut], input, leg, limits, rules, metricSigma);
-      if (cand) candidates.push(cand);
+  if (core.status !== 'unavailable' && options.sigmaMm && hasUsableSigma(options.sigmaMm) && input.mmPerPixel) {
+    const baseOutcome: DecisionOutcome = core.recommendedId ?? (core.status === 'aligned' ? 'aligned' : 'no_strategy_within_limits');
+    const mc = runStabilityMonteCarlo(input, options.sigmaMm, baseOutcome, requestedWbl, compensateJlca, limits, rules);
+    if (mc) {
+      stability = mc.stability;
+      for (const cand of core.candidates) {
+        cand.postSigma = mc.postSigmaByStrategy[cand.id] ?? null;
+      }
+      borderline = stability.flipShare >= rules.borderlineFlipThreshold - 1e-9;
+      if (borderline && stability.alternativeOutcome && STRATEGY_IDS.has(stability.alternativeOutcome)) {
+        alternativeId = stability.alternativeOutcome as StrategyId;
+      }
+      if (borderline) {
+        core.why.push({
+          rule: 'borderline_stability',
+          summary: `${Math.round(stability.flipShare * 100)}% of ${stability.samples} landmark-sigma draws changed outcome (most often to ${stability.alternativeOutcome ?? 'none'}, ${Math.round(stability.alternativeShare * 100)}%).`,
+        });
+      }
     }
   }
-
-  // 2. Single Femoral Osteotomy (DFO)
-  const dfoBase = buildFemoralCut(leg, input, correctionDir, rules);
-  if (dfoBase) {
-    const solved = solveAngleMany(input, leg, [dfoBase], 0, wblTarget);
-    if (solved && solved.degrees >= 0.5) {
-      const cut: Osteotomy = {
-        ...dfoBase,
-        degrees: Number(solved.degrees.toFixed(1)),
-        direction: solved.direction,
-        wedge: 'closing',
-      };
-      const cand = evaluateCandidate('dfo', [cut], input, leg, limits, rules, metricSigma);
-      if (cand) candidates.push(cand);
-    }
-  }
-
-  // 3. Double-Level Osteotomy (DLO: Femoral DFO + Tibial HTO), two-step optimisation inside physiological bounds.
-  if (dfoBase && htoBase) {
-    // Keep target goals at least 0.15° inside [mldfaMin, mldfaMax] so 0.1° cut rounding never steps over a guardrail.
-    const lo = limits.mldfaMin + 0.15;
-    const hi = limits.mldfaMax - 0.15;
-    const femoralTargets = (correctionDir === 'valgus' ? [87, 86, 85.2, 88] : [88, 89, 89.8, 87])
-      .filter(g => g >= lo && g <= hi);
-    const goals = femoralTargets.length ? femoralTargets : [Math.max(limits.mldfaMin, Math.min(limits.mldfaMax, (limits.mldfaMin + limits.mldfaMax) / 2))];
-    let bestDlo: StrategyCandidate | null = null;
-    for (const mldfaGoal of goals) {
-      const femSolved = solveAngleMany(input, leg, [dfoBase], 0, { kind: 'mLDFA', degrees: mldfaGoal });
-      if (!femSolved || femSolved.degrees < 1.5 || femSolved.direction !== correctionDir) continue;
-      const femCut: Osteotomy = {
-        ...dfoBase,
-        degrees: Number(femSolved.degrees.toFixed(1)),
-        direction: femSolved.direction,
-        wedge: 'closing',
-      };
-      const tibSolved = solveAngleMany(input, leg, [femCut, htoBase], 1, wblTarget);
-      if (!tibSolved || tibSolved.degrees < 1.5 || tibSolved.direction !== correctionDir) continue;
-      const tibCut: Osteotomy = {
-        ...htoBase,
-        degrees: Number(tibSolved.degrees.toFixed(1)),
-        direction: tibSolved.direction,
-        wedge: tibSolved.direction === 'valgus' ? 'opening' : 'closing',
-      };
-      const cand = evaluateCandidate('dlo', [femCut, tibCut], input, leg, limits, rules, metricSigma);
-      if (!cand) continue;
-      if (!bestDlo) { bestDlo = cand; continue; }
-      const dloScore = (c: StrategyCandidate) => {
-        const excess = c.violations.reduce((sum, v) => sum + Math.abs(v.value - v.limit), 0);
-        const jlo = Math.abs(c.jloAfter ?? 0);
-        const mptaPen = Math.abs((c.simulation.leg.values.MPTA.value ?? 87) - 88);
-        const mldfaPen = Math.abs((c.simulation.leg.values.mLDFA.value ?? 88) - 87.5);
-        return c.violations.length * 100 + excess * 20 + jlo * 3 + mptaPen + mldfaPen;
-      };
-      if (dloScore(cand) < dloScore(bestDlo)) bestDlo = cand;
-    }
-    if (bestDlo) candidates.push(bestDlo);
-  }
-
-  // 4. Mid-shaft diaphyseal CORA osteotomy (Paley Rule 1) when an intra-bone CORA lies inside the diaphysis.
-  for (const bone of ['femur', 'tibia'] as const) {
-    const boneCora = cora[bone];
-    if (!inShaft(boneCora) || !boneCora) continue;
-    const cut = coraCut(boneCora, leg, input, 'opening');
-    if (!cut) continue;
-    const cand = evaluateCandidate(bone === 'femur' ? 'cora_femur' : 'cora_tibia', [cut], input, leg, limits, rules, metricSigma);
-    if (cand) candidates.push(cand);
-  }
-
-  if (!candidates.length) return empty('unavailable', 'axis');
-
-  const rankScore = (c: StrategyCandidate): number => {
-    const excess = c.violations.reduce((sum, v) => sum + Math.abs(v.value - v.limit), 0);
-    let score = c.violations.length * 1000 + excess * 40;
-    if (c.id === 'dlo') {
-      const singleFeasible = candidates.some(other => (other.id === 'hto' || other.id === 'dfo') && other.feasible);
-      if (singleFeasible && origin !== 'combined') score += 40;
-      if (origin === 'combined') score -= 25;
-    }
-    if (origin === 'tibia' && c.id === 'hto') score -= 20;
-    if (origin === 'femur' && c.id === 'dfo') score -= 20;
-    if (origin === 'diaphyseal' && (c.id === 'cora_femur' || c.id === 'cora_tibia')) score -= 35;
-    if (c.id === 'cora_femur' || c.id === 'cora_tibia') {
-      const postWbl = c.simulation.leg.values.WBL.value;
-      if (postWbl !== null) score += Math.max(0, Math.abs(postWbl - effectiveWbl) - 6) * 2;
-    }
-    const jloPen = Math.abs(c.jloAfter ?? 0) * 2.5;
-    const postMpta = c.simulation.leg.values.MPTA.value ?? NORMALS.MPTA.typical;
-    const postMldfa = c.simulation.leg.values.mLDFA.value ?? NORMALS.mLDFA.typical;
-    const jointPen = Math.abs(postMpta - NORMALS.MPTA.typical) + Math.abs(postMldfa - NORMALS.mLDFA.typical);
-    const clinicalTie = deformity === 'varus' ? (c.id === 'hto' ? -1 : 0) : (c.id === 'dfo' ? -1 : 0);
-    return score + jloPen + jointPen + clinicalTie;
-  };
-
-  const scored = candidates.map(c => ({ c, s: rankScore(c) })).sort((a, b) => a.s - b.s);
-  const sortedCandidates = scored.map(item => item.c);
-  const sortedScores = scored.map(item => item.s);
-  sortedCandidates[0].recommended = true;
-
-  const { borderline, alternativeId, reasons } = assessBorderline(sortedCandidates, sortedScores, limits, rules, metricSigma);
 
   return {
-    status: 'ready',
-    deformity,
-    origin,
-    targetWblPercent: requestedWbl,
-    effectiveWblPercent: effectiveWbl,
-    jlcaWarningDeg,
-    jloBefore,
+    rulesVersion: AUTOPLAN_RULES_VERSION,
+    status: core.status,
+    ...(core.missing ? { missing: core.missing } : {}),
+    deformity: core.deformity,
+    correctionDirection: core.correctionDirection,
+    origin: core.origin,
+    targetWblPercent: core.targetWblPercent,
+    jlcaReductionDeg: core.jlcaReductionDeg,
+    jlcaWarningDeg: core.jlcaWarningDeg,
+    jloBefore: core.jloBefore,
     limits,
     rules,
     metricSigma,
+    stability,
     borderline,
     alternativeId,
-    borderlineReasons: reasons,
-    candidates: sortedCandidates,
-    recommendedId: sortedCandidates[0].id,
+    why: core.why,
+    candidates: core.candidates,
+    recommendedId: core.recommendedId,
   };
 }

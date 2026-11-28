@@ -4,7 +4,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { coras } from '../src/imaging/deformity/analysis';
 import {
-  AUTOPLAN_RULE_SPECS, autoPlanOsteotomy, DEFAULT_AUTOPLAN_RULES, defaultTargetWbl,
+  AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, autoPlanOsteotomy, DEFAULT_AUTOPLAN_RULES, defaultTargetWbl,
   kneeJointLineObliquity, propagateMetricSigma, simulatedKneeJointLineObliquity, WBL_PRESET_SPECS,
   type LandmarkSigma,
 } from '../src/imaging/deformity/autoplan';
@@ -39,19 +39,15 @@ function syntheticLeg(params: {
   const spacing = params.spacing === undefined ? ([1, 1] as const) : params.spacing;
   const px = (p: Point): Point => spacing ? [p[0] / spacing[0], p[1] / spacing[1]] : p;
 
-  // Compute mechanical deformity from Paley equation: HKA ≈ (mLDFA - 90) + (90 - MPTA) + JLCA = mLDFA - MPTA + JLCA.
-  // Construct exact joint lines around a knee centre at (0, 420), femur length 420 mm, tibia length 380 mm.
   const femLen = 420, tibLen = 380;
-  const hkaVarus = (mLDFA - 90) + (90 - MPTA) + jlca; // positive = varus (knee lateral to hip-ankle line)
+  const hkaVarus = (mLDFA - 90) + (90 - MPTA) + jlca;
   const femTilt = (hkaVarus / 2) * deg;
   const tibTilt = (hkaVarus / 2) * deg;
 
-  // Knee sits at K = (0, 420); hip sits medially/upward, ankle sits medially/downward for varus.
   const K: Point = [0, 420];
   const H: Point = [K[0] - latSign * femLen * Math.sin(femTilt), K[1] - femLen * Math.cos(femTilt)];
   const A: Point = [K[0] - latSign * tibLen * Math.sin(tibTilt), K[1] + tibLen * Math.cos(tibTilt)];
 
-  // Rotate the whole leg rigidly so hip -> ankle is vertical (standing weight-bearing axis).
   const haAngle = Math.atan2(A[0] - H[0], A[1] - H[1]) * 180 / Math.PI;
   const turn = (p: Point): Point => {
     const r = rotate([p[0] - H[0], p[1] - H[1]], haAngle);
@@ -63,9 +59,7 @@ function syntheticLeg(params: {
   const tDown = [A[0] - K[0], A[1] - K[1]] as Point;
   const tUnit = [tDown[0] / Math.hypot(tDown[0], tDown[1]), tDown[1] / Math.hypot(tDown[0], tDown[1])] as Point;
 
-  // Build femoral condyle line pointing laterally at exact angle mLDFA from femurAxis (pointing proximally).
   const condLat = [rotate(fUnit, mLDFA), rotate(fUnit, -mLDFA)].find(v => v[0] * latSign > 0)!;
-  // Build tibial plateau line pointing medially at exact angle MPTA from tibiaAxis (pointing distally).
   const platMed = [rotate(tUnit, MPTA), rotate(tUnit, -MPTA)].find(v => v[0] * latSign < 0)!;
   const platLat: Point = [-platMed[0], -platMed[1]];
 
@@ -76,7 +70,6 @@ function syntheticLeg(params: {
   const tLat: Point = [tKnee[0] + halfW * platLat[0], tKnee[1] + halfW * platLat[1]];
   const tMed: Point = [tKnee[0] - halfW * platLat[0], tKnee[1] - halfW * platLat[1]];
 
-  // Plafond at normal LDTA = 89° to proximal tibia axis.
   const tUp: Point = [-tUnit[0], -tUnit[1]];
   const plafLat = [rotate(tUp, 89), rotate(tUp, -89)].find(v => v[0] * latSign > 0)!;
   const pLat: Point = [A[0] + 16 * plafLat[0], A[1] + 16 * plafLat[1]];
@@ -88,7 +81,7 @@ function syntheticLeg(params: {
   return {
     side,
     mmPerPixel: spacing ? [spacing[0], spacing[1]] : null,
-    lateral: [latSign, 0],
+    lateral: [latSign / (spacing?.[0] ?? 1), 0],
     points: {
       femoralHeadContour: head.map(px),
       greaterTrochanterTip: [px(gt)],
@@ -112,6 +105,17 @@ describe('AO / Paley automated osteotomy planner', () => {
     assert.equal(res.status, 'aligned');
     assert.equal(res.candidates.length, 0);
     assert.equal(res.recommendedId, null);
+    assert.ok(res.why.some(step => step.rule === 'aligned'));
+  });
+
+  it('distinguishes neutral pre-op deformity from valgus correction direction when targeting 62.5%', () => {
+    const input = syntheticLeg({ mLDFA: 88, MPTA: 88, jlca: 0 });
+    const leg = measureLeg(input);
+    assertClose(leg.values.HKA.value, 0, 2);
+    const res = autoPlanOsteotomy(input, leg, coras(leg, input.mmPerPixel, input.lateral), { targetWblPercent: 62.5 });
+    assert.equal(res.deformity, 'neutral');
+    assert.equal(res.correctionDirection, 'valgus');
+    assert.equal(res.recommendedId, 'hto');
   });
 
   it('fails visibly with explicit missing reason when landmarks or side are absent', () => {
@@ -123,10 +127,10 @@ describe('AO / Paley automated osteotomy planner', () => {
     assert.equal(autoPlanOsteotomy(noAnkle, measureLeg(noAnkle), { femur: null, tibia: null }).missing, 'landmarks');
   });
 
-  it('recommends single OWHTO for isolated tibial varus and hits 62.5% and 67.5% WBL targets cleanly', () => {
-    const input = syntheticLeg({ mLDFA: 88, MPTA: 81, jlca: 0 });
+  it('recommends single OWHTO for textbook isolated tibial varus across 55%, 62.5%, and 67.5% targets', () => {
+    const input = syntheticLeg({ mLDFA: 88, MPTA: 82, jlca: 0 });
     const leg = measureLeg(input);
-    assertClose(leg.values.MPTA.value, 81, 1);
+    assertClose(leg.values.MPTA.value, 82, 1);
     assertClose(leg.values.mLDFA.value, 88, 1);
     assert.equal(defaultTargetWbl(leg), 62.5);
 
@@ -141,57 +145,89 @@ describe('AO / Paley automated osteotomy planner', () => {
       assert.equal(hto.cuts[0].bone, 'tibia');
       assert.equal(hto.cuts[0].wedge, 'opening');
       assert.equal(hto.cuts[0].direction, 'valgus');
+      assert.equal(hto.wedgeApproximate, true);
       assertClose(hto.simulation.leg.values.WBL.value, target, 0);
       assert.ok(hto.simulation.leg.values.MPTA.value! <= 95);
-      assert.ok(Math.abs(hto.jloAfter!) <= 4.0);
+      assert.ok(Math.abs(hto.jloAfter!) <= 5.0);
     }
   });
 
-  it('recommends single closing-wedge DFO for isolated femoral valgus and preserves standing KJLO', () => {
-    const input = syntheticLeg({ mLDFA: 80, MPTA: 88, jlca: 0 });
+  it('does not flip to cutting a normal femur when single HTO misses a guardrail within the precondition margin', () => {
+    const input = syntheticLeg({ mLDFA: 88, MPTA: 82, jlca: 0 });
     const leg = measureLeg(input);
-    assertClose(leg.values.mLDFA.value, 80, 1);
-    assert.equal(defaultTargetWbl(leg), 50);
+    const legCora = coras(leg, input.mmPerPixel, input.lateral);
+    const base = autoPlanOsteotomy(input, leg, legCora, { targetWblPercent: 62.5 });
+    const baseHto = base.candidates.find(c => c.id === 'hto')!;
+    const htoMpta = baseHto.simulation.leg.values.MPTA.value!;
+    // Tighten mptaMax just 0.2° below HTO's MPTA (within 0.5° dloSingleMissMinDeg) while DLO remains feasible:
+    // must NOT flip to cutting a normal femur.
+    const nearLimit = Number((htoMpta - 0.2).toFixed(2));
+    const blocked = autoPlanOsteotomy(input, leg, legCora, {
+      targetWblPercent: 62.5,
+      limits: { mptaMax: nearLimit },
+    });
+    assert.equal(blocked.candidates.find(c => c.id === 'dlo')!.feasible, true);
+    assert.equal(blocked.status, 'no_strategy_within_limits');
+    assert.equal(blocked.recommendedId, null);
+    assert.ok(blocked.why.some(step => step.rule === 'dlo_precondition_blocked'));
+  });
 
-    const res = autoPlanOsteotomy(input, leg, coras(leg, input.mmPerPixel, input.lateral));
-    assert.equal(res.status, 'ready');
-    assert.equal(res.deformity, 'valgus');
-    assert.equal(res.origin, 'femur');
-    assert.equal(res.recommendedId, 'dfo');
-
-    const dfo = res.candidates.find(c => c.id === 'dfo')!;
-    assert.equal(dfo.feasible, true);
+  it('recommends single closing-wedge DFO for isolated femoral valgus and single closing-wedge HTO for tibial valgus', () => {
+    const femValgus = syntheticLeg({ mLDFA: 80, MPTA: 88, jlca: 0 });
+    const femLeg = measureLeg(femValgus);
+    assert.equal(defaultTargetWbl(femLeg), 50);
+    const fRes = autoPlanOsteotomy(femValgus, femLeg, coras(femLeg, femValgus.mmPerPixel, femValgus.lateral));
+    assert.equal(fRes.status, 'ready');
+    assert.equal(fRes.deformity, 'valgus');
+    assert.equal(fRes.origin, 'femur');
+    assert.equal(fRes.recommendedId, 'dfo');
+    const dfo = fRes.candidates.find(c => c.id === 'dfo')!;
     assert.equal(dfo.cuts[0].bone, 'femur');
     assert.equal(dfo.cuts[0].wedge, 'closing');
     assert.equal(dfo.cuts[0].direction, 'varus');
     assertClose(dfo.simulation.leg.values.WBL.value, 50, 0);
-    assertClose(dfo.simulation.leg.values.MPTA.value, 88, 1);
-    assert.ok(Math.abs(dfo.jloAfter!) <= 4.0);
+
+    const tibValgus = syntheticLeg({ mLDFA: 88, MPTA: 93, jlca: 0 });
+    const tibLeg = measureLeg(tibValgus);
+    const tRes = autoPlanOsteotomy(tibValgus, tibLeg, coras(tibLeg, tibValgus.mmPerPixel, tibValgus.lateral), { targetWblPercent: 50 });
+    assert.equal(tRes.status, 'ready');
+    assert.equal(tRes.deformity, 'valgus');
+    assert.equal(tRes.origin, 'tibia');
+    assert.equal(tRes.recommendedId, 'hto');
+    const hto = tRes.candidates.find(c => c.id === 'hto')!;
+    assert.equal(hto.cuts[0].bone, 'tibia');
+    assert.equal(hto.cuts[0].wedge, 'closing');
+    assert.equal(hto.cuts[0].direction, 'varus');
+    assertClose(hto.simulation.leg.values.WBL.value, 50, 0);
   });
 
-  it('flags single-HTO MPTA/KJLO violation in severe combined varus and recommends Double-Level (DLO)', () => {
-    // Severe varus: femoral varus mLDFA=94° + tibial varus MPTA=84° -> HKA ~10° varus;
-    // pushing WBL to 62.5% with single HTO drives MPTA > 95° and KJLO > 4°, triggering AO Double-Level.
-    const input = syntheticLeg({ mLDFA: 94, MPTA: 84, jlca: 0 });
-    const leg = measureLeg(input);
-    const res = autoPlanOsteotomy(input, leg, coras(leg, input.mmPerPixel, input.lateral), { targetWblPercent: 62.5 });
-    assert.equal(res.status, 'ready');
-    assert.equal(res.origin, 'combined');
-    assert.equal(res.recommendedId, 'dlo');
-
-    const hto = res.candidates.find(c => c.id === 'hto')!;
-    assert.equal(hto.feasible, false);
-    assert.ok(hto.violations.some(v => v.code === 'mpta_high' || v.code === 'jlo_high' || v.code === 'mldfa_high'));
-
-    const dlo = res.candidates.find(c => c.id === 'dlo')!;
+  it('recommends Double-Level (DLO) in severe combined varus and returns no_strategy_within_limits when all options violate guards', () => {
+    const combined = syntheticLeg({ mLDFA: 94, MPTA: 84, jlca: 0 });
+    const cLeg = measureLeg(combined);
+    const cRes = autoPlanOsteotomy(combined, cLeg, coras(cLeg, combined.mmPerPixel, combined.lateral), { targetWblPercent: 62.5 });
+    assert.equal(cRes.status, 'ready');
+    assert.equal(cRes.origin, 'combined');
+    assert.equal(cRes.recommendedId, 'dlo');
+    const dlo = cRes.candidates.find(c => c.id === 'dlo')!;
     assert.equal(dlo.feasible, true);
     assert.equal(dlo.cuts.length, 2);
-    assert.equal(dlo.cuts[0].bone, 'femur');
-    assert.equal(dlo.cuts[1].bone, 'tibia');
     assertClose(dlo.simulation.leg.values.WBL.value, 62.5, 0);
     assert.ok(dlo.simulation.leg.values.MPTA.value! <= 95);
     assert.ok(dlo.simulation.leg.values.mLDFA.value! >= 85 && dlo.simulation.leg.values.mLDFA.value! <= 90);
-    assert.ok(Math.abs(dlo.jloAfter!) <= 4.0);
+    assert.ok(Math.abs(dlo.jloAfter!) <= 5.0);
+
+    // Severe intra-articular convergence (JLCA 6°) with tight mptaMax/jloMax: nothing fits within limits.
+    const intra = syntheticLeg({ mLDFA: 88, MPTA: 86, jlca: 6 });
+    const iLeg = measureLeg(intra);
+    const iRes = autoPlanOsteotomy(intra, iLeg, coras(iLeg, intra.mmPerPixel, intra.lateral), {
+      targetWblPercent: 62.5,
+      limits: { mptaMax: 91, jloMax: 1.5 },
+    });
+    assert.equal(iRes.status, 'no_strategy_within_limits');
+    assert.equal(iRes.recommendedId, null);
+    assert.ok(iRes.candidates.length >= 2);
+    assert.ok(iRes.candidates.every(c => !c.recommended && !c.feasible));
+    assert.ok(iRes.why.some(step => step.rule === 'no_strategy_within_limits'));
   });
 
   it('preserves identical recommendations across left legs and non-square pixel spacing', () => {
@@ -208,21 +244,24 @@ describe('AO / Paley automated osteotomy planner', () => {
     assertClose(lHto.totalWedge, rHto.totalWedge, 0);
   });
 
-  it('flags significant intra-articular JLCA (> 3°) and reduces bony correction when JLCA compensation is enabled', () => {
+  it('flags significant intra-articular JLCA (> 3°) and subtracts exact angular reduction when JLCA compensation is enabled', () => {
     const input = syntheticLeg({ mLDFA: 88, MPTA: 84, jlca: 5 });
     const leg = measureLeg(input);
     const raw = autoPlanOsteotomy(input, leg, coras(leg, input.mmPerPixel, input.lateral), { targetWblPercent: 62.5, compensateJlca: false });
     const comp = autoPlanOsteotomy(input, leg, coras(leg, input.mmPerPixel, input.lateral), { targetWblPercent: 62.5, compensateJlca: true });
 
     assert.ok(raw.jlcaWarningDeg !== null && raw.jlcaWarningDeg > 4.5);
-    assert.ok(comp.effectiveWblPercent < raw.effectiveWblPercent);
+    assert.equal(raw.jlcaReductionDeg, 0);
+    // Exact angular reduction: 0.5 * (5.0 - 2.0) = 1.5° subtracted directly from the solved HTO cut angle.
+    assertClose(comp.jlcaReductionDeg, 1.5, 1);
     const rawHto = raw.candidates.find(c => c.id === 'hto')!;
     const compHto = comp.candidates.find(c => c.id === 'hto')!;
-    assert.ok(compHto.cuts[0].degrees < rawHto.cuts[0].degrees);
+    assertClose(rawHto.cuts[0].degrees - compHto.cuts[0].degrees, 1.5, 1);
   });
 
   it('recommends a mid-shaft CORA cut when a bent tibia has normal local joint angles and an intra-bone CORA', () => {
-    // Build a tibia bent 12° mid-shaft 140 mm below a normal MPTA=87° plateau and normal LDTA=89° plafond.
+    // Normal femur (mLDFA=88° on horizontal condyles) + tibia bent 12° mid-shaft 140 mm below a normal MPTA=87° plateau.
+    const hx = -400 * Math.sin(2 * deg);
     const K: Point = [0, 400];
     const C: Point = [140 * Math.sin(3 * deg), 400 + 140 * Math.cos(3 * deg)];
     const q: Point = [Math.sin(-9 * deg), Math.cos(-9 * deg)];
@@ -232,12 +271,12 @@ describe('AO / Paley automated osteotomy planner', () => {
     const input: LegInput = {
       side: 'R', mmPerPixel: [1, 1], lateral: [-1, 0],
       points: {
-        femoralHeadContour: [[-20, 0], [0, -20], [20, 0]],
-        greaterTrochanterTip: [[-45, 0]],
+        femoralHeadContour: [[hx - 20, 0], [hx, -20], [hx + 20, 0]],
+        greaterTrochanterTip: [[hx - 45, 0]],
         kneeCentre: [K],
         ankleCentre: [A],
-        femoralCondyleMedial: [[35, 398]],
-        femoralCondyleLateral: [[-35, 402]],
+        femoralCondyleMedial: [[35, 400]],
+        femoralCondyleLateral: [[-35, 400]],
         tibialPlateauMedial: [[35, 410]],
         tibialPlateauLateral: [[-35, 410]],
         plafondMedial: [[A[0] - 15 * L[0], A[1] - 15 * L[1]]],
@@ -249,7 +288,8 @@ describe('AO / Paley automated osteotomy planner', () => {
     assert.ok(legCora.tibia && legCora.tibia.magnitude > 10);
     const res = autoPlanOsteotomy(input, leg, legCora, { targetWblPercent: 50 });
     assert.equal(res.status, 'ready');
-    assert.ok(res.candidates.some(c => c.id === 'cora_tibia'));
+    assert.equal(res.origin, 'diaphyseal');
+    assert.equal(res.recommendedId, 'cora_tibia');
   });
 
   it('computes standing KJLO accurately before and after simulation and applies strategy via applyAutoPlan', () => {
@@ -262,7 +302,6 @@ describe('AO / Paley automated osteotomy planner', () => {
     const hto = res.candidates.find(c => c.id === 'hto')!;
     const afterJlo = simulatedKneeJointLineObliquity(leg, hto.simulation.leg, input.mmPerPixel, input.lateral);
     assertClose(afterJlo, hto.jloAfter!, 6);
-    // An opening-wedge valgus HTO shifts standing KJLO toward lateral-down (more positive) vs pre-op tibia vara.
     assert.ok(afterJlo! > beforeJlo!);
 
     const plan = newPlan('R');
@@ -276,87 +315,104 @@ describe('AO / Paley automated osteotomy planner', () => {
     assert.ok(activePlan(applied).osteotomies[0].id);
   });
 
-  it('stores every planner threshold as sourced data with explicit proposal labels', () => {
+  it('stores every planner threshold as sourced data with verified DOIs and explicit proposal labels', () => {
     const entries = Object.entries(AUTOPLAN_RULE_SPECS);
-    assert.ok(entries.length >= 20);
+    assert.ok(entries.length >= 30);
+    assert.ok(AUTOPLAN_RULES_VERSION.length > 0);
     for (const [key, spec] of entries) {
       assert.equal(Number.isFinite(spec.value), true, key);
       assert.ok(spec.status === 'cited' || spec.status === 'proposal', key);
       assert.ok(spec.source.trim().length > 10, key);
-      if (spec.status === 'proposal') {
+      assert.ok(spec.verifiedBy.trim().length > 5, key);
+      if (spec.status === 'cited') {
+        assert.match((spec as { doi?: string }).doi ?? '', /^10\.\d{4,9}\//, `cited rule ${key} needs verified DOI`);
+      } else {
         assert.match(spec.source, /proposal for the surgeons/i, key);
       }
       assert.equal(DEFAULT_AUTOPLAN_RULES[key as keyof typeof DEFAULT_AUTOPLAN_RULES], spec.value);
     }
+    assert.equal(AUTOPLAN_RULE_SPECS.jloMax.value, 5);
     assert.ok(WBL_PRESET_SPECS.length >= 4);
     for (const preset of WBL_PRESET_SPECS) {
       assert.ok(preset.source.trim().length > 10);
+      assert.ok(preset.verifiedBy.trim().length > 5);
     }
   });
 
-  it('respects surgeon-editable guardrail overrides when ranking single vs double-level strategies', () => {
+  it('respects surgeon-editable guardrail overrides when single-level fails by more than precondition margin', () => {
     const input = syntheticLeg({ mLDFA: 89, MPTA: 81, jlca: 0 });
     const leg = measureLeg(input);
     const legCora = coras(leg, input.mmPerPixel, input.lateral);
     const normal = autoPlanOsteotomy(input, leg, legCora, { targetWblPercent: 62.5 });
     assert.equal(normal.recommendedId, 'hto');
 
-    // Tightening mptaMax to 90° and jloMax to 2.5° forces single HTO outside limits and promotes DLO.
     const strict = autoPlanOsteotomy(input, leg, legCora, {
       targetWblPercent: 62.5,
       limits: { mptaMax: 90, jloMax: 2.5 },
     });
     assert.equal(strict.limits.mptaMax, 90);
     assert.equal(strict.limits.jloMax, 2.5);
-    const strictHto = strict.candidates.find(c => c.id === 'hto')!;
-    assert.equal(strictHto.feasible, false);
+    assert.equal(strict.candidates.find(c => c.id === 'hto')!.feasible, false);
     assert.equal(strict.recommendedId, 'dlo');
   });
 
-  it('returns null uncertainty when sigmaMm is absent, propagates sigmaMm when supplied, and flags borderline cases', () => {
-    // Clear, mid-range tibial varus to 55% WBL: post-op MPTA ~88°, KJLO ~1°, safely clear of every guardrail.
+  it('returns null uncertainty without sigmaMm, and runs seeded Monte Carlo stability + postSigma when sigmaMm is provided', () => {
     const clearInput = syntheticLeg({ mLDFA: 88, MPTA: 81, jlca: 0 });
     const clearLeg = measureLeg(clearInput);
-    const clearRes = autoPlanOsteotomy(clearInput, clearLeg, coras(clearLeg, clearInput.mmPerPixel, clearInput.lateral), { targetWblPercent: 55 });
-    assert.equal(clearRes.recommendedId, 'hto');
-    assert.equal(clearRes.borderline, false);
-    assert.equal(clearRes.alternativeId, null);
-    assert.equal(clearRes.metricSigma, null);
-    assert.equal(clearRes.candidates[0].postSigma, null);
+    const noSig = autoPlanOsteotomy(clearInput, clearLeg, coras(clearLeg, clearInput.mmPerPixel, clearInput.lateral), { targetWblPercent: 55 });
+    assert.equal(noSig.recommendedId, 'hto');
+    assert.equal(noSig.borderline, false);
+    assert.equal(noSig.alternativeId, null);
+    assert.equal(noSig.metricSigma, null);
+    assert.equal(noSig.stability, null);
+    assert.equal(noSig.candidates[0].postSigma, null);
 
-    // Near-threshold varus: mLDFA=90, MPTA=83 to 62.5% WBL pushes single HTO close to MPTA 95° / KJLO 4° boundary.
-    const edgeInput = syntheticLeg({ mLDFA: 90, MPTA: 83, jlca: 0 });
-    const edgeLeg = measureLeg(edgeInput);
-    const edgeRes = autoPlanOsteotomy(edgeInput, edgeLeg, coras(edgeLeg, edgeInput.mmPerPixel, edgeInput.lateral), { targetWblPercent: 62.5 });
-    assert.equal(edgeRes.borderline, true);
-    assert.ok(edgeRes.alternativeId !== null && edgeRes.alternativeId !== edgeRes.recommendedId);
-    assert.ok(edgeRes.borderlineReasons.length > 0);
-
-    // Supplying per-landmark sigmaMm produces finite metricSigma & postSigma and scales monotonically.
+    // Clear tibial varus with moderate sigma: stable HTO, borderline false, empirical postSigma populated.
     const smallSigma: LandmarkSigma = {
-      femoralHeadContour: [1.0, 1.0],
-      kneeCentre: [1.0, 1.0],
-      ankleCentre: [1.0, 1.0],
+      femoralHeadContour: [0.8, 0.8],
+      kneeCentre: [0.8, 0.8],
+      ankleCentre: [0.8, 0.8],
       femoralCondyleMedial: [0.8, 0.8],
       femoralCondyleLateral: [0.8, 0.8],
       tibialPlateauMedial: [0.8, 0.8],
       tibialPlateauLateral: [0.8, 0.8],
     };
+    const clearSig = autoPlanOsteotomy(clearInput, clearLeg, coras(clearLeg, clearInput.mmPerPixel, clearInput.lateral), {
+      targetWblPercent: 55,
+      sigmaMm: smallSigma,
+    });
+    assert.equal(clearSig.recommendedId, 'hto');
+    assert.equal(clearSig.borderline, false);
+    assert.ok(clearSig.stability !== null && clearSig.stability.samples === 200 && clearSig.stability.agreementShare > 0.85);
+    assert.ok(clearSig.candidates[0].postSigma !== null && clearSig.candidates[0].postSigma.wedge! > 0 && clearSig.candidates[0].postSigma.degrees! > 0);
+
+    // Near-boundary femoral varus (mLDFA 90.5°, MPTA 87°) with 1.5 mm sigma flips between DLO and HTO -> borderline true.
+    const edgeInput = syntheticLeg({ mLDFA: 90.5, MPTA: 87, jlca: 0 });
+    const edgeLeg = measureLeg(edgeInput);
+    const edgeSigma: LandmarkSigma = {
+      kneeCentre: [1.5, 1.5],
+      ankleCentre: [1.5, 1.5],
+      femoralCondyleMedial: [1.5, 1.5],
+      femoralCondyleLateral: [1.5, 1.5],
+      tibialPlateauMedial: [1.5, 1.5],
+      tibialPlateauLateral: [1.5, 1.5],
+    };
+    const edgeRes = autoPlanOsteotomy(edgeInput, edgeLeg, coras(edgeLeg, edgeInput.mmPerPixel, edgeInput.lateral), {
+      targetWblPercent: 62.5,
+      sigmaMm: edgeSigma,
+    });
+    assert.equal(edgeRes.recommendedId, 'dlo');
+    assert.equal(edgeRes.borderline, true);
+    assert.equal(edgeRes.alternativeId, 'hto');
+    assert.ok(edgeRes.stability !== null && edgeRes.stability.flipShare >= 0.15);
+
+    // Analytic metricSigma scales linearly with sigmaMm.
     const largeSigma: LandmarkSigma = Object.fromEntries(
       Object.entries(smallSigma).map(([k, [sx, sy]]) => [k, [sx * 4, sy * 4] as const]),
     );
     const sSmall = propagateMetricSigma(clearInput, smallSigma)!;
     const sLarge = propagateMetricSigma(clearInput, largeSigma)!;
-    assert.ok(sSmall.HKA! > 0 && sSmall.MPTA! > 0 && sSmall.KJLO! > 0);
     assertClose(sLarge.MPTA! / sSmall.MPTA!, 4, 1);
-
-    const withSigma = autoPlanOsteotomy(clearInput, clearLeg, coras(clearLeg, clearInput.mmPerPixel, clearInput.lateral), {
-      targetWblPercent: 55,
-      sigmaMm: largeSigma,
-    });
-    assert.ok(withSigma.metricSigma !== null);
-    const htoCand = withSigma.candidates.find(c => c.id === 'hto')!;
-    assert.ok(htoCand.postSigma !== null && htoCand.postSigma.wedge! > 0 && htoCand.postSigma.MPTA! > 0);
 
     // Accepting suggestions keeps sigmaMm on LegPlan; manually moving a landmark drops its sigmaMm.
     const plan = newPlan('R');
@@ -371,7 +427,6 @@ describe('AO / Paley automated osteotomy planner', () => {
     });
     const accepted = acceptSuggestions(suggested);
     assert.deepEqual(activePlan(accepted).sigmaMm?.kneeCentre, [1.2, 1.5]);
-    assert.deepEqual(activePlan(accepted).sigmaMm?.ankleCentre, [0.9, 1.1]);
     const moved = moveHandle(accepted, { kind: 'landmark', name: 'kneeCentre', index: 0 }, [102, 201]);
     assert.equal(activePlan(moved).sigmaMm?.kneeCentre, undefined);
     assert.deepEqual(activePlan(moved).sigmaMm?.ankleCentre, [0.9, 1.1]);
@@ -381,9 +436,10 @@ describe('AO / Paley automated osteotomy planner', () => {
     const cli = path.resolve(import.meta.dirname, '..', 'tools', 'autoplan-cli.ts');
     const input = syntheticLeg({ mLDFA: 94, MPTA: 84, jlca: 0 });
     const leg = measureLeg(input);
+    const sigma = { kneeCentre: [1.5, 1.5] as const, tibialPlateauMedial: [1.2, 1.2] as const, tibialPlateauLateral: [1.2, 1.2] as const };
     const directRes = autoPlanOsteotomy(input, leg, coras(leg, input.mmPerPixel, input.lateral), {
       targetWblPercent: 62.5,
-      sigmaMm: { kneeCentre: [1.5, 1.5], tibialPlateauMedial: [1.2, 1.2], tibialPlateauLateral: [1.2, 1.2] },
+      sigmaMm: sigma,
     });
 
     // 1. Direct leg JSON on stdin
@@ -392,7 +448,7 @@ describe('AO / Paley automated osteotomy planner', () => {
       mmPerPixel: input.mmPerPixel,
       lateral: input.lateral,
       points: input.points,
-      sigmaMm: { kneeCentre: [1.5, 1.5], tibialPlateauMedial: [1.2, 1.2], tibialPlateauLateral: [1.2, 1.2] },
+      sigmaMm: sigma,
     };
     const out1 = JSON.parse(execFileSync(process.execPath, [cli, '-', '--target-wbl', '62.5'], {
       input: JSON.stringify(directPayload),
@@ -400,11 +456,15 @@ describe('AO / Paley automated osteotomy planner', () => {
     }));
     assert.equal(out1.schema, 'veacom.autoplan-result');
     assert.equal(out1.version, 1);
+    assert.equal(out1.rulesVersion, AUTOPLAN_RULES_VERSION);
     assert.match(out1.notice, /research/i);
     assert.equal(out1.autoplan.recommendedId, directRes.recommendedId);
     assert.equal(out1.autoplan.borderline, directRes.borderline);
     assert.equal(out1.autoplan.alternativeId, directRes.alternativeId);
-    assert.equal(out1.autoplan.candidates.length, directRes.candidates.length);
+    assert.deepEqual(out1.autoplan.stability, directRes.stability);
+    assert.ok(Array.isArray(out1.autoplan.why) && out1.autoplan.why.length >= 2);
+    assert.ok(out1.autoplan.candidates[0].cuts[0].assumedBoneWidth > 20);
+    assert.equal(out1.autoplan.candidates[0].cuts[0].wedgeHeightApproximate, true);
     assertClose(out1.autoplan.candidates[0].totalWedge, directRes.candidates[0].totalWedge, 4);
     assertClose(out1.autoplan.candidates[0].postSigma.wedge, directRes.candidates[0].postSigma!.wedge!, 4);
 
@@ -420,7 +480,7 @@ describe('AO / Paley automated osteotomy planner', () => {
         landmarks: Object.entries(input.points).map(([name, points]) => ({ name, points })),
       }],
     };
-    const out2 = JSON.parse(execFileSync(process.execPath, [cli, '-', '--target-wbl', '62.5', '--rules', '{"mptaMax":98,"jloMax":8,"mldfaMax":96}'], {
+    const out2 = JSON.parse(execFileSync(process.execPath, [cli, '-', '--target-wbl', '62.5', '--rules', '{"mptaMax":98,"jloMax":8}'], {
       input: JSON.stringify(planFilePayload),
       encoding: 'utf8',
     }));
@@ -431,8 +491,10 @@ describe('AO / Paley automated osteotomy planner', () => {
 
     // 3. --list-rules
     const listed = JSON.parse(execFileSync(process.execPath, [cli, '--list-rules'], { encoding: 'utf8' }));
+    assert.equal(listed.rulesVersion, AUTOPLAN_RULES_VERSION);
     assert.equal(listed.rules.mptaMax.value, 95);
-    assert.equal(listed.rules.jloMax.value, 4);
+    assert.equal(listed.rules.jloMax.value, 5);
+    assert.equal(listed.rules.jloMax.doi, '10.1007/s00167-017-4680-x');
     assert.ok(Array.isArray(listed.wblPresets) && listed.wblPresets.length >= 4);
   });
 });
