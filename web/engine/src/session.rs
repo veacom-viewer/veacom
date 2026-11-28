@@ -874,7 +874,7 @@ mod tests {
         let rescaled = build_raw_volume_plan(&series, &["int16", "float32"], resolve).unwrap();
         assert_eq!(rescaled.direct_pixel_type, None);
 
-        // Mismatched file size rejects raw plan safely.
+        // Mismatched file size rejects raw plan.
         assert!(build_raw_volume_plan(&series, &["int16"], |_| Some((10, 1))).is_none());
     }
 }

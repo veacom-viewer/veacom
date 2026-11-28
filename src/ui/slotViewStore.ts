@@ -5,9 +5,14 @@ import type { Slot } from './workspaceHelpers';
 /** True when `a` and `b` differ only in display window values (no slice, plane, zoom, pan, or rotation change). */
 export function isWindowOnlyChange(a: ViewState, b: ViewState): boolean {
   if (a === b) return false;
+  return a.slice === b.slice && isSliceOrWindowOnlyChange(a, b);
+}
+
+/** True when `a` and `b` differ only in slice position and/or display window values. */
+export function isSliceOrWindowOnlyChange(a: ViewState, b: ViewState): boolean {
+  if (a === b) return false;
   return a.plane === b.plane
     && a.mode === b.mode
-    && a.slice === b.slice
     && a.zoom === b.zoom
     && a.pan[0] === b.pan[0]
     && a.pan[1] === b.pan[1]

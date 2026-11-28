@@ -232,12 +232,14 @@ export default function App() {
   const slotsRef = useRef(slots);
   const [slotStore] = useState(() => new SlotViewStore());
   const slotsFlushTimer = useRef<number | null>(null);
+  const slotsFlushMaxTimer = useRef<number | null>(null);
+  const clearSlotFlushTimers = () => {
+    if (slotsFlushTimer.current !== null) { window.clearTimeout(slotsFlushTimer.current); slotsFlushTimer.current = null; }
+    if (slotsFlushMaxTimer.current !== null) { window.clearTimeout(slotsFlushMaxTimer.current); slotsFlushMaxTimer.current = null; }
+  };
   const setSlots = (next: Slot[] | ((current: Slot[]) => Slot[])) => {
-    const hadPending = slotsFlushTimer.current !== null;
-    if (hadPending) {
-      window.clearTimeout(slotsFlushTimer.current!);
-      slotsFlushTimer.current = null;
-    }
+    const hadPending = slotsFlushTimer.current !== null || slotsFlushMaxTimer.current !== null;
+    if (hadPending) clearSlotFlushTimers();
     const resolved = typeof next === 'function' ? next(slotsRef.current) : next;
     if (resolved === slotsRef.current) {
       if (hadPending) setSlotsState(slotsRef.current);
@@ -251,27 +253,25 @@ export default function App() {
     if (next === slotsRef.current) return;
     slotsRef.current = next;
     slotStore.syncSlots(next, immediate);
-    // Trailing throttle rather than debounce so continuous scrolling or cine playback still reconciles App state periodically.
-    if (slotsFlushTimer.current === null) {
-      slotsFlushTimer.current = window.setTimeout(() => {
-        slotsFlushTimer.current = null;
-        setSlotsState(slotsRef.current);
-      }, 150);
+    // Trailing debounce keeps 1-1.5 s paging bursts and W/L drags free of mid-burst App re-renders,
+    // while the 2 s max-wait timer ensures continuous cine playback still reconciles App state periodically.
+    if (slotsFlushTimer.current !== null) window.clearTimeout(slotsFlushTimer.current);
+    const flush = () => {
+      clearSlotFlushTimers();
+      setSlotsState(slotsRef.current);
+    };
+    slotsFlushTimer.current = window.setTimeout(flush, 200);
+    if (slotsFlushMaxTimer.current === null) {
+      slotsFlushMaxTimer.current = window.setTimeout(flush, 2000);
     }
   };
   const flushLiveSlots = () => {
-    if (slotsFlushTimer.current !== null) {
-      window.clearTimeout(slotsFlushTimer.current);
-      slotsFlushTimer.current = null;
+    if (slotsFlushTimer.current !== null || slotsFlushMaxTimer.current !== null) {
+      clearSlotFlushTimers();
       setSlotsState(slotsRef.current);
     }
   };
-  useEffect(() => () => {
-    if (slotsFlushTimer.current !== null) {
-      window.clearTimeout(slotsFlushTimer.current);
-      slotsFlushTimer.current = null;
-    }
-  }, []);
+  useEffect(() => () => { clearSlotFlushTimers(); }, []);
   const inspectorShownRef = useRef(false);
   const checklistShownRef = useRef(false);
   const deformityShownRef = useRef(false);
@@ -794,7 +794,7 @@ export default function App() {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      if (slotsFlushTimer.current !== null) { window.clearTimeout(slotsFlushTimer.current); slotsFlushTimer.current = null; }
+      clearSlotFlushTimers();
       frameCache.dispose();
       for (const request of frameRequests.current.values()) request.controller.abort();
     };
@@ -807,7 +807,11 @@ export default function App() {
     let disposed = false;
     const inspect = async () => {
       let info: RendererInfo;
-      try { info = sliceRenderer().info; }
+      try {
+        const renderer = sliceRenderer();
+        info = renderer.info;
+        if (window.veacom?.web) renderer.prewarmSourcePrograms();
+      }
       catch (error) { if (!disposed) { graphicsChecked.current = true; setGraphics(null); setGraphicsError(error); } return; }
       const pendingStatus = window.veacom?.getGraphicsStatus?.();
       const status = pendingStatus ? await pendingStatus.catch(() => undefined) : undefined;
@@ -1170,19 +1174,25 @@ export default function App() {
       let volumePromise: Promise<Volume> | undefined;
       if (!cached && item.dimensions[2] > 1) {
         // Fetch the opening slice before launching full-volume decode so parallel CPU decoding does not
-        // contend with the 3-ms first frame, then overlap full-volume decode with shader link and first paint.
+        // contend with the first frame. On desktop the separate native process overlaps full-volume decode
+        // with shader link and paint; in the browser, wait until the preview has painted so worker IO and
+        // CPU do not delay first paint.
         // Preview is best-effort; loadVolume below reports any real decode error to the pane.
         const preview = await frameCache.get(item, openingSlice(item)).catch(() => undefined);
-        volumePromise = loadVolume(item);
-        // Prevent unhandledrejection if loadVolume fails while preview compiles or paints; awaited below.
-        void volumePromise.catch(() => { /* Awaited below by startFull. */ });
+        if (!window.veacom?.web) {
+          volumePromise = loadVolume(item);
+          // Prevent unhandledrejection if loadVolume fails while preview compiles or paints; awaited below.
+          void volumePromise.catch(() => { /* Awaited below by startFull. */ });
+        }
         if (preview && previewWanted()) {
           await prepareSourceProgram(preview);
           if (previewWanted()) {
             storeVolume(preview);
             await new Promise<void>(resolve => {
-              const timer = window.setTimeout(resolve, 32);
-              requestAnimationFrame(() => { window.clearTimeout(timer); resolve(); });
+              const waitTwo = Boolean(window.veacom?.web);
+              const timer = window.setTimeout(resolve, waitTwo ? 64 : 32);
+              const done = () => { window.clearTimeout(timer); resolve(); };
+              requestAnimationFrame(() => { if (waitTwo) requestAnimationFrame(done); else done(); });
             });
           }
         }

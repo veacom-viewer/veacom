@@ -1058,10 +1058,13 @@ mod tests {
         );
 
         let mut warnings = crate::message::Notes::default();
-        warnings.push(note!(
-            "test.warn",
+        warnings.push(crate::message::Note::new(
+            "series.noPixelSpacing",
             "Sample warning with \"quotes\" and {detail}",
-            detail = "line1\nline2"
+            std::collections::BTreeMap::from([(
+                "detail",
+                crate::message::Param::Text("line1\nline2".into()),
+            )]),
         ));
         let populated_series = Series {
             catalog_revision: 42,

@@ -186,7 +186,7 @@ describe('chunked browser volume assembly', () => {
         if (start === 0) return null; // Exercise fallback to decodeChunkInto.
         return encodeChunk(frames.slice(start, start + count).flat(), 'uint16');
       },
-      decodeRawChunk: (start, count, pixelType, rawBytes, target) => {
+      decodeRawChunk: (_start, count, pixelType, rawBytes, target) => {
         const stored = new Uint16Array(rawBytes.buffer, rawBytes.byteOffset, count * 2);
         if (pixelType === 'int16' && [...stored].some(v => v > 32767)) return 'typeDoesNotFit';
         target.set(encodeChunk([...stored], pixelType));
