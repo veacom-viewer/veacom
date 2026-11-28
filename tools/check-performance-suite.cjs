@@ -22,7 +22,7 @@ const { authorizeImportPaths } = require('./privileged-imaging.cjs');
 const { ignoreOutsideInput } = require('./lib/outside-input.cjs');
 const { closeDesktop } = require('./lib/close-desktop.cjs');
 const { toggleMpr } = require('./lib/mpr.cjs');
-const { createRandom, median, compareRounds } = require('./lib/open-speed.cjs');
+const { createRandom, quantile, median, compareRounds } = require('./lib/open-speed.cjs');
 
 const args = Object.fromEntries(process.argv.slice(2).map(arg => {
   const match = /^--([^=]+)(?:=(.*))?$/s.exec(arg);
@@ -203,7 +203,7 @@ async function benchDesktopInteractive(build, studies) {
     await page.evaluate(() => {
       const perf = {
         started: 0, importReturned: 0,
-        requests: [], bodyReads: [], frames: [], longTasks: [], rafGaps: [],
+        requests: [], frames: [], longTasks: [], rafGaps: [],
         canvasResizeMs: 0, getErrorMs: 0, domMutations: 0,
       };
       window.__EVAL__ = perf;
@@ -212,10 +212,27 @@ async function benchDesktopInteractive(build, studies) {
       window.fetch = async function (...a) {
         const started = now();
         const url = typeof a[0] === 'string' ? a[0] : a[0].url || String(a[0]);
-        const rec = { path: new URL(url, location.href).pathname, started };
+        const rec = { path: new URL(url, location.href).pathname, started, headers: null, bodyDone: null };
         perf.requests.push(rec);
         const resp = await origFetch.apply(this, a);
         rec.headers = now();
+        if (rec.path.startsWith('/_imaging/volume/')) {
+          if (resp.body) {
+            const origGetReader = resp.body.getReader.bind(resp.body);
+            resp.body.getReader = function (...rArgs) {
+              const reader = origGetReader(...rArgs);
+              reader.closed.then(() => { if (rec.bodyDone === null) rec.bodyDone = now(); }, () => {});
+              return reader;
+            };
+          } else {
+            const origArrayBuffer = resp.arrayBuffer.bind(resp);
+            resp.arrayBuffer = async function () {
+              const buf = await origArrayBuffer();
+              if (rec.bodyDone === null) rec.bodyDone = now();
+              return buf;
+            };
+          }
+        }
         return resp;
       };
       for (const prop of ['width', 'height']) {
@@ -273,8 +290,8 @@ async function benchDesktopInteractive(build, studies) {
       return {
         indexReadyMs: p.importReturned - p.started,
         firstPreviewSubmitMs: previewFrame ? previewFrame.at - p.started : null,
-        fullHeadersMs: volReq ? volReq.headers - p.started : null,
-        fullBodyReadMs: volReq && fullFrame ? fullFrame.at - volReq.headers : null,
+        fullHeadersMs: volReq && volReq.headers !== null ? volReq.headers - p.started : null,
+        fullBodyReadMs: volReq && volReq.headers !== null && volReq.bodyDone !== null ? volReq.bodyDone - volReq.headers : null,
         fullSubmitMs: fullFrame ? fullFrame.at - p.started : null,
         canvasResizeStallMs: p.canvasResizeMs,
         getErrorStallMs: p.getErrorMs,
@@ -511,31 +528,61 @@ function flattenMetrics(obj, prefix = '') {
 
 const HIGHER_IS_BETTER = /PerSec$|MiBs$/;
 
+function comparePairedMetric(pairs, higherBetter, metricSeed) {
+  const rawBase = median(pairs.map(p => p.base));
+  const rawHead = median(pairs.map(p => p.head));
+  const base = Number(rawBase.toFixed(2));
+  const head = Number(rawHead.toFixed(2));
+  const changePct = rawBase === 0 ? (rawHead === 0 ? 0 : null) : Number((((rawHead - rawBase) / rawBase) * 100).toFixed(1));
+  if (pairs.length < 3) return { base, head, changePct, verdict: 'too few rounds' };
+
+  if (pairs.every(p => p.base > 0 && p.head > 0)) {
+    const cmp = compareRounds(pairs, { threshold: 0.03, minMs: 0.5, seed: metricSeed });
+    let verdict = cmp.verdict;
+    if (higherBetter && verdict === 'faster') verdict = 'slower';
+    else if (higherBetter && verdict === 'slower') verdict = 'faster';
+    return { base, head, changePct, verdict };
+  }
+
+  // Some or all rounds are 0, so log-ratios would drop zero rounds; bootstrap paired differences instead.
+  const diffs = pairs.map(p => p.head - p.base);
+  const random = createRandom(metricSeed);
+  const estimates = [];
+  for (let i = 0; i < 2000; i++) {
+    estimates.push(median(diffs.map(() => diffs[Math.floor(random() * diffs.length)])));
+  }
+  const low = quantile(estimates, 0.025);
+  const high = quantile(estimates, 0.975);
+  const thresholdDiff = 0.03 * Math.max(Math.abs(rawBase), Math.abs(rawHead));
+  const large = Math.abs(rawHead - rawBase) >= 0.5;
+  let verdict = 'same';
+  if (large && low > thresholdDiff) verdict = higherBetter ? 'faster' : 'slower';
+  else if (large && high < -thresholdDiff) verdict = higherBetter ? 'slower' : 'faster';
+  return { base, head, changePct, verdict };
+}
+
 function summarize(allRounds) {
-  const keys = Object.keys(flattenMetrics(allRounds[0].head));
+  const keySet = new Set();
+  for (const r of allRounds) {
+    for (const k of Object.keys(flattenMetrics(r.head))) keySet.add(k);
+    if (roots.base && r.base) {
+      for (const k of Object.keys(flattenMetrics(r.base))) keySet.add(k);
+    }
+  }
   const rows = [];
-  for (const key of keys) {
+  for (const key of keySet) {
     const headVals = allRounds.map(r => flattenMetrics(r.head)[key]).filter(Number.isFinite);
-    const row = { metric: key, head: Number(median(headVals).toFixed(2)) };
+    const row = { metric: key, head: headVals.length ? Number(median(headVals).toFixed(2)) : null };
     if (roots.base) {
-      const baseVals = allRounds.map(r => flattenMetrics(r.base)[key]).filter(Number.isFinite);
-      row.base = Number(median(baseVals).toFixed(2));
-      const higherBetter = HIGHER_IS_BETTER.test(key);
-      if (row.base === 0 && row.head === 0) {
-        row.changePct = 0;
-        row.verdict = 'same';
-      } else if (row.base === 0) {
-        row.changePct = null;
-        row.verdict = Math.abs(row.head) >= 0.5 ? (higherBetter ? 'faster' : 'slower') : 'same';
-      } else if (row.head === 0) {
-        row.changePct = -100;
-        row.verdict = Math.abs(row.base) >= 0.5 ? (higherBetter ? 'slower' : 'faster') : 'same';
+      const pairs = allRounds
+        .map(r => ({ base: flattenMetrics(r.base)[key], head: flattenMetrics(r.head)[key] }))
+        .filter(p => Number.isFinite(p.base) && Number.isFinite(p.head));
+      if (pairs.length > 0) {
+        Object.assign(row, comparePairedMetric(pairs, HIGHER_IS_BETTER.test(key), seed));
       } else {
-        row.changePct = Number((((row.head - row.base) / row.base) * 100).toFixed(1));
-        const cmp = compareRounds(allRounds.map(r => ({ base: flattenMetrics(r.base)[key], head: flattenMetrics(r.head)[key] })), { threshold: 0.03, minMs: 0.5, seed });
-        row.verdict = cmp.verdict;
-        if (higherBetter && cmp.verdict === 'faster') row.verdict = 'slower';
-        else if (higherBetter && cmp.verdict === 'slower') row.verdict = 'faster';
+        row.base = null;
+        row.changePct = null;
+        row.verdict = 'too few rounds';
       }
     }
     rows.push(row);
@@ -554,13 +601,15 @@ function formatMarkdown(summary) {
     lines.push('| Metric | Base median | Head median | Change | Verdict |');
     lines.push('| --- | ---: | ---: | ---: | --- |');
     for (const r of summary) {
-      const change = r.changePct === null ? `n/a (+${r.head})` : `${r.changePct > 0 ? '+' : ''}${r.changePct}%`;
-      lines.push(`| \`${r.metric}\` | ${r.base} | ${r.head} | ${change} | ${r.verdict} |`);
+      const baseText = r.base === null ? 'n/a' : String(r.base);
+      const headText = r.head === null ? 'n/a' : String(r.head);
+      const change = r.changePct === null ? (r.base === 0 && r.head !== null ? `n/a (+${r.head})` : 'n/a') : `${r.changePct > 0 ? '+' : ''}${r.changePct}%`;
+      lines.push(`| \`${r.metric}\` | ${baseText} | ${headText} | ${change} | ${r.verdict} |`);
     }
   } else {
     lines.push('| Metric | Head median |');
     lines.push('| --- | ---: |');
-    for (const r of summary) lines.push(`| \`${r.metric}\` | ${r.head} |`);
+    for (const r of summary) lines.push(`| \`${r.metric}\` | ${r.head === null ? 'n/a' : r.head} |`);
   }
   return lines.join('\n') + '\n';
 }
