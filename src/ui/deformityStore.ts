@@ -30,7 +30,9 @@ export interface LegPlan {
   activeCut?: number;
   /** The model's suggestions the reader has not accepted or moved yet: drawn apart from the landmarks and never measured.
    * `unchecked`: the suggested landmarks whose model channels have no check on real films (suggest.ts UNCHECKED). */
-  suggested?: { model: ModelRef; points: Landmarks; unchecked?: LandmarkName[] };
+  suggested?: { model: ModelRef; points: Landmarks; unchecked?: LandmarkName[]; sigmaMm?: Partial<Record<LandmarkName, readonly [number, number]>> };
+  /** Accepted model per-landmark 1-sigma uncertainty (σ_x, σ_y) in mm (Stage B v3 RLE); cleared when manually placed/moved. */
+  sigmaMm?: Partial<Record<LandmarkName, readonly [number, number]>>;
   /** Per landmark: a suggestion of it has been on screen (`shown`), the model its points came from while the reader
    * keeps the points a suggestion gave (`model`), whether that model's channel was unchecked on real films
    * (`unchecked`), and how the model made them (`construction`: the femoral head's ring around the model's hip centre).

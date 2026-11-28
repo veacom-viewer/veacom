@@ -14,7 +14,8 @@ import { NORMALS, type ValueKey } from '../imaging/deformity/normals';
 import { fitCircle, distance } from '../imaging/deformity/plane';
 import { coraPlaceable, MAX_OSTEOTOMIES, solveAngleMany, type Osteotomy, type Target } from '../imaging/deformity/osteotomy';
 import {
-  autoPlanOsteotomy, DEFAULT_AUTOPLAN_LIMITS, defaultTargetWbl, WBL_PRESETS, type StrategyCandidate,
+  AUTOPLAN_RULE_SPECS, autoPlanOsteotomy, DEFAULT_AUTOPLAN_LIMITS, defaultTargetWbl, WBL_PRESET_SPECS,
+  type AutoPlanLimits, type StrategyCandidate,
 } from '../imaging/deformity/autoplan';
 import { coraNeeds } from '../imaging/deformity/analysis';
 import { UNCHECKED } from '../imaging/deformity/suggest';
@@ -38,6 +39,14 @@ import './DeformityPanel.css';
 const VALUE_ORDER: Array<Value['key']> = ['mLPFA', 'mLDFA', 'aLDFA', 'MPTA', 'LDTA', 'JLCA', 'AMA', 'HKA', 'MAD', 'WBL', 'femurLength', 'tibiaLength', 'limbLength'];
 const NAMED: Partial<Record<Value['key'], MessageKey>> = { WBL: 'deformity.value.WBL', femurLength: 'deformity.value.femurLength', tibiaLength: 'deformity.value.tibiaLength', limbLength: 'deformity.value.limbLength' };
 const BALLS = [25, 25.4, 30];
+const LIMIT_FIELDS: ReadonlyArray<{ key: keyof AutoPlanLimits; min: number; max: number; step: number }> = [
+  { key: 'mptaMin', min: 75, max: 92, step: 0.5 },
+  { key: 'mptaMax', min: 88, max: 105, step: 0.5 },
+  { key: 'mldfaMin', min: 75, max: 90, step: 0.5 },
+  { key: 'mldfaMax', min: 85, max: 100, step: 0.5 },
+  { key: 'jloMax', min: 1, max: 12, step: 0.5 },
+  { key: 'maxSingleAngle', min: 5, max: 35, step: 0.5 },
+];
 const CORA_KEY = { femur: 'coraFemur', tibia: 'coraTibia' } as const;
 /** The value each step of the malalignment test reads (analysis.ts malalignmentTest). */
 const STEP_KEY = { mad: 'MAD', femur: 'mLDFA', tibia: 'MPTA', joint: 'JLCA', subluxation: 'subluxation' } as const;
@@ -118,6 +127,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
   const [bone, setBone] = useState<Osteotomy['bone']>('tibia');
   const [customTargetWbl, setCustomTargetWbl] = useState<Record<string, number>>({});
   const [compensateJlca, setCompensateJlca] = useState(false);
+  const [customLimits, setCustomLimits] = useState<Partial<AutoPlanLimits>>({});
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -177,7 +187,14 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
     change(current => addCoraCut(current, targetBone, frame));
   };
   const targetWbl = customTargetWbl[plan.id] ?? defaultTargetWbl(leg);
-  const autoplan = autoPlanOsteotomy(view.input, leg, view.cora, { targetWblPercent: targetWbl, compensateJlca });
+  const activeLimits: AutoPlanLimits = { ...DEFAULT_AUTOPLAN_LIMITS, ...customLimits };
+  const hasCustomLimits = Object.keys(customLimits).length > 0;
+  const autoplan = autoPlanOsteotomy(view.input, leg, view.cora, {
+    targetWblPercent: targetWbl,
+    compensateJlca,
+    sigmaMm: plan.sigmaMm,
+    limits: customLimits,
+  });
   const applyStrategy = (candidate: StrategyCandidate) => {
     deformity.setPlacing(null);
     deformity.setEditCutout(false);
@@ -265,7 +282,14 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
       // Suggestions turned off for a folder's run while the model ran: none is put on its film.
       const run = labelQueue.get();
       if (run.folder && !run.suggestions && run.seriesIds.includes(series.id)) { setStatus(t('label.suggestionsOff')); return; }
-      deformity.change(key, current => withSuggestions(current, Object.fromEntries(Object.entries(found).map(([name, item]) => [name, item.points])), MODEL, UNCHECKED));
+      const sigmaMap = Object.fromEntries(Object.entries(found).flatMap(([name, item]) => item.sigmaMm ? [[name, item.sigmaMm]] : []));
+      deformity.change(key, current => withSuggestions(
+        current,
+        Object.fromEntries(Object.entries(found).map(([name, item]) => [name, item.points])),
+        MODEL,
+        UNCHECKED,
+        sigmaMap,
+      ));
       const count = Object.keys(activePlan(deformity.get().films[key]!).suggested?.points ?? {}).length;
       setStatus(t('deformity.suggestDone', { count, seconds: (total / 1000).toFixed(1) }));
     } catch (error) {
@@ -402,14 +426,14 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
             return [NAMED[name] ? t(NAMED[name]) : name, `${valueText(leg.values[name], '', t)} → ${valueText(after[name], '', t)}`, undefined, given ? cautions(name === 'WBL', unchecked.has(name)) : undefined] as ReportSection['rows'][number];
           }),
           ...(view.jloBefore !== null || view.jloAfter !== null
-            ? [[t('deformity.jlo'), `${jloText(view.jloBefore, t)} → ${jloText(view.jloAfter, t)}`, `±${DEFAULT_AUTOPLAN_LIMITS.jloMax}°`] as ReportSection['rows'][number]]
+            ? [[t('deformity.jlo'), `${jloText(view.jloBefore, t)} → ${jloText(view.jloAfter, t)}`, `±${activeLimits.jloMax}°`] as ReportSection['rows'][number]]
             : []),
         ] });
       }
       const canvas = drawReport({ title: `${t('deformity.title')} · ${planName(film, plan.id, t)}`,
         lines: header,
         pictures, sections,
-        footer: [view.simulation ? t('deformity.report.simulated') : '', t('deformity.report.footer', { version: window.veacom?.getVersion() ?? '', date: new Date().toLocaleString(locale) })].filter(Boolean) });
+        footer: [view.simulation ? t('deformity.report.simulated') : '', t('deformity.autoplan.research'), t('deformity.report.footer', { version: window.veacom?.getVersion() ?? '', date: new Date().toLocaleString(locale) })].filter(Boolean) });
       const where = await save('veacom-deformity-report.png', await pngBytes(canvas));
       setStatus(where ? t('deformity.reportSaved', { file: where.split(/[\\/]/).pop() ?? where }) : null);
     } catch (error) { setStatus(error === REPORT_CHANGED ? t('deformity.reportChanged') : t('deformity.failed', { reason: error instanceof Error ? error.message : String(error) })); }
@@ -573,7 +597,8 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
             onClick={() => placeAtCora(name)}>{t('deformity.placeAtCora')}</button></span>}</dd></div>)}</dl>
 
       <h3>{t('deformity.osteotomy')}</h3>
-      {autoplan.status !== 'unavailable' && <div className="deformity-autoplan" data-testid="deformity-autoplan" data-status={autoplan.status} data-recommended={autoplan.recommendedId ?? undefined}>
+      {autoplan.status !== 'unavailable' && <div className="deformity-autoplan" data-testid="deformity-autoplan" data-status={autoplan.status}
+        data-recommended={autoplan.recommendedId ?? undefined} data-borderline={autoplan.borderline || undefined} data-alternative={autoplan.alternativeId ?? undefined}>
         <div className="deformity-autoplan-head">
           <strong>{t('deformity.autoplan.title')}</strong>
           {autoplan.origin !== 'none' && <span className="deformity-autoplan-origin">{t(`deformity.autoplan.origin.${autoplan.origin}` as MessageKey, {
@@ -583,9 +608,9 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
         <div className="deformity-autoplan-target">
           <span>{t('deformity.autoplan.target')}</span>
           <div className="deformity-segments" role="radiogroup" aria-label={t('deformity.autoplan.target')}>
-            {WBL_PRESETS.map(pct => <button key={pct} type="button" role="radio" data-action="deformity-autoplan-wbl" data-wbl={pct}
-              aria-checked={Math.abs(targetWbl - pct) < 0.05} className="secondary-button compact"
-              onClick={() => setCustomTargetWbl(prev => ({ ...prev, [plan.id]: pct }))}>{pct}%</button>)}
+            {WBL_PRESET_SPECS.map(spec => <button key={spec.percent} type="button" role="radio" data-action="deformity-autoplan-wbl" data-wbl={spec.percent}
+              title={spec.source} aria-checked={Math.abs(targetWbl - spec.percent) < 0.05} className="secondary-button compact"
+              onClick={() => setCustomTargetWbl(prev => ({ ...prev, [plan.id]: spec.percent }))}>{spec.percent}%</button>)}
           </div>
           <input type="number" min={30} max={75} step={0.5} data-action="deformity-autoplan-wbl-input" aria-label={t('deformity.autoplan.target')}
             value={Number(targetWbl.toFixed(1))}
@@ -597,12 +622,23 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
           <input type="checkbox" data-action="deformity-autoplan-jlca" checked={compensateJlca} onChange={event => setCompensateJlca(event.target.checked)} />
           {t('deformity.autoplan.jlcaComp', { wbl: autoplan.effectiveWblPercent.toFixed(1) })}
         </label>}
+        {autoplan.borderline && <p className="deformity-autoplan-borderline" role="note" data-testid="deformity-autoplan-borderline">
+          <span className="deformity-badge is-warn">{t('deformity.autoplan.borderline')}</span>
+          <span>{autoplan.status === 'aligned'
+            ? t('deformity.autoplan.borderlineAligned')
+            : autoplan.alternativeId
+              ? t('deformity.autoplan.borderlineWithAlt', { strategy: t(`deformity.autoplan.strategy.${autoplan.alternativeId}` as MessageKey) })
+              : t('deformity.autoplan.borderlinePlain')}</span>
+        </p>}
         {autoplan.status === 'aligned' ? <p className="deformity-note">{t('deformity.autoplan.aligned')}</p>
           : <div className="deformity-autoplan-list">
             {autoplan.candidates.map(cand => {
               const post = cand.simulation.leg.values;
               const cutParts = cand.simulation.cuts.map(cs => `${t(`deformity.bone.${cs.osteotomy.bone}` as MessageKey)} ${cs.osteotomy.degrees.toFixed(1)}° ${t((cs.wedge ?? cs.osteotomy.wedge) === 'opening' ? 'deformity.hud.opening' : 'deformity.hud.closing')}`);
-              const wedgePart = t('deformity.autoplan.wedgeTotal', { wedge: cand.totalWedge.toFixed(1), unit: leg.unit });
+              const wedgePart = cand.postSigma?.wedge !== null && cand.postSigma?.wedge !== undefined
+                ? t('deformity.autoplan.wedgeSigma', { wedge: cand.totalWedge.toFixed(1), sigma: cand.postSigma.wedge.toFixed(1), unit: leg.unit })
+                : t('deformity.autoplan.wedgeTotal', { wedge: cand.totalWedge.toFixed(1), unit: leg.unit });
+              const isAlternative = autoplan.borderline && autoplan.alternativeId === cand.id;
               return <button key={cand.id} type="button" className={`deformity-strategy${cand.recommended ? ' is-recommended' : ''}`}
                 data-action="deformity-autoplan-apply" data-strategy={cand.id} data-feasible={cand.feasible}
                 onClick={() => applyStrategy(cand)}>
@@ -610,6 +646,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
                   <strong>{t(`deformity.autoplan.strategy.${cand.id}` as MessageKey)}</strong>
                   <span className="deformity-badges">
                     {cand.recommended && <span className="deformity-badge is-ok">{t('deformity.autoplan.recommended')}</span>}
+                    {isAlternative && <span className="deformity-badge is-alt">{t('deformity.autoplan.alternative')}</span>}
                     {!cand.feasible && <span className="deformity-badge is-warn">{t('deformity.autoplan.outsideLimits')}</span>}
                   </span>
                 </span>
@@ -626,6 +663,26 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
               </button>;
             })}
           </div>}
+        <details className="deformity-limits" data-testid="deformity-autoplan-limits">
+          <summary data-action="deformity-autoplan-limits-toggle">{t('deformity.autoplan.limits')}{hasCustomLimits ? ' *' : ''}</summary>
+          <div className="deformity-limits-grid">
+            {LIMIT_FIELDS.map(field => <label key={field.key} title={AUTOPLAN_RULE_SPECS[field.key].source}>
+              <span>{t(`deformity.autoplan.limit.${field.key}` as MessageKey)}</span>
+              <input type="number" min={field.min} max={field.max} step={field.step} data-action="deformity-autoplan-limit" data-limit={field.key}
+                value={activeLimits[field.key]}
+                onChange={event => {
+                  const v = Number(event.target.value);
+                  if (Number.isFinite(v) && v >= field.min && v <= field.max) setCustomLimits(prev => ({ ...prev, [field.key]: v }));
+                }} />
+            </label>)}
+          </div>
+          {hasCustomLimits && <div className="deformity-actions">
+            <button type="button" className="text-button" data-action="deformity-autoplan-limits-reset" onClick={() => setCustomLimits({})}>
+              {t('deformity.autoplan.limitsReset')}
+            </button>
+          </div>}
+        </details>
+        <p className="deformity-note deformity-research-note" role="note" data-testid="deformity-autoplan-research">{t('deformity.autoplan.research')}</p>
       </div>}
       {!osteotomy ? <div className="deformity-osteotomy">
         <div className="deformity-segments" role="radiogroup" aria-label={t('deformity.bone')}>{(['femur', 'tibia'] as const).map(name => <button key={name} type="button" role="radio" data-action="deformity-bone"
@@ -660,6 +717,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
         <div className="deformity-actions"><span>{t('deformity.solve')}</span>
           <button type="button" className="secondary-button compact" data-action="deformity-solve-mad" onClick={() => solveFor({ kind: 'mad', mm: 0 })}>{t('deformity.solveMad')}</button>
           <button type="button" className="secondary-button compact" data-action="deformity-solve-wbl" onClick={() => solveFor({ kind: 'wbl', percent: 62.5 })}>{t('deformity.solveWbl')}</button>
+          <button type="button" className="secondary-button compact" data-action="deformity-solve-wbl-675" onClick={() => solveFor({ kind: 'wbl', percent: 67.5 })}>{t('deformity.solveWbl675')}</button>
           {osteotomy.bone === 'femur' && <button type="button" className="secondary-button compact" data-action="deformity-solve-mldfa" disabled={leg.values.mLDFA.value === null}
             onClick={() => solveFor({ kind: 'mLDFA', degrees: 87 })}>{t('deformity.solveMldfa')}</button>}
           {osteotomy.bone === 'tibia' && <button type="button" className="secondary-button compact" data-action="deformity-solve-mpta" disabled={leg.values.MPTA.value === null}
@@ -724,7 +782,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
               {plateauInboard && name === 'WBL' && value.value !== null && <span className="deformity-caution"> · {t('deformity.plateauInboardShort')}</span>}
               {unchecked.has(name) && value.value !== null && <span className="deformity-caution" data-unchecked-value> · {t('deformity.uncheckedShort')}</span>}</td>)}</tr>)}
           {(view.jloBefore !== null || view.jloAfter !== null) && <tr data-value-key="KJLO" data-value={view.jloAfter ?? undefined}
-            className={view.jloAfter !== null && Math.abs(view.jloAfter) > DEFAULT_AUTOPLAN_LIMITS.jloMax ? 'is-out' : ''}>
+            className={view.jloAfter !== null && Math.abs(view.jloAfter) > activeLimits.jloMax ? 'is-out' : ''}>
             <th scope="row">{t('deformity.jlo')}</th>
             <td>{jloText(view.jloBefore, t)}</td>
             <td>{jloText(view.jloAfter, t)}</td>

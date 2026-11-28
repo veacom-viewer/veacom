@@ -30,7 +30,7 @@ export interface PlanView {
   rules: Array<ReturnType<typeof paleyRule> | null>;
   /** Paley rule of the currently selected cut, or null. */
   rule: ReturnType<typeof paleyRule> | null;
-  /** Pre-op standing knee joint-line obliquity (KJLO), degrees (positive = lateral plateau higher). */
+  /** Pre-op standing knee joint-line obliquity (KJLO), degrees (positive = lateral downward slope). */
   jloBefore: number | null;
   /** Simulated post-op standing knee joint-line obliquity (KJLO), degrees, or null without a simulation. */
   jloAfter: number | null;
@@ -141,20 +141,41 @@ function withoutSuggestion(plan: LegPlan, name: LandmarkName): LegPlan {
   if (!plan.suggested?.points[name]) return plan;
   const { [name]: _gone, ...points } = plan.suggested.points;
   const unchecked = plan.suggested.unchecked?.filter(item => item !== name);
-  return { ...plan, suggested: Object.keys(points).length ? { model: plan.suggested.model, points, ...(unchecked?.length ? { unchecked } : {}) } : undefined };
+  const nextSigma = plan.suggested.sigmaMm ? Object.fromEntries(Object.entries(plan.suggested.sigmaMm).filter(([k]) => k !== name)) : undefined;
+  return { ...plan, suggested: Object.keys(points).length ? {
+    model: plan.suggested.model, points,
+    ...(unchecked?.length ? { unchecked } : {}),
+    ...(nextSigma && Object.keys(nextSigma).length ? { sigmaMm: nextSigma } : {}),
+  } : undefined };
 }
 
 /** The model's suggestions put on the active plan, for the landmarks it has not placed: they replace earlier ones,
  * and each suggested landmark is marked as shown (the plan file's suggestionShown). `unchecked` names the landmarks
  * whose model channels have no check on real films. */
-export function withSuggestions(film: FilmPlans, points: LegPlan['points'], model: ModelRef, unchecked: readonly LandmarkName[]): FilmPlans {
+export function withSuggestions(
+  film: FilmPlans,
+  points: LegPlan['points'],
+  model: ModelRef,
+  unchecked: readonly LandmarkName[],
+  sigmaMm?: Partial<Record<LandmarkName, readonly [number, number]>>,
+): FilmPlans {
   const plan = activePlan(film);
   const names = LANDMARKS.filter(name => points[name]?.length && !isPlaced(plan, name));
   if (!names.length) return film;
   const origin = { ...plan.origin };
   for (const name of names) origin[name] = { ...origin[name], shown: true };
   const marked = names.filter(name => unchecked.includes(name));
-  return withPlan(film, { ...plan, suggested: { model, points: Object.fromEntries(names.map(name => [name, points[name]])), ...(marked.length ? { unchecked: marked } : {}) }, origin });
+  const keptSigma = sigmaMm ? Object.fromEntries(names.flatMap(name => sigmaMm[name] ? [[name, sigmaMm[name]]] : [])) : undefined;
+  return withPlan(film, {
+    ...plan,
+    suggested: {
+      model,
+      points: Object.fromEntries(names.map(name => [name, points[name]])),
+      ...(marked.length ? { unchecked: marked } : {}),
+      ...(keptSigma && Object.keys(keptSigma).length ? { sigmaMm: keptSigma } : {}),
+    },
+    origin,
+  });
 }
 
 /** The reader accepts suggestions as they are (one landmark, or all): they become the plan's landmarks, from the model. */
@@ -165,7 +186,10 @@ export function acceptSuggestions(film: FilmPlans, names?: LandmarkName[]): Film
   for (const name of names ?? LANDMARKS) {
     const points = suggested.points[name];
     if (!points) continue;
+    const sigma = suggested.sigmaMm?.[name];
+    const nextSigma = sigma ? { ...plan.sigmaMm, [name]: sigma } : plan.sigmaMm;
     plan = withoutSuggestion({ ...plan, points: { ...plan.points, [name]: points }, provenance: { ...plan.provenance, [name]: points.map(() => 'accepted' as const) },
+      ...(nextSigma ? { sigmaMm: nextSigma } : {}),
       // The model's head is always the ring around its hip centre (suggest.ts kitSuggestions).
       origin: { ...plan.origin, [name]: { shown: true, model: suggested.model, ...(suggested.unchecked?.includes(name) ? { unchecked: true as const } : {}),
         ...(name === 'femoralHeadContour' ? { construction: 'hipCentreRing' as const } : {}) } } }, name);
@@ -200,13 +224,21 @@ export function fromUnchecked(plan: LegPlan): Set<keyof typeof MEASURED_FROM> {
   return new Set(keys.filter(key => MEASURED_FROM[key].some(name => uncheckedAsSuggested(plan, name))));
 }
 
+/** Drops model uncertainty for `name` once the reader places or moves it manually. */
+function withoutSigma(plan: LegPlan, name: LandmarkName): LegPlan['sigmaMm'] {
+  if (!plan.sigmaMm?.[name]) return plan.sigmaMm;
+  const { [name]: _gone, ...rest } = plan.sigmaMm;
+  return Object.keys(rest).length ? rest : undefined;
+}
+
 /** A dragged suggestion, let go: the reader's landmark, the dragged point moved and the landmark's other points (the
  * head's outline) accepted as they were. */
 export function settleMoved(film: FilmPlans, name: LandmarkName, index: number): FilmPlans {
   const accepted = acceptSuggestions(film, [name]), plan = activePlan(accepted), provenance = [...(plan.provenance[name] ?? [])];
   if (index >= provenance.length || accepted === film) return film;
   provenance[index] = 'moved';
-  return withPlan(accepted, { ...plan, provenance: { ...plan.provenance, [name]: provenance } });
+  const sigmaMm = withoutSigma(plan, name);
+  return withPlan(accepted, { ...plan, provenance: { ...plan.provenance, [name]: provenance }, ...(sigmaMm ? { sigmaMm } : { sigmaMm: undefined }) });
 }
 
 /** A suggested point put back on plan `planId` (active or not), as a drag that did not finish leaves it. */
@@ -382,7 +414,8 @@ export function place(film: FilmPlans, placing: Placing, point: Point, series: S
       ...(kept?.construction ? { construction: kept.construction } : {}) };
     const { [name]: _replaced, ...others } = plan.origin ?? {};
     const origin = Object.keys(entry).length ? { ...others, [name]: entry } : others;
-    const next = withoutSuggestion({ ...plan, points: { ...plan.points, [name]: points }, provenance: { ...plan.provenance, [name]: provenance }, origin }, name);
+    const sigmaMm = withoutSigma(plan, name);
+    const next = withoutSuggestion({ ...plan, points: { ...plan.points, [name]: points }, provenance: { ...plan.provenance, [name]: provenance }, origin, sigmaMm }, name);
     // The head's outline takes points until it has three; clicked again later, it takes more.
     const stay = contour && points.length < CONTOUR_MINIMUM;
     const following = stay ? name : nextLandmark(next, name);
@@ -439,7 +472,8 @@ export function moveHandle(film: FilmPlans, handle: Handle, point: Point): FilmP
     const points = [...(plan.points[handle.name] ?? [])], provenance = [...(plan.provenance[handle.name] ?? [])];
     if (handle.index >= points.length) return film;
     points[handle.index] = point; provenance[handle.index] = 'moved';
-    return withPlan(film, { ...plan, points: { ...plan.points, [handle.name]: points }, provenance: { ...plan.provenance, [handle.name]: provenance } });
+    const sigmaMm = withoutSigma(plan, handle.name);
+    return withPlan(film, { ...plan, points: { ...plan.points, [handle.name]: points }, provenance: { ...plan.provenance, [handle.name]: provenance }, sigmaMm });
   }
   if (handle.kind === 'marker') {
     if (!film.marker || handle.index >= film.marker.points.length) return film;
