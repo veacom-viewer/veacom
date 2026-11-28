@@ -639,6 +639,9 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
             names: autoplan.originUncheckedLandmarks.map(name => t(LANDMARK_TEXT[name].name)).join(', '),
           })}
         </p>}
+        {autoplan.origin === 'diaphyseal' && ((Boolean(view.cora.tibia) && !leg.tibialShaft) || (Boolean(view.cora.femur) && !leg.femoralShaft)) && <p className="deformity-note deformity-research-note" role="note" data-testid="deformity-autoplan-origin-noshaft">
+          {t('deformity.autoplan.originNoShaft')}
+        </p>}
         {autoplan.jlcaWarningDeg !== null && <p className="deformity-caution" role="note" data-testid="deformity-autoplan-jlca-warn">
           {t('deformity.autoplan.jlcaWarn', { angle: autoplan.jlcaWarningDeg.toFixed(1) })}</p>}
         {leg.values.JLCA.value !== null && Math.abs(leg.values.JLCA.value) > autoplan.rules.jlcaNormalMax && <label className="deformity-check">

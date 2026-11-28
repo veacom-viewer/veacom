@@ -643,6 +643,7 @@ export const tr: Record<keyof typeof en, string> = {
   'deformity.autoplan.target': 'Hedef WBL',
   'deformity.autoplan.targetPlateauRule': 'Medial ve lateral plato işaretleri arasında ölçülür; filmdeki hedef işaretini doğrulayın.',
   'deformity.autoplan.originUnchecked': 'Kaynak sınıflaması denetlenmemiş işaret içeriyor ({names}).',
+  'deformity.autoplan.originNoShaft': 'Diyafizer kaynak yalnızca eklem yönelim çizgilerinden belirlendi (şaft orta çizgi noktaları işaretlenmedi).',
   'deformity.autoplan.jlcaWarn': 'Yüksek JLCA ({angle}°): eklem içi açılma kemikte aşırı düzeltmeye yol açabilir.',
   'deformity.autoplan.jlcaComp': 'Fazla JLCA payını kemik açısından düş (−{deg}°)',
   'deformity.autoplan.noLimits': 'Bu hedef için geçerli koruma sınırları içinde kalan strateji yok: seçenekleri inceleyin veya hedef/sınırları güncelleyin.',

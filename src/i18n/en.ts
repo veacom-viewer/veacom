@@ -640,6 +640,7 @@ export const en = {
   'deformity.autoplan.target': 'Target WBL',
   'deformity.autoplan.targetPlateauRule': 'Measured from medial to lateral plateau landmarks; verify the target marker on the film.',
   'deformity.autoplan.originUnchecked': 'Origin includes unchecked landmark(s) ({names}).',
+  'deformity.autoplan.originNoShaft': 'Diaphyseal origin inferred from joint-orientation lines alone (no shaft midlines placed).',
   'deformity.autoplan.jlcaWarn': 'High JLCA ({angle}°): intra-articular convergence may cause bony over-correction.',
   'deformity.autoplan.jlcaComp': 'Subtract excess JLCA from bony angle (−{deg}°)',
   'deformity.autoplan.noLimits': 'No strategy fits within the current guardrail limits for this target: review options or adjust target/limits.',
