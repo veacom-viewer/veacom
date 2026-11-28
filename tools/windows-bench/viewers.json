@@ -1,0 +1,23 @@
+{
+  "about": "Pinned Windows desktop viewers compared against VEAcom Electron by tools/windows-bench/bench.mjs.",
+  "viewers": [
+    {
+      "name": "weasis",
+      "title": "Weasis DICOM Viewer",
+      "version": "4.8.1",
+      "released": "2026-11-20",
+      "licence": "EPL-2.0 OR Apache-2.0",
+      "homepage": "https://weasis.org/",
+      "source": {
+        "type": "msi",
+        "url": "https://github.com/nroduit/Weasis/releases/download/v4.8.1/Weasis-4.8.1-x86-64.msi",
+        "size": 55234560,
+        "sha256": "c9e671747b361d5f146705542c67131cc21ab82692688b0f19f443412d59a752"
+      },
+      "install": {
+        "executable": "C:\\Program Files\\Weasis\\Weasis.exe"
+      },
+      "notes": "Open-source Java/Swing + OpenCV desktop DICOM viewer installed from the official Windows x86-64 MSI. Opened via '$weasis:config' (suppressing first-run disclaimer/release popups) and '$dicom:get -l'."
+    }
+  ]
+}
