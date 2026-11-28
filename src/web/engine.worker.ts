@@ -177,25 +177,33 @@ const consoleError = console.error.bind(console);
 console.error = (...args: unknown[]) => { lastError = args.map(String).join(' ').slice(0, 4000); consoleError(...args); };
 
 type QuickRequest = Extract<EngineRequest, { op: 'frame' | 'tags' | 'list' }>;
+type VolumeRequest = Extract<EngineRequest, { op: 'volume' }>;
 let volumeActive = false;
 let volumeWaitingAsync = false;
-let volumeCancelledId = 0;
+const volumeCancelledIds = new Set<number>();
 const urgentQueue: QuickRequest[] = [];
+const volumeQueue: VolumeRequest[] = [];
 
 // Yield to the Worker's macrotask queue between volume chunks without triggering Chromium's 4 ms
 // nested setTimeout clamp, so urgent frame/tag/cancel messages still preempt immediately.
+const yieldWaiters: (() => void)[] = [];
 const yieldChannel = typeof MessageChannel === 'function' ? new MessageChannel() : null;
+if (yieldChannel) {
+  yieldChannel.port1.onmessage = () => {
+    yieldWaiters.shift()?.();
+  };
+}
 
 function nextTurn(): Promise<void> {
   if (!yieldChannel) return new Promise(resolve => setTimeout(resolve, 0));
   return new Promise(resolve => {
-    yieldChannel.port1.onmessage = () => resolve();
+    yieldWaiters.push(resolve);
     yieldChannel.port2.postMessage(undefined);
   });
 }
 
 function isVolumeCancelled(requestId: number): boolean {
-  return volumeCancelledId === requestId || (cancelFlag !== undefined && (Atomics.load(cancelFlag, 0) >>> 0) === requestId);
+  return volumeCancelledIds.has(requestId) || (cancelFlag !== undefined && (Atomics.load(cancelFlag, 0) >>> 0) === requestId);
 }
 
 /** Serves a quick read-only request (`frame`, `tags`, `list`) between volume chunks without resetting the active volume's request id or progress. */
@@ -246,8 +254,13 @@ async function answer(data: EngineRequest): Promise<void> {
     if (data.op === 'volume') {
       volumeActive = false;
       volumeWaitingAsync = false;
+      volumeCancelledIds.clear();
       while (urgentQueue.length) {
         const queued = urgentQueue.shift()!;
+        scope.postMessage({ id: queued.id, ok: false, error: message, fatal: true, detail: 'The engine could not load.' });
+      }
+      while (volumeQueue.length) {
+        const queued = volumeQueue.shift()!;
         scope.postMessage({ id: queued.id, ok: false, error: message, fatal: true, detail: 'The engine could not load.' });
       }
     }
@@ -303,6 +316,9 @@ async function answer(data: EngineRequest): Promise<void> {
       case 'volume': {
         try {
           drainUrgent();
+          if (isVolumeCancelled(data.id)) {
+            throw new Error(JSON.stringify({ code: 'job.cancelled', text: 'Operation cancelled' }));
+          }
           const plan = JSON.parse(engine.volumePlan(data.seriesId, data.revision)) as VolumePlan;
           if (plan.chunkable && !plan.cached && plan.frames > VOLUME_CHUNK_FRAMES) {
             if (loaded.threaded) await runWhileUrgentEnabled(() => prepareVolume(loaded.threaded!, data.seriesId, data.id));
@@ -325,14 +341,23 @@ async function answer(data: EngineRequest): Promise<void> {
             }
           } else {
             if (loaded.threaded) await runWhileUrgentEnabled(() => prepareVolume(loaded.threaded!, data.seriesId, data.id));
+            if (isVolumeCancelled(data.id)) {
+              throw new Error(JSON.stringify({ code: 'job.cancelled', text: 'Operation cancelled' }));
+            }
             const pixels = engine.volume(data.seriesId, data.revision) as EnginePixels;
             value = pixels; transfer = [pixels.bytes.buffer];
           }
         } finally {
-          volumeActive = false;
           volumeWaitingAsync = false;
-          if (volumeCancelledId === data.id) volumeCancelledId = 0;
+          volumeCancelledIds.delete(data.id);
           drainUrgent();
+          const nextVolume = volumeQueue.shift();
+          if (nextVolume) {
+            void answer(nextVolume);
+          } else {
+            volumeActive = false;
+            volumeCancelledIds.clear();
+          }
         }
         break;
       }
@@ -353,7 +378,7 @@ async function answer(data: EngineRequest): Promise<void> {
 
 scope.onmessage = ({ data }) => {
   if ('cancelVolume' in data) {
-    volumeCancelledId = data.cancelVolume;
+    volumeCancelledIds.add(data.cancelVolume);
     if (preparingVolume?.id === data.cancelVolume) preparingVolume.stop();
     return;
   }
@@ -362,6 +387,12 @@ scope.onmessage = ({ data }) => {
     if (volumeWaitingAsync) drainUrgent();
     return;
   }
-  if (data.op === 'volume') volumeActive = true;
+  if (data.op === 'volume') {
+    if (volumeActive) {
+      volumeQueue.push(data);
+      return;
+    }
+    volumeActive = true;
+  }
   void answer(data);
 };

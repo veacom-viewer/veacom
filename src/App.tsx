@@ -3422,7 +3422,7 @@ export default function App() {
         headingRef={focusChecklistHeading}
         onNote={() => {
           const slot = liveActiveSlot(), volume = volumeForSlot(slot);
-          return volume && slot.seriesId ? noteAt(slot.seriesId, volume.series, slot.view, joinedFor(slot)) : null;
+          return volume && slot.seriesId ? noteAt(slot.seriesId, volume.series, renderedView(volume, slot.view), joinedFor(slot)) : null;
         }}
         onMeasure={(item, side, kind) => startCaliper({ kind, item, side, study: studyKey(activeSeries) })}
         measuring={caliper && caliper.study === studyKey(activeSeries) ? caliper : null} measureBlocked={caliperBlocked}

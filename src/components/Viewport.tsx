@@ -633,6 +633,7 @@ export function Viewport(props: ViewportProps) {
     const edit = editing.current;
     if (previous.tool !== props.tool || previous.caliper?.key !== props.caliper?.key || (edit && previous.annotations !== props.annotations && !props.annotations.includes(edit.original))) cancelGesture();
     if ((!props.active || props.hideMeasurements) && twoClick.current) { twoClick.current = null; draftLive.current = null; setDraft(null); }
+    if (deformitySimRef.current) syncOverlay(renderedView(props.volume, liveView.current));
   }, [props, deformity.open, deformity.simulate, overlayView, windowStore, queue, syncInteractionContext, cancelGesture, draw, syncOverlay, updateReadout]);
   const applyLiveView = useEffectEvent((incoming: ViewState, immediate = false) => {
     const current = latest.current;
