@@ -606,6 +606,15 @@ export function Viewport(props: ViewportProps) {
       if (sourceChanged && canvas.current) {
         // Clear previous-patient pixels immediately so a failed or deferred draw can never show them under new labels.
         clearCanvas(canvas.current);
+        if (container.current) {
+          const nextRaster = paneRaster(container.current.getBoundingClientRect());
+          rasterRef.current = nextRaster;
+          if (size.current[0] !== nextRaster.width || size.current[1] !== nextRaster.height) {
+            size.current = [nextRaster.width, nextRaster.height];
+            setDimensions(size.current);
+          }
+          if (nextRaster.width > 0 && nextRaster.height > 0) sized.current = true;
+        }
         if (sized.current) {
           renderNeeded.current = true;
           const displayed = renderedView(props.volume, liveView.current);
