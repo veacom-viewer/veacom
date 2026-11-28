@@ -16,13 +16,17 @@ import {
 } from './osteotomy';
 import {
   AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, type AutoPlanLimits, type AutoPlanRules, DEFAULT_AUTOPLAN_LIMITS,
-  DEFAULT_AUTOPLAN_RULES, ORIGIN_STRATEGY_ORDER, WBL_PRESETS, WBL_PRESET_SPECS,
+  DEFAULT_AUTOPLAN_RULES, KNEE_CENTRE_CONVENTION, type KneeCentreConventionSpec, ORIGIN_STRATEGY_ORDER,
+  PLATEAU_WIDTH_DEFINITION, type PlateauWidthSpec, WBL_PRESETS, WBL_PRESET_SPECS,
 } from './autoplanRules';
-import { acrossAxis, add, distance, dot, midpoint, type Point, rotate, scale, signedAngle, sub, unit } from './plane';
+import {
+  acrossAxis, add, distance, dot, midpoint, type Point, pointToSegment, rotate, scale, signedAngle, sub, unit,
+} from './plane';
 
 export {
   AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, DEFAULT_AUTOPLAN_LIMITS, DEFAULT_AUTOPLAN_RULES,
-  ORIGIN_STRATEGY_ORDER, WBL_PRESETS, WBL_PRESET_SPECS, type AutoPlanLimits, type AutoPlanRules,
+  KNEE_CENTRE_CONVENTION, ORIGIN_STRATEGY_ORDER, PLATEAU_WIDTH_DEFINITION, WBL_PRESETS, WBL_PRESET_SPECS,
+  type AutoPlanLimits, type AutoPlanRules, type KneeCentreConventionSpec, type PlateauWidthSpec,
 };
 
 export type StrategyId = 'hto' | 'dfo' | 'dlo' | 'cora_femur' | 'cora_tibia';
@@ -54,7 +58,7 @@ export interface CandidateSigma {
   wedge: number | null;
 }
 
-export type DecisionOutcome = StrategyId | 'aligned' | 'no_strategy_within_limits';
+export type DecisionOutcome = StrategyId | 'aligned' | 'at_target' | 'no_strategy_within_limits';
 
 export interface DecisionStability {
   samples: number;
@@ -82,6 +86,8 @@ export interface AutoPlanOptions {
   compensateJlca?: boolean;
   /** Optional per-landmark 1-sigma uncertainty (σ_x, σ_y) in millimetres (e.g. from Stage B v3 RLE sigmaMm). */
   sigmaMm?: LandmarkSigma;
+  /** Landmarks whose coordinates come from an unchecked model channel (e.g. plafond or trochanter) and were not verified. */
+  uncheckedLandmarks?: readonly LandmarkName[];
   /** Surgeon-editable guardrail overrides (mptaMin/Max, mldfaMin/Max, jloMax, maxSingleAngle). */
   limits?: Partial<AutoPlanLimits>;
   /** Full rule overrides (takes precedence over defaults, overridden by `limits` when both are passed). */
@@ -111,14 +117,22 @@ export type AutoPlanMissing = 'landmarks' | 'side' | 'axis';
 
 export interface AutoPlanResult {
   rulesVersion: string;
-  status: 'ready' | 'aligned' | 'no_strategy_within_limits' | 'unavailable';
+  status: 'ready' | 'aligned' | 'at_target' | 'no_strategy_within_limits' | 'unavailable';
   missing?: AutoPlanMissing;
   /** Pre-op coronal mechanical deformity from HKA alone (never derived from target WBL). */
   deformity: 'varus' | 'valgus' | 'neutral';
   /** Direction the osteotomy turns the distal segment to reach `targetWblPercent`. */
   correctionDirection: 'valgus' | 'varus' | 'none';
   origin: 'tibia' | 'femur' | 'combined' | 'intra_articular' | 'diaphyseal' | 'none';
+  /** Unchecked landmarks (if any) that contributed to the reported deformity `origin`. */
+  originUncheckedLandmarks: LandmarkName[];
   targetWblPercent: number;
+  /** Explicit sourced definition of which two landmarks bound tibial plateau width for `targetWblPercent`. */
+  plateauWidthDefinition: PlateauWidthSpec;
+  /** Explicit sourced knee-centre convention used for mechanical axes and HKA. */
+  kneeCentreConvention: KneeCentreConventionSpec;
+  /** Exact target WBL point on the tibial plateau in image pixels, for direct on-film verification. */
+  targetWblPoint: Point | null;
   /** Exact angular bony reduction subtracted when `compensateJlca` is active, in degrees (0 when inactive). */
   jlcaReductionDeg: number;
   jlcaWarningDeg: number | null;
@@ -202,12 +216,156 @@ export function defaultTargetWbl(leg: Leg, rules: AutoPlanRules = DEFAULT_AUTOPL
   return rules.defaultNeutralTargetWbl;
 }
 
+/**
+ * Exact target weight-bearing line point on the tibial plateau in image pixels, interpolated linearly from
+ * `tibialPlateauMedial` (0%) to `tibialPlateauLateral` (100%) per `PLATEAU_WIDTH_DEFINITION`.
+ * When `extensionSpanRatio > 0`, extends both edges symmetrically outward by `extensionSpanRatio / 2` of the
+ * plateau span along the plateau line before interpolating.
+ */
+export function targetWblPointOnPlateau(
+  leg: Leg,
+  mmPerPixel: readonly [number, number] | null,
+  lateral: Point | null,
+  targetWblPercent: number,
+  extensionSpanRatio = 0,
+): Point | null {
+  if (!leg.tibialLine || !lateral || !Number.isFinite(targetWblPercent)) return null;
+  const lat = unit(toPlane(lateral, mmPerPixel));
+  if (!lat) return null;
+  const p0 = toPlane(leg.tibialLine[0], mmPerPixel);
+  const p1 = toPlane(leg.tibialLine[1], mmPerPixel);
+  const rawMedial = dot(sub(p1, p0), lat) >= 0 ? p0 : p1;
+  const rawLateral = rawMedial === p0 ? p1 : p0;
+  const spanVec = sub(rawLateral, rawMedial);
+  const ext = Number.isFinite(extensionSpanRatio) && extensionSpanRatio > 0 ? extensionSpanRatio / 2 : 0;
+  const medial = sub(rawMedial, scale(spanVec, ext));
+  const lateralEdge = add(rawLateral, scale(spanVec, ext));
+  return toImage(add(medial, scale(sub(lateralEdge, medial), targetWblPercent / 100)), mmPerPixel);
+}
+
+/**
+ * Returns a copy of `input` with `tibialPlateauMedial` and `tibialPlateauLateral` extended symmetrically outward
+ * along the plateau line by `extensionSpanRatio / 2` of their span on each side (total span multiplied by
+ * `1 + extensionSpanRatio`). Leaves the plateau line orientation, midpoint, MPTA, JLCA and CORA identical; returns
+ * `input` unchanged when `extensionSpanRatio <= 0`.
+ */
+function withExtendedPlateau(input: LegInput, extensionSpanRatio: number): LegInput {
+  if (!(Number.isFinite(extensionSpanRatio) && extensionSpanRatio > 0)) return input;
+  const mList = input.points.tibialPlateauMedial;
+  const lList = input.points.tibialPlateauLateral;
+  if (!mList?.length || !lList?.length) return input;
+  const mm = input.mmPerPixel;
+  const m = toPlane(mList[0], mm);
+  const l = toPlane(lList[0], mm);
+  const spanVec = sub(l, m);
+  if (distance(m, l) <= 1e-6) return input;
+  const halfExt = extensionSpanRatio / 2;
+  const mExt = toImage(sub(m, scale(spanVec, halfExt)), mm);
+  const lExt = toImage(add(l, scale(spanVec, halfExt)), mm);
+  return {
+    ...input,
+    points: {
+      ...input.points,
+      tibialPlateauMedial: [mExt, ...mList.slice(1)],
+      tibialPlateauLateral: [lExt, ...lList.slice(1)],
+    },
+  };
+}
+
 const PROPAGATED_LANDMARKS: readonly LandmarkName[] = [
-  'femoralHeadContour', 'greaterTrochanterTip', 'kneeCentre', 'ankleCentre',
+  'femoralHeadContour', 'greaterTrochanterTip', 'femoralShaftProximal', 'femoralShaftDistal',
+  'kneeCentre', 'ankleCentre',
   'femoralCondyleMedial', 'femoralCondyleLateral',
   'tibialPlateauMedial', 'tibialPlateauLateral',
+  'tibialShaftProximal', 'tibialShaftDistal',
   'plafondMedial', 'plafondLateral',
 ];
+
+const CORA_UNCHECKED_DEPS: Record<'femur' | 'tibia', readonly LandmarkName[]> = {
+  femur: ['greaterTrochanterTip', 'femoralCondyleMedial', 'femoralCondyleLateral'],
+  tibia: ['plafondMedial', 'plafondLateral', 'tibialPlateauMedial', 'tibialPlateauLateral'],
+};
+
+const ORIGIN_LANDMARK_DEPS: Record<'femur' | 'tibia' | 'combined' | 'intra_articular', readonly LandmarkName[]> = {
+  femur: ['femoralHeadContour', 'kneeCentre', 'femoralCondyleMedial', 'femoralCondyleLateral'],
+  tibia: ['kneeCentre', 'ankleCentre', 'tibialPlateauMedial', 'tibialPlateauLateral'],
+  combined: [
+    'femoralHeadContour', 'kneeCentre', 'ankleCentre',
+    'femoralCondyleMedial', 'femoralCondyleLateral', 'tibialPlateauMedial', 'tibialPlateauLateral',
+  ],
+  intra_articular: ['femoralCondyleMedial', 'femoralCondyleLateral', 'tibialPlateauMedial', 'tibialPlateauLateral'],
+};
+
+type ShaftEvidence = 'confirmed' | 'straight' | 'absent';
+
+/**
+ * Checks whether proximal and distal shaft midline landmarks corroborate a mid-shaft diaphyseal bend in the same
+ * sense as `cora`. Returns `'confirmed'` when shaft midlines bow toward the CORA apex above threshold, `'straight'`
+ * when shaft midlines are present and run straight (rejecting noisy joint-line intersections), or `'absent'` when
+ * shaft midline landmarks are not placed.
+ */
+function shaftBendEvidence(
+  bone: 'femur' | 'tibia',
+  leg: Leg,
+  cora: Cora | null,
+  input: LegInput,
+  rules: AutoPlanRules,
+): ShaftEvidence {
+  if (!cora) return 'absent';
+  const mm = input.mmPerPixel;
+  const proxDir = unit(toPlane(cora.proximal.direction, mm));
+  const distDir = unit(toPlane(cora.distal.direction, mm));
+  if (!proxDir || !distDir) return 'absent';
+  const coraTurnSign = Math.sign(signedAngle(proxDir, distDir));
+  if (coraTurnSign === 0) return 'straight';
+
+  if (bone === 'tibia') {
+    if (!leg.tibialShaft || !leg.knee || !leg.ankle) return 'absent';
+    const K = toPlane(leg.knee, mm);
+    const A = toPlane(leg.ankle, mm);
+    const C = toPlane(cora.point, mm);
+    const s0 = toPlane(leg.tibialShaft[0], mm);
+    const s1 = toPlane(leg.tibialShaft[1], mm);
+    const [S1, S2] = distance(s0, K) <= distance(s1, K) ? [s0, s1] : [s1, s0];
+    const vProx = sub(S1, K);
+    const vDist = sub(A, S2);
+    if (distance(S1, K) < 1e-3 || distance(A, S2) < 1e-3) return 'straight';
+    const bendSigned = signedAngle(vProx, vDist);
+    const sameSense = Math.sign(bendSigned) === coraTurnSign;
+    const errStraight = Math.max(pointToSegment(S1, K, A).distance, pointToSegment(S2, K, A).distance);
+    const errBent = Math.max(
+      Math.min(pointToSegment(S1, K, C).distance, pointToSegment(S1, C, A).distance),
+      Math.min(pointToSegment(S2, K, C).distance, pointToSegment(S2, C, A).distance),
+    );
+    const k = mm ? 1 : distance(K, A) / rules.uncalibratedTibiaMm;
+    return sameSense
+      && Math.abs(bendSigned) >= rules.minShaftBendDeg
+      && errStraight >= rules.minShaftBendMm * k
+      && errBent <= errStraight * rules.shaftFitImprovementRatio
+      ? 'confirmed'
+      : 'straight';
+  }
+
+  // Femur: anatomic shaft runs femoralShaftProximal -> femoralShaftDistal -> kneeCentre, bypassing the femoral neck (AMA).
+  if (!leg.femoralShaft || !leg.knee || !leg.hip) return 'absent';
+  const H = toPlane(leg.hip.centre, mm);
+  const K = toPlane(leg.knee, mm);
+  const s0 = toPlane(leg.femoralShaft[0], mm);
+  const s1 = toPlane(leg.femoralShaft[1], mm);
+  const [S1, S2] = distance(s0, H) <= distance(s1, H) ? [s0, s1] : [s1, s0];
+  const vProx = sub(S2, S1);
+  const vDist = sub(K, S2);
+  if (distance(S2, S1) < 1e-3 || distance(K, S2) < 1e-3) return 'straight';
+  const bendSigned = signedAngle(vProx, vDist);
+  const sameSense = Math.sign(bendSigned) === coraTurnSign;
+  const offsetDist = pointToSegment(S2, S1, K).distance;
+  const k = mm ? 1 : distance(H, K) / rules.uncalibratedFemurMm;
+  return sameSense
+    && Math.abs(bendSigned) >= rules.minFemoralShaftBendDeg
+    && offsetDist >= rules.minShaftBendMm * k
+    ? 'confirmed'
+    : 'straight';
+}
 
 function shiftLandmarkPoints(
   points: Landmarks,
@@ -521,12 +679,14 @@ function dloBetter(a: StrategyCandidate, b: StrategyCandidate, rules: AutoPlanRu
 }
 
 interface CorePlan {
-  status: 'ready' | 'aligned' | 'no_strategy_within_limits' | 'unavailable';
+  status: 'ready' | 'aligned' | 'at_target' | 'no_strategy_within_limits' | 'unavailable';
   missing?: AutoPlanMissing;
   deformity: 'varus' | 'valgus' | 'neutral';
   correctionDirection: 'valgus' | 'varus' | 'none';
   origin: 'tibia' | 'femur' | 'combined' | 'intra_articular' | 'diaphyseal' | 'none';
+  originUncheckedLandmarks: LandmarkName[];
   targetWblPercent: number;
+  targetWblPoint: Point | null;
   jlcaReductionDeg: number;
   jlcaWarningDeg: number | null;
   jloBefore: number | null;
@@ -542,10 +702,12 @@ function runCorePlan(
   cora: { femur: Cora | null; tibia: Cora | null },
   requestedWbl: number,
   compensateJlca: boolean,
+  uncheckedSet: ReadonlySet<LandmarkName>,
   limits: AutoPlanLimits,
   rules: AutoPlanRules,
 ): CorePlan {
   const jloBefore = kneeJointLineObliquity(leg, input.mmPerPixel, input.lateral);
+  const targetWblPoint = targetWblPointOnPlateau(leg, input.mmPerPixel, input.lateral, requestedWbl);
   const jlcaVal = leg.values.JLCA.value;
   const jlcaWarningBase = jlcaVal !== null && Math.abs(jlcaVal) > rules.jlcaWarningMin ? Math.abs(jlcaVal) : null;
 
@@ -556,7 +718,8 @@ function runCorePlan(
     deformity: 'varus' | 'valgus' | 'neutral' = 'neutral',
   ): CorePlan => ({
     status, ...(missing ? { missing } : {}), deformity, correctionDirection: 'none', origin: 'none',
-    targetWblPercent: requestedWbl, jlcaReductionDeg: 0, jlcaWarningDeg: jlcaWarningBase, jloBefore,
+    originUncheckedLandmarks: [], targetWblPercent: requestedWbl, targetWblPoint,
+    jlcaReductionDeg: 0, jlcaWarningDeg: jlcaWarningBase, jloBefore,
     why, candidates: [], recommendedId: null,
   });
 
@@ -585,15 +748,44 @@ function runCorePlan(
   const tibiaValgus = mpta > rules.tibialValgusThreshold + 1e-4;
   const jointAbnormal = femurVarus || femurValgus || tibiaVarus || tibiaValgus;
   const inShaft = (c: Cora | null) => Boolean(c && c.magnitude >= rules.coraMinDeg && c.level >= rules.coraLevelMin && c.level <= rules.coraLevelMax);
-  const femurCoraMid = inShaft(cora.femur);
-  const tibiaCoraMid = inShaft(cora.tibia);
+
+  const preWhy: DecisionStep[] = [];
+  const checkDiaphyseal = (bone: 'femur' | 'tibia'): { qualified: boolean; evidence: ShaftEvidence; uncheckedDeps: LandmarkName[] } => {
+    const boneCora = cora[bone];
+    if (!inShaft(boneCora) || !boneCora) return { qualified: false, evidence: 'absent', uncheckedDeps: [] };
+    const evidence = shaftBendEvidence(bone, leg, boneCora, input, rules);
+    const uncheckedDeps = CORA_UNCHECKED_DEPS[bone].filter(name => uncheckedSet.has(name));
+    if (evidence === 'straight') {
+      preWhy.push({
+        rule: 'diaphyseal_rejected_straight_shaft',
+        summary: `${bone === 'femur' ? 'Femoral' : 'Tibial'} CORA (${boneCora.magnitude.toFixed(1)}° at ${Math.round(boneCora.level * 100)}%) is not supported by proximal-to-distal shaft midlines; diaphyseal origin withheld.`,
+      });
+      return { qualified: false, evidence, uncheckedDeps };
+    }
+    if (evidence === 'absent' && uncheckedDeps.length > 0) {
+      preWhy.push({
+        rule: 'diaphyseal_rejected_unchecked',
+        summary: `${bone === 'femur' ? 'Femoral' : 'Tibial'} CORA depends on unchecked landmark(s) (${uncheckedDeps.join(', ')}) without shaft-midline corroboration; diaphyseal origin withheld.`,
+      });
+      return { qualified: false, evidence, uncheckedDeps };
+    }
+    return { qualified: true, evidence, uncheckedDeps };
+  };
+
+  const femurCoraCheck = checkDiaphyseal('femur');
+  const tibiaCoraCheck = checkDiaphyseal('tibia');
+  const femurCoraMid = femurCoraCheck.qualified;
+  const tibiaCoraMid = tibiaCoraCheck.qualified;
   const hasMidCora = femurCoraMid || tibiaCoraMid;
 
   if (Math.abs(hka) < rules.alignedHkaMax && wblGap < rules.alignedWblGap && !jointAbnormal && !hasMidCora) {
-    return empty('aligned', [{
-      rule: 'aligned',
-      summary: `HKA ${Math.abs(hka).toFixed(1)}° (< ${rules.alignedHkaMax}°), WBL ${wbl.toFixed(1)}% within ${rules.alignedWblGap}% of target ${requestedWbl.toFixed(1)}%, and normal joint orientation.`,
-    }], undefined, deformity);
+    return empty('aligned', [
+      ...preWhy,
+      {
+        rule: 'aligned',
+        summary: `HKA ${Math.abs(hka).toFixed(1)}° (< ${rules.alignedHkaMax}°), WBL ${wbl.toFixed(1)}% within ${rules.alignedWblGap}% of target ${requestedWbl.toFixed(1)}%, and normal joint orientation.`,
+      },
+    ], undefined, deformity);
   }
 
   const correctionDirection: 'valgus' | 'varus' = requestedWbl >= wbl ? 'valgus' : 'varus';
@@ -608,20 +800,44 @@ function runCorePlan(
     : jlcaVal !== null && Math.abs(jlcaVal) > rules.jlcaNormalMax ? 'intra_articular'
     : 'none';
 
-  const why: DecisionStep[] = [{
-    rule: 'origin',
-    summary: origin === 'femur'
-      ? `Femoral deformity present (mLDFA ${mldfa.toFixed(1)}° outside ${rules.femoralValgusThreshold}°–${rules.femoralVarusThreshold}°); tibial MPTA ${mpta.toFixed(1)}° is normal.`
-      : origin === 'tibia'
-        ? `Tibial deformity present (MPTA ${mpta.toFixed(1)}° outside ${rules.tibialVarusThreshold}°–${rules.tibialValgusThreshold}°); femoral mLDFA ${mldfa.toFixed(1)}° is normal.`
-        : origin === 'combined'
-          ? `Combined femoral (mLDFA ${mldfa.toFixed(1)}°) and tibial (MPTA ${mpta.toFixed(1)}°) deformity.`
-          : origin === 'intra_articular'
-            ? `Intra-articular convergence (JLCA ${Math.abs(jlcaVal ?? 0).toFixed(1)}° > ${rules.jlcaNormalMax}°) with normal bony mLDFA (${mldfa.toFixed(1)}°) and MPTA (${mpta.toFixed(1)}°).`
-            : origin === 'diaphyseal'
-              ? `Diaphyseal mid-shaft CORA detected (mLDFA ${mldfa.toFixed(1)}°, MPTA ${mpta.toFixed(1)}°).`
-              : `Normal bony angles (mLDFA ${mldfa.toFixed(1)}°, MPTA ${mpta.toFixed(1)}°); ${correctionDirection} shift requested toward WBL ${requestedWbl.toFixed(1)}%.`,
-  }];
+  const originUncheckedSet = new Set<LandmarkName>();
+  if (origin === 'diaphyseal') {
+    if (femurCoraMid) for (const u of femurCoraCheck.uncheckedDeps) originUncheckedSet.add(u);
+    if (tibiaCoraMid) for (const u of tibiaCoraCheck.uncheckedDeps) originUncheckedSet.add(u);
+  } else if (origin !== 'none') {
+    for (const name of ORIGIN_LANDMARK_DEPS[origin]) {
+      if (uncheckedSet.has(name)) originUncheckedSet.add(name);
+    }
+  }
+  const originUncheckedLandmarks = [...originUncheckedSet];
+
+  const diaphysealNote = (femurCoraMid && femurCoraCheck.evidence === 'confirmed') || (tibiaCoraMid && tibiaCoraCheck.evidence === 'confirmed')
+    ? 'corroborated by proximal-to-distal shaft midlines'
+    : 'from joint-orientation axes (no shaft midlines supplied)';
+
+  const why: DecisionStep[] = [
+    ...preWhy,
+    {
+      rule: 'origin',
+      summary: origin === 'femur'
+        ? `Femoral deformity present (mLDFA ${mldfa.toFixed(1)}° outside ${rules.femoralValgusThreshold}°–${rules.femoralVarusThreshold}°); tibial MPTA ${mpta.toFixed(1)}° is normal.`
+        : origin === 'tibia'
+          ? `Tibial deformity present (MPTA ${mpta.toFixed(1)}° outside ${rules.tibialVarusThreshold}°–${rules.tibialValgusThreshold}°); femoral mLDFA ${mldfa.toFixed(1)}° is normal.`
+          : origin === 'combined'
+            ? `Combined femoral (mLDFA ${mldfa.toFixed(1)}°) and tibial (MPTA ${mpta.toFixed(1)}°) deformity.`
+            : origin === 'intra_articular'
+              ? `Intra-articular convergence (JLCA ${Math.abs(jlcaVal ?? 0).toFixed(1)}° > ${rules.jlcaNormalMax}°) with normal bony mLDFA (${mldfa.toFixed(1)}°) and MPTA (${mpta.toFixed(1)}°).`
+              : origin === 'diaphyseal'
+                ? `Diaphyseal mid-shaft CORA detected ${diaphysealNote} (mLDFA ${mldfa.toFixed(1)}°, MPTA ${mpta.toFixed(1)}°).`
+                : `Normal bony angles (mLDFA ${mldfa.toFixed(1)}°, MPTA ${mpta.toFixed(1)}°); ${correctionDirection} shift requested toward WBL ${requestedWbl.toFixed(1)}%.`,
+    },
+  ];
+  if (originUncheckedLandmarks.length > 0) {
+    why.push({
+      rule: 'origin_unchecked_landmark',
+      summary: `Origin classification (${origin}) depends on unchecked landmark(s): ${originUncheckedLandmarks.join(', ')}.`,
+    });
+  }
 
   const { reductionDeg: jlcaReductionDeg, warningDeg: jlcaWarningDeg } = jlcaAngularReduction(leg, correctionDirection, compensateJlca, rules);
   if (jlcaReductionDeg > 0) {
@@ -633,6 +849,14 @@ function runCorePlan(
 
   const wblTarget: Target = { kind: 'wbl', percent: requestedWbl };
   const candidates: StrategyCandidate[] = [];
+  const belowMinCutSolved: Array<{ id: 'hto' | 'dfo'; degrees: number }> = [];
+
+  if (rules.plateauRimExtensionSpanRatio > 0) {
+    why.push({
+      rule: 'plateau_rim_extension',
+      summary: `Tibial plateau span extended outward by ${rules.plateauRimExtensionSpanRatio.toFixed(2)} of span (${(rules.plateauRimExtensionSpanRatio / 2).toFixed(2)} symmetrically per side) per plateauRimExtensionSpanRatio.`,
+    });
+  }
 
   // 1. Single Tibial Osteotomy (HTO)
   const htoBase = buildTibialCut(leg, input, correctionDirection, rules);
@@ -647,6 +871,8 @@ function runCorePlan(
         };
         const cand = evaluateCandidate('hto', [cut], input, leg, limits);
         if (cand) candidates.push(cand);
+      } else {
+        belowMinCutSolved.push({ id: 'hto', degrees: deg });
       }
     }
   }
@@ -663,6 +889,8 @@ function runCorePlan(
         };
         const cand = evaluateCandidate('dfo', [cut], input, leg, limits);
         if (cand) candidates.push(cand);
+      } else {
+        belowMinCutSolved.push({ id: 'dfo', degrees: deg });
       }
     }
   }
@@ -697,10 +925,11 @@ function runCorePlan(
     if (bestDlo) candidates.push(bestDlo);
   }
 
-  // 4. Mid-shaft diaphyseal CORA osteotomy (Paley Rule 1)
+  // 4. Mid-shaft diaphyseal CORA osteotomy (Paley Rule 1): only when shaft evidence and gating confirm diaphyseal CORA
   for (const bone of ['femur', 'tibia'] as const) {
+    const qualified = bone === 'femur' ? femurCoraMid : tibiaCoraMid;
     const boneCora = cora[bone];
-    if (!inShaft(boneCora) || !boneCora) continue;
+    if (!qualified || !boneCora) continue;
     const cut = coraCut(boneCora, leg, input, 'opening');
     if (!cut) continue;
     const cand = evaluateCandidate(bone === 'femur' ? 'cora_femur' : 'cora_tibia', [cut], input, leg, limits);
@@ -708,9 +937,21 @@ function runCorePlan(
   }
 
   if (!candidates.length) {
+    if (belowMinCutSolved.length > 0) {
+      const smallest = Math.min(...belowMinCutSolved.map(item => item.degrees));
+      return {
+        status: 'at_target', deformity, correctionDirection: 'none', origin, originUncheckedLandmarks,
+        targetWblPercent: requestedWbl, targetWblPoint, jlcaReductionDeg, jlcaWarningDeg, jloBefore,
+        why: [...why, {
+          rule: 'at_target',
+          summary: `WBL (${wbl.toFixed(1)}%) is already at target ${requestedWbl.toFixed(1)}%: solved correction (${smallest.toFixed(1)}°) is below minimum single-level cut angle (${rules.minSingleCutAngle}°).`,
+        }],
+        candidates: [], recommendedId: null,
+      };
+    }
     return {
-      status: 'unavailable', missing: 'axis', deformity, correctionDirection, origin,
-      targetWblPercent: requestedWbl, jlcaReductionDeg, jlcaWarningDeg, jloBefore,
+      status: 'unavailable', missing: 'axis', deformity, correctionDirection, origin, originUncheckedLandmarks,
+      targetWblPercent: requestedWbl, targetWblPoint, jlcaReductionDeg, jlcaWarningDeg, jloBefore,
       why: [...why, { rule: 'solver', summary: `No osteotomy geometry reached the chosen target within ${rules.maxSolverAngleDeg}°.` }],
       candidates: [], recommendedId: null,
     };
@@ -834,8 +1075,8 @@ function runCorePlan(
     });
     return {
       status: 'no_strategy_within_limits',
-      deformity, correctionDirection, origin,
-      targetWblPercent: requestedWbl, jlcaReductionDeg, jlcaWarningDeg, jloBefore,
+      deformity, correctionDirection, origin, originUncheckedLandmarks,
+      targetWblPercent: requestedWbl, targetWblPoint, jlcaReductionDeg, jlcaWarningDeg, jloBefore,
       why, candidates: ordered, recommendedId: null,
     };
   }
@@ -843,8 +1084,8 @@ function runCorePlan(
   chosen.recommended = true;
   return {
     status: 'ready',
-    deformity, correctionDirection, origin,
-    targetWblPercent: requestedWbl, jlcaReductionDeg, jlcaWarningDeg, jloBefore,
+    deformity, correctionDirection, origin, originUncheckedLandmarks,
+    targetWblPercent: requestedWbl, targetWblPoint, jlcaReductionDeg, jlcaWarningDeg, jloBefore,
     why, candidates: ordered, recommendedId: chosen.id,
   };
 }
@@ -859,6 +1100,7 @@ function runStabilityMonteCarlo(
   baseOutcome: DecisionOutcome,
   requestedWbl: number,
   compensateJlca: boolean,
+  uncheckedSet: ReadonlySet<LandmarkName>,
   limits: AutoPlanLimits,
   rules: AutoPlanRules,
 ): { stability: DecisionStability; postSigmaByStrategy: Partial<Record<StrategyId, CandidateSigma>> } | null {
@@ -882,11 +1124,14 @@ function runStabilityMonteCarlo(
       const dyPx = s[1] > 0 ? (randn() * s[1]) / sy : 0;
       perturbed[name] = input.points[name]!.map(([x, y]): Point => [x + dxPx, y + dyPx]);
     }
-    const pInput: LegInput = { ...input, points: perturbed };
+    const pInput: LegInput = withExtendedPlateau({ ...input, points: perturbed }, rules.plateauRimExtensionSpanRatio);
     const pLeg = measureLeg(pInput);
     const pCora = coras(pLeg, pInput.mmPerPixel, pInput.lateral);
-    const pPlan = runCorePlan(pInput, pLeg, pCora, requestedWbl, compensateJlca, limits, rules);
-    const outcome: DecisionOutcome = pPlan.recommendedId ?? (pPlan.status === 'aligned' ? 'aligned' : 'no_strategy_within_limits');
+    const pPlan = runCorePlan(pInput, pLeg, pCora, requestedWbl, compensateJlca, uncheckedSet, limits, rules);
+    const outcome: DecisionOutcome = pPlan.recommendedId
+      ?? (pPlan.status === 'aligned' ? 'aligned'
+        : pPlan.status === 'at_target' ? 'at_target'
+          : 'no_strategy_within_limits');
     counts[outcome] = (counts[outcome] ?? 0) + 1;
 
     for (const cand of pPlan.candidates) {
@@ -972,17 +1217,24 @@ export function autoPlanOsteotomy(
   };
   const requestedWbl = options.targetWblPercent ?? defaultTargetWbl(leg, rules);
   const compensateJlca = Boolean(options.compensateJlca);
-  const metricSigma = propagateMetricSigma(input, options.sigmaMm);
+  const uncheckedSet = new Set<LandmarkName>(options.uncheckedLandmarks ?? []);
+  const effectiveInput = withExtendedPlateau(input, rules.plateauRimExtensionSpanRatio);
+  const effectiveLeg = effectiveInput === input ? leg : measureLeg(effectiveInput);
+  const effectiveCora = effectiveInput === input ? cora : coras(effectiveLeg, effectiveInput.mmPerPixel, effectiveInput.lateral);
+  const metricSigma = propagateMetricSigma(effectiveInput, options.sigmaMm);
 
-  const core = runCorePlan(input, leg, cora, requestedWbl, compensateJlca, limits, rules);
+  const core = runCorePlan(effectiveInput, effectiveLeg, effectiveCora, requestedWbl, compensateJlca, uncheckedSet, limits, rules);
 
   let stability: DecisionStability | null = null;
   let borderline = false;
   let alternativeId: StrategyId | null = null;
 
   if (core.status !== 'unavailable' && options.sigmaMm && hasUsableSigma(options.sigmaMm) && input.mmPerPixel) {
-    const baseOutcome: DecisionOutcome = core.recommendedId ?? (core.status === 'aligned' ? 'aligned' : 'no_strategy_within_limits');
-    const mc = runStabilityMonteCarlo(input, options.sigmaMm, baseOutcome, requestedWbl, compensateJlca, limits, rules);
+    const baseOutcome: DecisionOutcome = core.recommendedId
+      ?? (core.status === 'aligned' ? 'aligned'
+        : core.status === 'at_target' ? 'at_target'
+          : 'no_strategy_within_limits');
+    const mc = runStabilityMonteCarlo(input, options.sigmaMm, baseOutcome, requestedWbl, compensateJlca, uncheckedSet, limits, rules);
     if (mc) {
       stability = mc.stability;
       for (const cand of core.candidates) {
@@ -1008,7 +1260,11 @@ export function autoPlanOsteotomy(
     deformity: core.deformity,
     correctionDirection: core.correctionDirection,
     origin: core.origin,
+    originUncheckedLandmarks: core.originUncheckedLandmarks,
     targetWblPercent: core.targetWblPercent,
+    plateauWidthDefinition: PLATEAU_WIDTH_DEFINITION,
+    kneeCentreConvention: KNEE_CENTRE_CONVENTION,
+    targetWblPoint: core.targetWblPoint,
     jlcaReductionDeg: core.jlcaReductionDeg,
     jlcaWarningDeg: core.jlcaWarningDeg,
     jloBefore: core.jloBefore,

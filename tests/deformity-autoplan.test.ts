@@ -5,8 +5,8 @@ import { describe, it } from 'node:test';
 import { coras } from '../src/imaging/deformity/analysis';
 import {
   AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, autoPlanOsteotomy, DEFAULT_AUTOPLAN_RULES, defaultTargetWbl,
-  kneeJointLineObliquity, propagateMetricSigma, simulatedKneeJointLineObliquity, WBL_PRESET_SPECS,
-  type LandmarkSigma,
+  kneeJointLineObliquity, PLATEAU_WIDTH_DEFINITION, propagateMetricSigma, simulatedKneeJointLineObliquity,
+  targetWblPointOnPlateau, WBL_PRESET_SPECS, type LandmarkSigma,
 } from '../src/imaging/deformity/autoplan';
 import { measureLeg, type LegInput } from '../src/imaging/deformity/measure';
 import { rotate, type Point } from '../src/imaging/deformity/plane';
@@ -18,6 +18,11 @@ const deg = Math.PI / 180;
 const assertClose = (actual: number | null | undefined, expected: number, digits = 2, note?: string) => {
   assert.equal(typeof actual, 'number', note ?? `expected number, got ${actual}`);
   assert.ok(Math.abs(actual! - expected) < 10 ** -digits, `${note ?? ''} expected ${expected}, got ${actual}`);
+};
+
+const unitVec = (v: Point): Point => {
+  const n = Math.hypot(v[0], v[1]);
+  return [v[0] / n, v[1] / n];
 };
 
 /**
@@ -292,6 +297,198 @@ describe('AO / Paley automated osteotomy planner', () => {
     assert.equal(res.recommendedId, 'cora_tibia');
   });
 
+  it('rejects false diaphyseal origin on straight shafts with noisy plafond or trochanter, confirms real shaft bends, and gates unchecked landmarks', () => {
+    // 1. Straight tibia (MPTA 82° varus) with 2.2° noisy LDTA (91.2° instead of 89°) creates a mid-shaft CORA intersection
+    // around level 0.30, while proximal/distal tibial shaft points stay straight on K->A: must NOT classify diaphyseal.
+    const base = syntheticLeg({ mLDFA: 88, MPTA: 82, jlca: 0 });
+    const K = base.points.kneeCentre![0];
+    const A = base.points.ankleCentre![0];
+    const tAxis = [A[0] - K[0], A[1] - K[1]] as const;
+    const tLen = Math.hypot(tAxis[0], tAxis[1]);
+    const tUp = [-tAxis[0] / tLen, -tAxis[1] / tLen] as const;
+    const noisyPlafLat = [rotate(tUp, 91.2), rotate(tUp, -91.2)].find(v => v[0] < 0)!;
+    const s1Straight: Point = [K[0] + 0.25 * tAxis[0], K[1] + 0.25 * tAxis[1]];
+    const s2Straight: Point = [K[0] + 0.80 * tAxis[0], K[1] + 0.80 * tAxis[1]];
+    const straightNoisyInput: LegInput = {
+      ...base,
+      points: {
+        ...base.points,
+        plafondMedial: [[A[0] - 16 * noisyPlafLat[0], A[1] - 16 * noisyPlafLat[1]]],
+        plafondLateral: [[A[0] + 16 * noisyPlafLat[0], A[1] + 16 * noisyPlafLat[1]]],
+        tibialShaftProximal: [s1Straight],
+        tibialShaftDistal: [s2Straight],
+      },
+    };
+    const straightLeg = measureLeg(straightNoisyInput);
+    const straightCora = coras(straightLeg, straightNoisyInput.mmPerPixel, straightNoisyInput.lateral);
+    assert.ok(straightCora.tibia && straightCora.tibia.magnitude > 4 && straightCora.tibia.level >= 0.2 && straightCora.tibia.level <= 0.8);
+    const straightRes = autoPlanOsteotomy(straightNoisyInput, straightLeg, straightCora, { targetWblPercent: 62.5 });
+    assert.equal(straightRes.origin, 'tibia');
+    assert.equal(straightRes.recommendedId, 'hto');
+    assert.ok(straightRes.why.some(step => step.rule === 'diaphyseal_rejected_straight_shaft'));
+    assert.equal(straightRes.candidates.some(c => c.id === 'cora_tibia'), false);
+
+    // 2. Aligned straight leg with noisy plafond + straight shaft stays `aligned` (not misclassified diaphyseal).
+    const alignedBase = syntheticLeg({ mLDFA: 88, MPTA: 88.5, jlca: 0 });
+    const aK = alignedBase.points.kneeCentre![0];
+    const aA = alignedBase.points.ankleCentre![0];
+    const aAxis = [aA[0] - aK[0], aA[1] - aK[1]] as const;
+    const aLen = Math.hypot(aAxis[0], aAxis[1]);
+    const aUp = [-aAxis[0] / aLen, -aAxis[1] / aLen] as const;
+    const noisyNormalPlaf = [rotate(aUp, 84.5), rotate(aUp, -84.5)].find(v => v[0] < 0)!;
+    const alignedNoisyInput: LegInput = {
+      ...alignedBase,
+      points: {
+        ...alignedBase.points,
+        plafondMedial: [[aA[0] - 16 * noisyNormalPlaf[0], aA[1] - 16 * noisyNormalPlaf[1]]],
+        plafondLateral: [[aA[0] + 16 * noisyNormalPlaf[0], aA[1] + 16 * noisyNormalPlaf[1]]],
+        tibialShaftProximal: [[aK[0] + 0.25 * aAxis[0], aK[1] + 0.25 * aAxis[1]]],
+        tibialShaftDistal: [[aK[0] + 0.80 * aAxis[0], aK[1] + 0.80 * aAxis[1]]],
+      },
+    };
+    const alignedLeg = measureLeg(alignedNoisyInput);
+    const alignedCora = coras(alignedLeg, alignedNoisyInput.mmPerPixel, alignedNoisyInput.lateral);
+    assert.ok(alignedCora.tibia && alignedCora.tibia.magnitude > 4 && alignedCora.tibia.level >= 0.2 && alignedCora.tibia.level <= 0.8);
+    const alignedRes = autoPlanOsteotomy(alignedNoisyInput, alignedLeg, alignedCora, { targetWblPercent: 50 });
+    assert.equal(alignedRes.status, 'aligned');
+    assert.equal(alignedRes.origin, 'none');
+
+    // 3. Truly bent mid-shaft tibia (10° at 50%) WITH shaft midlines on the bent segments: confirms diaphyseal!
+    const hx = -400 * Math.sin(2 * deg);
+    const bK: Point = [0, 400];
+    const bC: Point = [190 * Math.sin(3 * deg), 400 + 190 * Math.cos(3 * deg)];
+    const bQ: Point = [Math.sin(-7 * deg), Math.cos(-7 * deg)];
+    const bA: Point = [bC[0] + 190 * bQ[0], bC[1] + 190 * bQ[1]];
+    const bUp: Point = [-bQ[0], -bQ[1]];
+    const bPlaf = [rotate(bUp, 89), rotate(bUp, -89)].find(v => v[0] < 0)!;
+    const bentNoShaft: LegInput = {
+      side: 'R', mmPerPixel: [1, 1], lateral: [-1, 0],
+      points: {
+        femoralHeadContour: [[hx - 20, 0], [hx, -20], [hx + 20, 0]],
+        greaterTrochanterTip: [[hx - 45, 0]],
+        kneeCentre: [bK],
+        ankleCentre: [bA],
+        femoralCondyleMedial: [[35, 400]],
+        femoralCondyleLateral: [[-35, 400]],
+        tibialPlateauMedial: [[35, 410]],
+        tibialPlateauLateral: [[-35, 410]],
+        plafondMedial: [[bA[0] - 15 * bPlaf[0], bA[1] - 15 * bPlaf[1]]],
+        plafondLateral: [[bA[0] + 15 * bPlaf[0], bA[1] + 15 * bPlaf[1]]],
+      },
+    };
+    // 3a. Without shaft points + unchecked plafond -> diaphyseal origin withheld!
+    const bentNoShaftLeg = measureLeg(bentNoShaft);
+    const bentNoShaftCora = coras(bentNoShaftLeg, bentNoShaft.mmPerPixel, bentNoShaft.lateral);
+    const blockedUnchecked = autoPlanOsteotomy(bentNoShaft, bentNoShaftLeg, bentNoShaftCora, {
+      targetWblPercent: 50,
+      uncheckedLandmarks: ['plafondMedial', 'plafondLateral'],
+    });
+    assert.notEqual(blockedUnchecked.origin, 'diaphyseal');
+    assert.ok(blockedUnchecked.why.some(step => step.rule === 'diaphyseal_rejected_unchecked'));
+
+    // 3b. With bent shaft points on K->C and C->A + unchecked plafond -> confirmed by shaft, and records unchecked provenance!
+    const bentWithShaft: LegInput = {
+      ...bentNoShaft,
+      points: {
+        ...bentNoShaft.points,
+        tibialShaftProximal: [[(bK[0] + bC[0]) / 2, (bK[1] + bC[1]) / 2]],
+        tibialShaftDistal: [[bC[0] + 0.6 * (bA[0] - bC[0]), bC[1] + 0.6 * (bA[1] - bC[1])]],
+      },
+    };
+    const bentShaftLeg = measureLeg(bentWithShaft);
+    const bentShaftCora = coras(bentShaftLeg, bentWithShaft.mmPerPixel, bentWithShaft.lateral);
+    const confirmedBent = autoPlanOsteotomy(bentWithShaft, bentShaftLeg, bentShaftCora, {
+      targetWblPercent: 50,
+      uncheckedLandmarks: ['plafondMedial', 'plafondLateral'],
+    });
+    assert.equal(confirmedBent.origin, 'diaphyseal');
+    assert.equal(confirmedBent.recommendedId, 'cora_tibia');
+    assert.deepEqual(confirmedBent.originUncheckedLandmarks, ['plafondMedial', 'plafondLateral']);
+    assert.ok(confirmedBent.why.some(step => step.rule === 'origin_unchecked_landmark'));
+
+    // 4. Straight femur with AMA 6° and noisy trochanter: anatomic shaft (S1, S2, K collinear) rejects false femoral diaphyseal origin.
+    const fBase = syntheticLeg({ mLDFA: 93, MPTA: 87, jlca: 0 });
+    const fH = fBase.points.femoralHeadContour!.reduce<Point>((s, p) => [s[0] + p[0] / 3, s[1] + p[1] / 3], [0, 0]);
+    const fK = fBase.points.kneeCentre![0];
+    const femAxisUp = unitVec([fH[0] - fK[0], fH[1] - fK[1]]);
+    const anatUp = [rotate(femAxisUp, 6), rotate(femAxisUp, -6)].find(v => v[0] < 0)!;
+    const fS1: Point = [fK[0] + 294 * anatUp[0], fK[1] + 294 * anatUp[1]];
+    const fS2: Point = [fK[0] + 105 * anatUp[0], fK[1] + 105 * anatUp[1]];
+    const noisyGtDir = [rotate([-femAxisUp[0], -femAxisUp[1]], 94), rotate([-femAxisUp[0], -femAxisUp[1]], -94)].find(v => v[0] < 0)!;
+    const straightFemurNoisy: LegInput = {
+      ...fBase,
+      points: {
+        ...fBase.points,
+        greaterTrochanterTip: [[fH[0] + 45 * noisyGtDir[0], fH[1] + 45 * noisyGtDir[1]]],
+        femoralShaftProximal: [fS1],
+        femoralShaftDistal: [fS2],
+      },
+    };
+    const fLeg = measureLeg(straightFemurNoisy);
+    const fCora = coras(fLeg, straightFemurNoisy.mmPerPixel, straightFemurNoisy.lateral);
+    assert.ok(fCora.femur && fCora.femur.magnitude > 4 && fCora.femur.level >= 0.2 && fCora.femur.level <= 0.8);
+    const fRes = autoPlanOsteotomy(straightFemurNoisy, fLeg, fCora, { targetWblPercent: 62.5 });
+    assert.equal(fRes.origin, 'femur');
+    assert.ok(fRes.why.some(step => step.rule === 'diaphyseal_rejected_straight_shaft'));
+  });
+
+  it('exposes explicit plateau-width definition rule and exact targetWblPoint on the tibial plateau', () => {
+    const input = syntheticLeg({ mLDFA: 88, MPTA: 82, jlca: 0 });
+    const leg = measureLeg(input);
+    const res = autoPlanOsteotomy(input, leg, coras(leg, input.mmPerPixel, input.lateral), { targetWblPercent: 62.5 });
+    assert.equal(res.plateauWidthDefinition.medialLandmark, 'tibialPlateauMedial');
+    assert.equal(res.plateauWidthDefinition.lateralLandmark, 'tibialPlateauLateral');
+    assert.match(res.plateauWidthDefinition.source, /proposal for the surgeons/i);
+    assert.ok(res.plateauWidthDefinition.surgeonQuestion.includes('62.5%'));
+    assert.ok(res.targetWblPoint !== null);
+
+    const med = input.points.tibialPlateauMedial![0];
+    const lat = input.points.tibialPlateauLateral![0];
+    const expected: Point = [med[0] + 0.625 * (lat[0] - med[0]), med[1] + 0.625 * (lat[1] - med[1])];
+    assertClose(res.targetWblPoint![0], expected[0], 4);
+    assertClose(res.targetWblPoint![1], expected[1], 4);
+
+    const helperPt = targetWblPointOnPlateau(leg, input.mmPerPixel, input.lateral, 50)!;
+    assertClose(helperPt[0], (med[0] + lat[0]) / 2, 4);
+    assertClose(helperPt[1], (med[1] + lat[1]) / 2, 4);
+    assert.equal(PLATEAU_WIDTH_DEFINITION.medialLandmark, 'tibialPlateauMedial');
+    assert.equal(res.kneeCentreConvention.convention, 'intercondylar_notch_top');
+    assert.equal(res.rules.plateauRimExtensionSpanRatio, 0);
+
+    // Enabling plateauRimExtensionSpanRatio = 0.46 (0.23 outward per side) extends plateau span by 1.46x so
+    // targeting 62.5% on the extended plateau equals targeting ~68.25% on the unextended inboard plateau points!
+    const extendedRes = autoPlanOsteotomy(input, leg, coras(leg, input.mmPerPixel, input.lateral), {
+      targetWblPercent: 62.5,
+      rules: { plateauRimExtensionSpanRatio: 0.46 },
+    });
+    const matchedTargetRes = autoPlanOsteotomy(input, leg, coras(leg, input.mmPerPixel, input.lateral), {
+      targetWblPercent: 50 + 1.46 * (62.5 - 50),
+    });
+    assertClose(
+      extendedRes.candidates.find(c => c.id === 'hto')!.cuts[0].degrees,
+      matchedTargetRes.candidates.find(c => c.id === 'hto')!.cuts[0].degrees,
+      1,
+    );
+    assert.ok(extendedRes.why.some(step => step.rule === 'plateau_rim_extension'));
+  });
+
+  it('returns status at_target instead of unavailable when required correction is below minSingleCutAngle', () => {
+    // Valgus limb (mLDFA 84, MPTA 90 -> HKA -3°, WBL ~63.3%) targeting 62.5%: not aligned (abnormal mLDFA & HKA),
+    // yet already within ~0.2° of target 62.5% (< 0.5° minSingleCutAngle) -> must report at_target, never unavailable!
+    const input = syntheticLeg({ mLDFA: 84, MPTA: 90, jlca: 0 });
+    const leg = measureLeg(input);
+    const wbl = leg.values.WBL.value!;
+    const res = autoPlanOsteotomy(input, leg, coras(leg, input.mmPerPixel, input.lateral), {
+      targetWblPercent: Number((wbl - 0.5).toFixed(1)),
+    });
+    assert.equal(res.status, 'at_target');
+    assert.equal(res.missing, undefined);
+    assert.equal(res.recommendedId, null);
+    assert.equal(res.candidates.length, 0);
+    assert.ok(res.why.some(step => step.rule === 'at_target'));
+    assert.equal(res.why.some(step => step.rule === 'solver'), false);
+  });
+
   it('computes standing KJLO accurately before and after simulation and applies strategy via applyAutoPlan', () => {
     const input = syntheticLeg({ mLDFA: 88, MPTA: 81 });
     const leg = measureLeg(input);
@@ -462,6 +659,10 @@ describe('AO / Paley automated osteotomy planner', () => {
     assert.equal(out1.autoplan.borderline, directRes.borderline);
     assert.equal(out1.autoplan.alternativeId, directRes.alternativeId);
     assert.deepEqual(out1.autoplan.stability, directRes.stability);
+    assert.equal(out1.autoplan.plateauWidthDefinition.medialLandmark, 'tibialPlateauMedial');
+    assert.equal(out1.autoplan.plateauWidthDefinition.lateralLandmark, 'tibialPlateauLateral');
+    assert.ok(Array.isArray(out1.autoplan.targetWblPoint) && out1.autoplan.targetWblPoint.length === 2);
+    assert.deepEqual(out1.autoplan.originUncheckedLandmarks, []);
     assert.ok(Array.isArray(out1.autoplan.why) && out1.autoplan.why.length >= 2);
     assert.ok(out1.autoplan.candidates[0].cuts[0].assumedBoneWidth > 20);
     assert.equal(out1.autoplan.candidates[0].cuts[0].wedgeHeightApproximate, true);
@@ -495,6 +696,9 @@ describe('AO / Paley automated osteotomy planner', () => {
     assert.equal(listed.rules.mptaMax.value, 95);
     assert.equal(listed.rules.jloMax.value, 5);
     assert.equal(listed.rules.jloMax.doi, '10.1007/s00167-017-4680-x');
+    assert.equal(listed.rules.plateauRimExtensionSpanRatio.value, 0);
+    assert.equal(listed.plateauWidthDefinition.medialLandmark, 'tibialPlateauMedial');
+    assert.equal(listed.kneeCentreConvention.convention, 'intercondylar_notch_top');
     assert.ok(Array.isArray(listed.originStrategyOrder?.femur) && listed.originStrategyOrder.femur[0] === 'dfo');
     assert.ok(Array.isArray(listed.wblPresets) && listed.wblPresets.length >= 4);
   });

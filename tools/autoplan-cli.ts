@@ -35,7 +35,8 @@ registerHooks({
 
 const { coras, malalignmentTest } = await import('../src/imaging/deformity/analysis.ts');
 const {
-  AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, ORIGIN_STRATEGY_ORDER, WBL_PRESET_SPECS, autoPlanOsteotomy,
+  AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, KNEE_CENTRE_CONVENTION, ORIGIN_STRATEGY_ORDER,
+  PLATEAU_WIDTH_DEFINITION, WBL_PRESET_SPECS, autoPlanOsteotomy,
 } = await import('../src/imaging/deformity/autoplan.ts');
 const { LANDMARKS } = await import('../src/imaging/deformity/landmarks.ts');
 const { lateralOnImage, measureLeg } = await import('../src/imaging/deformity/measure.ts');
@@ -52,6 +53,7 @@ interface DirectLegJson {
   patientRight?: 'left' | 'right';
   points: Record<string, Array<[number, number]>>;
   sigmaMm?: Record<string, [number, number]>;
+  uncheckedLandmarks?: string[];
   options?: AutoPlanOptions;
 }
 
@@ -63,7 +65,13 @@ interface PlanFileLike {
   active?: number;
   plans?: Array<{
     side: Side;
-    landmarks: Array<{ name: string; points: Array<[number, number]>; sigmaMm?: [number, number] }>;
+    landmarks: Array<{
+      name: string;
+      points: Array<[number, number]>;
+      sigmaMm?: [number, number];
+      provenance?: string[];
+      confidence?: { unchecked?: boolean };
+    }>;
   }>;
   options?: AutoPlanOptions;
 }
@@ -90,6 +98,12 @@ function parseSigmaMap(raw: Record<string, [number, number]> | undefined): Landm
   return Object.keys(out).length ? out : undefined;
 }
 
+function parseUncheckedList(raw: readonly string[] | undefined): LandmarkName[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out = raw.filter((name): name is LandmarkName => VALID_LANDMARKS.has(name));
+  return out.length ? [...new Set(out)] : undefined;
+}
+
 function parseInput(payload: unknown, planIndexOverride?: number): { input: LegInput; options: AutoPlanOptions } {
   if (!payload || typeof payload !== 'object') throw new Error('Input JSON must be an object.');
   const obj = payload as PlanFileLike & DirectLegJson;
@@ -101,6 +115,7 @@ function parseInput(payload: unknown, planIndexOverride?: number): { input: LegI
     if (!plan) throw new Error(`Plan index ${idx} not found in veacom.deformity-plan (count ${obj.plans.length}).`);
     const points: Landmarks = {};
     const sigmaMm: LandmarkSigma = {};
+    const uncheckedFromPlan: LandmarkName[] = [];
     for (const label of plan.landmarks ?? []) {
       if (!VALID_LANDMARKS.has(label.name) || !Array.isArray(label.points)) continue;
       const valid = label.points.filter((p): p is [number, number] => Array.isArray(p) && p.length === 2 && Number.isFinite(p[0]) && Number.isFinite(p[1]));
@@ -108,12 +123,17 @@ function parseInput(payload: unknown, planIndexOverride?: number): { input: LegI
       if (Array.isArray(label.sigmaMm) && label.sigmaMm.length === 2 && Number.isFinite(label.sigmaMm[0]) && Number.isFinite(label.sigmaMm[1])) {
         sigmaMm[label.name as LandmarkName] = [label.sigmaMm[0], label.sigmaMm[1]];
       }
+      if (label.confidence?.unchecked && (!label.provenance || label.provenance.includes('accepted'))) {
+        uncheckedFromPlan.push(label.name as LandmarkName);
+      }
     }
     const mm = obj.calibration?.mmPerPixel ?? null;
     const lateral = lateralOnImage(plan.side, obj.film?.patientOrientation, obj.film?.patientRight);
+    const mergedUnchecked = parseUncheckedList([...uncheckedFromPlan, ...(obj.options?.uncheckedLandmarks ?? [])]);
     const opts: AutoPlanOptions = {
       ...obj.options,
       ...(Object.keys(sigmaMm).length ? { sigmaMm: { ...sigmaMm, ...obj.options?.sigmaMm } } : {}),
+      ...(mergedUnchecked ? { uncheckedLandmarks: mergedUnchecked } : {}),
     };
     return { input: { side: plan.side, points, mmPerPixel: mm, lateral }, options: opts };
   }
@@ -127,9 +147,11 @@ function parseInput(payload: unknown, planIndexOverride?: number): { input: LegI
     ? obj.lateral
     : lateralOnImage(obj.side, obj.patientOrientation, obj.patientRight);
   const sigmaMm = parseSigmaMap(obj.sigmaMm);
+  const mergedUnchecked = parseUncheckedList([...(obj.uncheckedLandmarks ?? []), ...(obj.options?.uncheckedLandmarks ?? [])]);
   const options: AutoPlanOptions = {
     ...obj.options,
     ...(sigmaMm ? { sigmaMm: { ...sigmaMm, ...obj.options?.sigmaMm } } : {}),
+    ...(mergedUnchecked ? { uncheckedLandmarks: mergedUnchecked } : {}),
   };
   return { input: { side: obj.side, points, mmPerPixel: mm, lateral }, options };
 }
@@ -176,7 +198,11 @@ export function runAutoPlanJson(
       deformity: plan.deformity,
       correctionDirection: plan.correctionDirection,
       origin: plan.origin,
+      originUncheckedLandmarks: plan.originUncheckedLandmarks,
       targetWblPercent: plan.targetWblPercent,
+      plateauWidthDefinition: plan.plateauWidthDefinition,
+      kneeCentreConvention: plan.kneeCentreConvention,
+      targetWblPoint: plan.targetWblPoint,
       jlcaReductionDeg: plan.jlcaReductionDeg,
       jlcaWarningDeg: plan.jlcaWarningDeg,
       limits: plan.limits,
@@ -227,7 +253,14 @@ function main() {
     else if (arg === '--plan-index') overrides.planIndex = Number(args[++i]);
     else if (arg === '--rules' || arg === '--limits') overrides.rules = { ...overrides.rules, ...(JSON.parse(args[++i]) as Partial<AutoPlanRules>) };
     else if (arg === '--list-rules') {
-      process.stdout.write(`${JSON.stringify({ rulesVersion: AUTOPLAN_RULES_VERSION, rules: AUTOPLAN_RULE_SPECS, originStrategyOrder: ORIGIN_STRATEGY_ORDER, wblPresets: WBL_PRESET_SPECS }, null, 2)}\n`);
+      process.stdout.write(`${JSON.stringify({
+        rulesVersion: AUTOPLAN_RULES_VERSION,
+        rules: AUTOPLAN_RULE_SPECS,
+        plateauWidthDefinition: PLATEAU_WIDTH_DEFINITION,
+        kneeCentreConvention: KNEE_CENTRE_CONVENTION,
+        originStrategyOrder: ORIGIN_STRATEGY_ORDER,
+        wblPresets: WBL_PRESET_SPECS,
+      }, null, 2)}\n`);
       return;
     } else if (arg === '--help' || arg === '-h') {
       process.stdout.write('Usage: node tools/autoplan-cli.ts [input.json|-] [--target-wbl N] [--compensate-jlca] [--plan-index N] [--rules JSON] [--list-rules]\n');

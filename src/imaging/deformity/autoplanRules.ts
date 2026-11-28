@@ -3,7 +3,7 @@
 // with its unit, status ('cited' or 'proposal'), published citation and DOI (when cited), and honest verification
 // record. All physiological guardrails are surgeon-editable in the interface and via the headless CLI JSON.
 
-export const AUTOPLAN_RULES_VERSION = '2026-11-28.v3';
+export const AUTOPLAN_RULES_VERSION = '2026-11-28.v4';
 
 export type RuleStatus = 'cited' | 'proposal';
 
@@ -21,6 +21,31 @@ export interface WblPresetSpec {
   status: RuleStatus;
   source: string;
   doi?: string;
+  verifiedBy: string;
+}
+
+export interface PlateauWidthSpec {
+  medialLandmark: 'tibialPlateauMedial';
+  lateralLandmark: 'tibialPlateauLateral';
+  definition: string;
+  extensionRuleKey: 'plateauRimExtensionSpanRatio';
+  status: RuleStatus;
+  source: string;
+  doi?: string;
+  surgeonQuestion: string;
+  verifiedBy: string;
+}
+
+export interface KneeCentreConventionSpec {
+  convention: 'intercondylar_notch_top';
+  landmark: 'kneeCentre';
+  alternativeConvention: 'plateau_midpoint';
+  definition: string;
+  benchmarkNote: string;
+  status: RuleStatus;
+  source: string;
+  doi?: string;
+  surgeonQuestion: string;
   verifiedBy: string;
 }
 
@@ -131,6 +156,11 @@ export const AUTOPLAN_RULE_SPECS = {
     doi: '10.1007/978-3-642-59373-4',
     verifiedBy: VERIFIED_PALEY_CH1,
   },
+  plateauRimExtensionSpanRatio: {
+    value: 0, unit: 'ratio', status: 'proposal',
+    source: 'Proposal for the surgeons (default 0, disabled): total outward extension of the tibial plateau span along the plateau line to compensate for inboard detector plateau points. On the 107-limb Mendeley development benchmark, total measured extension is 0.46 of detector span (width ratio 1.46 [1.45, 1.48]); splitting evenly (0.23 per side) assumes the ankle centres agree. Not enabled by default; cortical rim landmarks in Stage B are the proper fix.',
+    verifiedBy: PROPOSAL_RECORD,
+  },
   deformityNeutralBandDeg: {
     value: 0.5, unit: '°', status: 'proposal',
     source: 'Proposal for the surgeons: HKA within ±0.5° is reported as neutral coronal alignment rather than varus or valgus',
@@ -227,7 +257,7 @@ export const AUTOPLAN_RULE_SPECS = {
     verifiedBy: PROPOSAL_RECORD,
   },
 
-  // Mid-shaft diaphyseal CORA inclusion thresholds
+  // Mid-shaft diaphyseal CORA inclusion and shaft-midline corroboration thresholds
   coraMinDeg: {
     value: 4, unit: '°', status: 'proposal',
     source: 'Proposal for the surgeons: minimum angular magnitude to offer a mid-shaft diaphyseal CORA cut',
@@ -241,6 +271,26 @@ export const AUTOPLAN_RULE_SPECS = {
   coraLevelMax: {
     value: 0.8, unit: 'ratio', status: 'proposal',
     source: 'Proposal for the surgeons: distal boundary of diaphyseal shaft (fraction of bone length)',
+    verifiedBy: PROPOSAL_RECORD,
+  },
+  minShaftBendDeg: {
+    value: 4, unit: '°', status: 'proposal',
+    source: 'Proposal for the surgeons: minimum proximal-to-distal tibial shaft midline bend required to corroborate a diaphyseal CORA when shaft points are present',
+    verifiedBy: PROPOSAL_RECORD,
+  },
+  minFemoralShaftBendDeg: {
+    value: 3, unit: '°', status: 'proposal',
+    source: 'Proposal for the surgeons: minimum proximal-to-distal anatomic femoral shaft bend (S1->S2 vs S2->K) required to corroborate a femoral diaphyseal CORA when shaft points are present',
+    verifiedBy: PROPOSAL_RECORD,
+  },
+  minShaftBendMm: {
+    value: 3.5, unit: 'mm', status: 'proposal',
+    source: 'Proposal for the surgeons: minimum shaft-midline perpendicular bow offset (mm) required to corroborate a diaphyseal bend when shaft points are present',
+    verifiedBy: PROPOSAL_RECORD,
+  },
+  shaftFitImprovementRatio: {
+    value: 0.7, unit: 'ratio', status: 'proposal',
+    source: 'Proposal for the surgeons: maximum ratio of bent-CORA-path residual to straight-axis residual for tibial shaft points to confirm a mid-shaft bend',
     verifiedBy: PROPOSAL_RECORD,
   },
 
@@ -386,3 +436,35 @@ export const WBL_PRESET_SPECS: readonly WblPresetSpec[] = [
 ] as const;
 
 export const WBL_PRESETS = WBL_PRESET_SPECS.map(spec => spec.percent);
+
+/**
+ * Explicit geometric definition of which two landmarks bound tibial plateau width for target WBL %.
+ * Kept as sourced data with `plateauRimExtensionSpanRatio = 0` by default so surgeons verify the target point on the film.
+ */
+export const PLATEAU_WIDTH_DEFINITION: PlateauWidthSpec = {
+  medialLandmark: 'tibialPlateauMedial',
+  lateralLandmark: 'tibialPlateauLateral',
+  definition: 'Target WBL % is measured linearly from tibialPlateauMedial (0%) to tibialPlateauLateral (100%) along the tibial plateau joint line (extended symmetrically by plateauRimExtensionSpanRatio / 2 per side only when explicitly configured; default 0).',
+  extensionRuleKey: 'plateauRimExtensionSpanRatio',
+  status: 'proposal',
+  source: 'Proposal for the surgeons: WBL % is measured between tibialPlateauMedial and tibialPlateauLateral (Fujisawa et al. Orthop Clin North Am 1979, DOI 10.1016/S0030-5898(20)30753-7; Paley 2002 Ch. 1, DOI 10.1007/978-3-642-59373-4). Detector V7 places both medial and lateral plateau points inboard of the cortical rims (spanning 1/1.46 of the Mendeley specialists plateau width on the 107-limb development benchmark); no offset is applied by default.',
+  doi: '10.1016/S0030-5898(20)30753-7',
+  surgeonQuestion: 'When you plan to 62.5%, between which two points do you measure plateau width?',
+  verifiedBy: PROPOSAL_RECORD,
+};
+
+/**
+ * Explicit knee-centre convention used to construct the femoral and tibial mechanical axes and HKA.
+ */
+export const KNEE_CENTRE_CONVENTION: KneeCentreConventionSpec = {
+  convention: 'intercondylar_notch_top',
+  landmark: 'kneeCentre',
+  alternativeConvention: 'plateau_midpoint',
+  definition: 'HKA and the femoral and tibial mechanical axes meet at the top of the intercondylar notch (kneeCentre).',
+  benchmarkNote: 'On the 107-limb Mendeley development benchmark, notch-top HKA differs from the specialists plateau-midpoint HKA by +0.84° bias (SD 0.84°), exceeding the ±0.5° neutral band, whereas plateau midpoint matches the specialists at +0.03° bias (SD 0.25°).',
+  status: 'proposal',
+  source: 'Proposal for the surgeons: kit uses intercondylar notch top (Paley 2002 Ch. 1, DOI 10.1007/978-3-642-59373-4); Mendeley 107-limb development benchmark shows a 0.84° convention shift against plateau-midpoint HKA.',
+  doi: '10.1007/978-3-642-59373-4',
+  surgeonQuestion: 'Which knee centre do you use for HKA: the notch or tibial spines, or the middle of the plateau?',
+  verifiedBy: PROPOSAL_RECORD,
+};

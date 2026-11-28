@@ -75,12 +75,16 @@ export interface DeformityState {
   editCutout: boolean;
   /** Whether calibrated planning guides (wedge mm scale & shaft axes) are drawn over the radiograph. */
   showGuides: boolean;
+  /** Chosen auto-plan target WBL percentage per plan id (shared between panel controls and on-film marker). */
+  targetWblByPlan: Readonly<Record<string, number>>;
 }
 
 export { filmKey };
 export interface FilmSelection { seriesId: string; key: string }
 
-let state: DeformityState = { open: false, films: {}, placing: null, simulate: true, editCutout: false, showGuides: false };
+let state: DeformityState = {
+  open: false, films: {}, placing: null, simulate: true, editCutout: false, showGuides: false, targetWblByPlan: {},
+};
 const listeners = new Set<() => void>();
 let rememberHook: ((calibration?: FilmSelection) => void) | null = null;
 let counter = 0;
@@ -99,6 +103,10 @@ export const deformity = {
   setSimulate(simulate: boolean) { set({ ...state, simulate }); },
   setEditCutout(editCutout: boolean) { set({ ...state, editCutout }); },
   setShowGuides(showGuides: boolean) { set({ ...state, showGuides }); },
+  setTargetWbl(planId: string, percent: number) {
+    if (state.targetWblByPlan[planId] === percent) return;
+    set({ ...state, targetWblByPlan: { ...state.targetWblByPlan, [planId]: percent } });
+  },
   /** The film's plans, made with one plan per side the film shows when it has none yet (not an undo step). */
   ensure(series: Pick<Series, 'id' | 'uid' | 'frameMetadata'>, frame: number, sides: Side[]): FilmPlans {
     const key = filmKey(series, frame), existing = state.films[key];

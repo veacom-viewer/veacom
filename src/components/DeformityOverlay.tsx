@@ -10,6 +10,7 @@ import { screenToWorld, sourceFrameSeries, type ScreenMapping } from '../imaging
 import { sliceRenderer } from '../imaging/sliceRenderer';
 import { usesSourceFrames } from '../imaging/viewState';
 import type { Cora } from '../imaging/deformity/analysis';
+import { defaultTargetWbl, targetWblPointOnPlateau } from '../imaging/deformity/autoplan';
 import { isContour, LANDMARK_MARK, LANDMARKS } from '../imaging/deformity/landmarks';
 import {
   MAX_FRAGMENT_POINTS, moved, rotationHandlePoint, simplifyFragment, type CutSimulation, type Osteotomy,
@@ -648,6 +649,19 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
 
   const marker = film.marker, circle = marker?.method === 'ball' && marker.points.length >= 3 ? fitCircle(marker.points) : null;
   const toPixels = 1 / (plan.mm?.[0] ?? 1);
+  const targetWblPercent = state.targetWblByPlan[plan.plan.id] ?? defaultTargetWbl(plan.leg);
+  const targetWblPt = leg.hip && leg.knee && leg.ankle
+    ? targetWblPointOnPlateau(leg, plan.mm, plan.lateral, targetWblPercent)
+    : null;
+  const targetWblTick = (() => {
+    if (!targetWblPt || !leg.tibialLine) return null;
+    const [tx, ty] = at(targetWblPt);
+    const [a, b] = [at(leg.tibialLine[0]), at(leg.tibialLine[1])];
+    const dir = unit([b[0] - a[0], b[1] - a[1]]) ?? [1, 0];
+    const normal: [number, number] = [-dir[1], dir[0]];
+    const downNormal: [number, number] = normal[1] >= 0 ? normal : [-normal[0], -normal[1]];
+    return { tx, ty, nx: downNormal[0], ny: downNormal[1] };
+  })();
   return <g ref={drawingRef} data-testid="deformity-drawing" data-film={key} data-to-screen={JSON.stringify([at([0, 0]), at([1, 0]), at([0, 1])])} {...dragEvents}>
     {placing && placing.kind !== 'lasso' && <rect data-testid="deformity-place" x={0} y={0} width={size[0]} height={size[1]} fill="transparent" style={{ pointerEvents: 'all', cursor: 'crosshair' }} onPointerDown={placeHere} />}
     {placing?.kind === 'lasso' && <rect data-testid="deformity-lasso" x={0} y={0} width={size[0]} height={size[1]} fill="transparent"
@@ -680,6 +694,18 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
     {line(leg.tibialShaft?.[0], leg.tibialShaft?.[1], COLOUR.anatomic, { extend: 0.4, width: 1.2, test: 'tibia-anatomic' })}
     {line(leg.femoralLine?.[0], leg.femoralLine?.[1], COLOUR.axis, { extend: 0.35, test: 'femoral-joint' })}
     {line(leg.tibialLine?.[0], leg.tibialLine?.[1], COLOUR.axis, { extend: 0.35, test: 'tibial-joint' })}
+    {targetWblTick && <g data-testid="deformity-target-wbl" data-target-wbl={Number(targetWblPercent.toFixed(1))} pointerEvents="none">
+      <line x1={targetWblTick.tx - targetWblTick.nx * 8} y1={targetWblTick.ty - targetWblTick.ny * 8}
+        x2={targetWblTick.tx + targetWblTick.nx * 8} y2={targetWblTick.ty + targetWblTick.ny * 8}
+        stroke="#000" strokeWidth={3.2} opacity={0.75} />
+      <line x1={targetWblTick.tx - targetWblTick.nx * 8} y1={targetWblTick.ty - targetWblTick.ny * 8}
+        x2={targetWblTick.tx + targetWblTick.nx * 8} y2={targetWblTick.ty + targetWblTick.ny * 8}
+        stroke={COLOUR.corrected} strokeWidth={1.6} />
+      <polygon points={`${targetWblTick.tx},${targetWblTick.ty - 5.5} ${targetWblTick.tx + 5.5},${targetWblTick.ty} ${targetWblTick.tx},${targetWblTick.ty + 5.5} ${targetWblTick.tx - 5.5},${targetWblTick.ty}`}
+        fill="rgba(11, 13, 17, 0.8)" stroke="#000" strokeWidth={3} opacity={0.75} />
+      <polygon points={`${targetWblTick.tx},${targetWblTick.ty - 5.5} ${targetWblTick.tx + 5.5},${targetWblTick.ty} ${targetWblTick.tx},${targetWblTick.ty + 5.5} ${targetWblTick.tx - 5.5},${targetWblTick.ty}`}
+        fill="rgba(11, 13, 17, 0.8)" stroke={COLOUR.corrected} strokeWidth={1.6} />
+    </g>}
     {line(leg.plafondLine?.[0], leg.plafondLine?.[1], COLOUR.axis, { extend: 0.5, test: 'plafond' })}
     {!simulating && coraLines(plan.cora.femur)}{!simulating && coraLines(plan.cora.tibia)}
     {simulating && simOrder.filter((cutSim, index) => simOrder.findIndex(item => item.osteotomy.bone === cutSim.osteotomy.bone) === index).map(cutSim => simulatedCoraRef(cutSim))}
@@ -796,6 +822,11 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
       v.JLCA.value !== null ? `JLCA ${number(v.JLCA.value)}°${unchecked('JLCA')}` : '',
       v.HKA.value !== null ? `HKA ${number(Math.abs(v.HKA.value))}°${Math.abs(v.HKA.value) < 0.05 ? '' : ` ${t(v.HKA.value >= 0 ? 'deformity.varus' : 'deformity.valgus')}`}${unchecked('HKA')}` : ''].filter(Boolean), simulating ? COLOUR.corrected : COLOUR.axis, outward, 'knee')}
     {chip(leg.madFoot, v.MAD.value === null ? [] : [`MAD ${number(Math.abs(v.MAD.value))} ${v.MAD.unit}${Math.abs(v.MAD.value) < 0.05 ? '' : ` ${t(v.MAD.value >= 0 ? 'deformity.medial' : 'deformity.lateral')}`}${unchecked('MAD')}`], simulating ? COLOUR.corrected : COLOUR.axis, -outward, 'mad')}
+    {targetWblTick && targetWblPt && <>
+      <line x1={targetWblTick.tx} y1={targetWblTick.ty - 6} x2={targetWblTick.tx - outward * 14} y2={targetWblTick.ty - 26}
+        stroke={COLOUR.corrected} strokeWidth={1} strokeDasharray="2 2" opacity={0.85} pointerEvents="none" />
+      {chip(targetWblPt, [t('deformity.autoplan.targetChip', { pct: targetWblPercent.toFixed(1) })], COLOUR.corrected, -outward, 'target-wbl', -28)}
+    </>}
     {chip(leg.ankle, v.LDTA.value === null ? [] : [`LDTA ${number(v.LDTA.value)}°${unchecked('LDTA')}`], simulating ? COLOUR.corrected : COLOUR.axis, outward, 'ankle')}
     {simulating && simOrder.map(cutSim => osteotomyHud(cutSim))}
   </g>;
