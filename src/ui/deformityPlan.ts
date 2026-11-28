@@ -10,6 +10,7 @@ import {
   coraCut, fragmentFor, insertFragmentVertex, MAX_OSTEOTOMIES, moved, paleyRule, removeFragmentVertex,
   simulateMany, type CutSimulation, type MultiSimulation, type Osteotomy,
 } from '../imaging/deformity/osteotomy';
+import { kneeJointLineObliquity, simulatedKneeJointLineObliquity } from '../imaging/deformity/autoplan';
 import { CONTOUR_MAXIMUM, CONTOUR_MINIMUM, isContour, LANDMARKS, type LandmarkName } from '../imaging/deformity/landmarks';
 import { dot, isIdentityRigid, type Point } from '../imaging/deformity/plane';
 import { activeCutIndex, activePlan, newCutId, withPlan, type FilmPlans, type LegPlan, type ModelRef, type Placing } from './deformityStore';
@@ -29,6 +30,10 @@ export interface PlanView {
   rules: Array<ReturnType<typeof paleyRule> | null>;
   /** Paley rule of the currently selected cut, or null. */
   rule: ReturnType<typeof paleyRule> | null;
+  /** Pre-op standing knee joint-line obliquity (KJLO), degrees (positive = lateral plateau higher). */
+  jloBefore: number | null;
+  /** Simulated post-op standing knee joint-line obliquity (KJLO), degrees, or null without a simulation. */
+  jloAfter: number | null;
 }
 
 export function planView(film: FilmPlans, series: Series, plan: LegPlan = activePlan(film)): PlanView {
@@ -44,7 +49,12 @@ export function planView(film: FilmPlans, series: Series, plan: LegPlan = active
     return boneCora ? paleyRule(cut, boneCora, mm) : null;
   });
   const selected = activeCutIndex(plan);
-  return { film, plan, mm, lateral, askRight, input, leg, cora, steps: malalignmentTest(leg), simulation, rules, rule: selected >= 0 ? rules[selected] ?? null : null };
+  const jloBefore = kneeJointLineObliquity(leg, mm, lateral);
+  const jloAfter = simulation ? simulatedKneeJointLineObliquity(leg, simulation.leg, mm, lateral) : null;
+  return {
+    film, plan, mm, lateral, askRight, input, leg, cora, steps: malalignmentTest(leg), simulation,
+    rules, rule: selected >= 0 ? rules[selected] ?? null : null, jloBefore, jloAfter,
+  };
 }
 
 /**
@@ -245,6 +255,14 @@ function appendOsteotomy(film: FilmPlans, osteotomy: Osteotomy): FilmPlans {
   const entry: Osteotomy = { ...osteotomy, id: osteotomy.id ?? newCutId() };
   const osteotomies = [...plan.osteotomies, entry];
   return withPlan(film, { ...plan, osteotomies, activeCut: osteotomies.length - 1 });
+}
+
+/** Replaces the active plan's osteotomies with a chosen auto-planned strategy in one Undo step. */
+export function applyAutoPlan(film: FilmPlans, cuts: readonly Osteotomy[]): FilmPlans {
+  if (!cuts.length) return film;
+  const plan = activePlan(film);
+  const osteotomies = cuts.slice(0, MAX_OSTEOTOMIES).map(cut => ({ ...cut, id: newCutId() }));
+  return withPlan(film, { ...plan, osteotomies, activeCut: 0 });
 }
 
 /** Pre-places a Paley Rule 1 osteotomy right at the bone's computed CORA. */

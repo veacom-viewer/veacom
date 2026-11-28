@@ -170,6 +170,8 @@ parallel only when nothing is missing.
 
 ### Osteotomy
 
+**Auto-plan (AO / Paley)** (`src/imaging/deformity/autoplan.ts`) evaluates single tibial (HTO), single femoral (DFO), double-level (DFO + HTO) and mid-shaft CORA strategies against a chosen target weight-bearing line (`50%`, `55%`, `62.5%`, `67.5%` or custom, defaulting to `62.5%` in varus and `50%` in valgus). Each candidate is simulated with the same multi-level rigid-motion solver and checked against physiological post-op guardrails (`MPTA 84°–95°`, `mLDFA 84°–91°`, standing knee joint-line obliquity `|KJLO| ≤ 4°`, and single-cut angle `≤ 15°`), with an explicit caution when intra-articular `|JLCA| > 3°` and optional soft-tissue compensation. Clicking any strategy applies its cuts onto the radiograph in one Undo step for live adjustment.
+
 Place the cut takes two clicks: the cortex that opens (or closes), then the hinge's; where a bone has a CORA of 1.5° or
 more, **Place at CORA** pre-places a Paley rule 1 cut right through the CORA along its transverse bisector, hinged on
 the convex cortex at the CORA angle. Multiple cuts (up to six, e.g. combined DFO + HTO or bifocal tibial cuts) can be

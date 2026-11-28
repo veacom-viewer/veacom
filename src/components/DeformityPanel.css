@@ -40,6 +40,8 @@
 .deformity-values tbody th { font-weight: 500; color: var(--text-strong); white-space: nowrap; }
 .deformity-values td:last-child { color: var(--text-tertiary); white-space: nowrap; }
 .deformity-values tr.is-out td:nth-child(2), .deformity-steps .is-out { color: var(--warning); }
+.deformity-compare tr.is-out td:nth-child(2) { color: inherit; }
+.deformity-compare tr.is-out td:nth-child(3) { color: var(--warning); }
 .deformity-verdict { font-weight: 600; }
 .deformity-steps li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding: 4px 0; border-top: 1px solid var(--line-subtle); }
 .deformity-steps small { grid-column: 1 / -1; color: var(--text-tertiary); }
@@ -54,6 +56,26 @@
 .deformity-toggles { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
 .deformity-add-cut { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line-subtle); }
 .deformity-cut-summary tr.is-selected { background: var(--accent-bg); }
+.deformity-autoplan { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-raised); }
+.deformity-autoplan-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.deformity-autoplan-head strong { color: var(--text-strong); font-weight: 600; }
+.deformity-autoplan-origin { color: var(--text-secondary); font-size: var(--text-xs, 11px); }
+.deformity-autoplan-target { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+.deformity-autoplan-target > span { color: var(--text-secondary); }
+.deformity-autoplan-target input[type=number] { width: 64px; height: var(--control-sm); }
+.deformity-autoplan-list { display: flex; flex-direction: column; gap: 6px; }
+.deformity-strategy { display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 7px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-panel); color: var(--text); text-align: left; cursor: pointer; font-variant-numeric: tabular-nums; }
+.deformity-strategy:hover { border-color: var(--accent); }
+.deformity-strategy.is-recommended { border-color: var(--accent); background: var(--accent-bg); }
+.deformity-strategy-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.deformity-strategy-top strong { color: var(--text-strong); font-weight: 600; }
+.deformity-badges { display: flex; align-items: center; gap: 4px; margin-left: auto; flex-shrink: 0; }
+.deformity-badge { padding: 1px 6px; border-radius: var(--radius-sm); font-size: var(--text-xs, 11px); font-weight: 600; white-space: nowrap; }
+.deformity-badge.is-ok { background: var(--accent); color: var(--bg-panel); }
+.deformity-badge.is-warn { border: 1px solid var(--warning); color: var(--warning); }
+.deformity-strategy-cuts { color: var(--text-strong); }
+.deformity-strategy-metrics { color: var(--text-secondary); }
+.deformity-strategy-guards { color: var(--warning); }
 .deformity-panel > footer { display: flex; align-items: center; gap: 6px; padding: 8px 12px 10px; }
 .deformity-status { margin: 0; padding: 8px 12px 0; border-top: 1px solid var(--line-subtle); color: var(--text-tertiary); font-size: var(--text-sm); line-height: 1.4; }
 .deformity-spacer { flex: 1; }
