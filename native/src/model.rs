@@ -653,6 +653,319 @@ impl AsRef<[u8]> for Volume {
     }
 }
 
+fn json_str_bound(text: &str) -> usize {
+    // Plain UTF-8 bytes serialize 1:1 in JSON; quotes and backslashes take 2 bytes, control bytes take \u00XX (6 bytes).
+    2 + text.len()
+        + text
+            .bytes()
+            .filter(|&b| b < 0x20 || b == b'"' || b == b'\\')
+            .count()
+            * 5
+}
+
+fn optional_str_bound(key_len: usize, text: &str) -> usize {
+    if text.is_empty() {
+        0
+    } else {
+        key_len + 4 + json_str_bound(text)
+    }
+}
+
+fn note_bound(note: &crate::message::Note) -> usize {
+    let params: usize = note
+        .params
+        .iter()
+        .map(|(key, value)| {
+            key.len()
+                + 4
+                + match value {
+                    crate::message::Param::Text(text) => json_str_bound(text),
+                    crate::message::Param::Note(inner) => note_bound(inner),
+                    crate::message::Param::Notes(items) => {
+                        2 + items.iter().map(|n| note_bound(n) + 1).sum::<usize>()
+                    }
+                }
+        })
+        .sum();
+    36 + note.code.len() + json_str_bound(&note.text) + params
+}
+
+impl FrameMetadata {
+    /// Upper bound on `import_budget::serialized_size(self)` without formatting floating-point fields into JSON.
+    pub fn estimated_serialized_bytes(&self) -> usize {
+        // Fixed keys plus 15 f64 values (origin[3], direction[9], spacing[3], <= 24 B each) and 3 booleans.
+        let mut total = 512usize;
+        if self.instance_number.is_some() {
+            total += 32;
+        }
+        total += optional_str_bound("sopInstanceUid".len(), &self.sop_instance_uid);
+        if self.source_frame_number.is_some() {
+            total += 36;
+        }
+        if self.window_center.is_some() {
+            total += 44;
+        }
+        if self.window_width.is_some() {
+            total += 44;
+        }
+        if self.padding_range.is_some() {
+            total += 72;
+        }
+        if self.padding_is_nan {
+            total += 24;
+        }
+        if self.segment_number.is_some() {
+            total += 28;
+        }
+        total += optional_str_bound(
+            "referencedSopInstanceUid".len(),
+            &self.referenced_sop_instance_uid,
+        );
+        if self.referenced_frame_number.is_some() {
+            total += 40;
+        }
+        if self.voi_lut.is_some() {
+            total += 24;
+        }
+        if let Some(func) = self.voi_function {
+            total += "voiFunction".len() + 4 + json_str_bound(func);
+        }
+        if let Some(nm) = &self.nm {
+            total += 96 + optional_str_bound("energyWindow".len(), &nm.energy_window);
+        }
+        if let Some(projection) = &self.projection {
+            total += 512
+                + optional_str_bound("calibrationType".len(), &projection.calibration_type)
+                + optional_str_bound(
+                    "calibrationDescription".len(),
+                    &projection.calibration_description,
+                )
+                + optional_str_bound("laterality".len(), &projection.laterality)
+                + optional_str_bound("bodyPart".len(), &projection.body_part)
+                + optional_str_bound("viewPosition".len(), &projection.view_position)
+                + projection
+                    .patient_orientation
+                    .iter()
+                    .map(|item| json_str_bound(item) + 1)
+                    .sum::<usize>();
+        }
+        total
+    }
+}
+
+impl AcquisitionMetadata {
+    fn estimated_serialized_bytes(&self) -> usize {
+        let mut total = 0usize;
+        for (key_len, text) in [
+            ("protocolName".len(), self.protocol_name.as_str()),
+            ("sequenceName".len(), self.sequence_name.as_str()),
+            ("scanningSequence".len(), self.scanning_sequence.as_str()),
+            ("sequenceVariant".len(), self.sequence_variant.as_str()),
+            ("scanOptions".len(), self.scan_options.as_str()),
+            ("mrAcquisitionType".len(), self.mr_acquisition_type.as_str()),
+            ("manufacturer".len(), self.manufacturer.as_str()),
+            ("imageType".len(), self.image_type.as_str()),
+            ("acquisitionTime".len(), self.acquisition_time.as_str()),
+            (
+                "acquisitionDateTime".len(),
+                self.acquisition_date_time.as_str(),
+            ),
+            (
+                "acquisitionContrast".len(),
+                self.acquisition_contrast.as_str(),
+            ),
+            (
+                "contrastBolusAgent".len(),
+                self.contrast_bolus_agent.as_str(),
+            ),
+            (
+                "contrastBolusRoute".len(),
+                self.contrast_bolus_route.as_str(),
+            ),
+            (
+                "contrastBolusStartTime".len(),
+                self.contrast_bolus_start_time.as_str(),
+            ),
+            (
+                "contrastBolusAdministered".len(),
+                self.contrast_bolus_administered.as_str(),
+            ),
+            (
+                "contrastBolusDetected".len(),
+                self.contrast_bolus_detected.as_str(),
+            ),
+            (
+                "contrastBolusPhase".len(),
+                self.contrast_bolus_phase.as_str(),
+            ),
+            ("patientBirthDate".len(), self.patient_birth_date.as_str()),
+            ("patientAgeText".len(), self.patient_age_text.as_str()),
+            ("studyTime".len(), self.study_time.as_str()),
+            ("studyDescription".len(), self.study_description.as_str()),
+            ("bodyPartExamined".len(), self.body_part_examined.as_str()),
+            ("laterality".len(), self.laterality.as_str()),
+            ("institutionName".len(), self.institution_name.as_str()),
+            ("accessionNumber".len(), self.accession_number.as_str()),
+        ] {
+            total += optional_str_bound(key_len, text);
+        }
+        if self.flip_angle.is_some() {
+            total += 44;
+        }
+        if self.magnetic_field_strength.is_some() {
+            total += 56;
+        }
+        if self.slice_thickness.is_some() {
+            total += 48;
+        }
+        if let Some(pet) = &self.pet_acquisition {
+            total += 512;
+            for text in [
+                pet.tracer.as_str(),
+                pet.tracer_code.as_str(),
+                pet.tracer_code_scheme.as_str(),
+                pet.tracer_code_meaning.as_str(),
+                pet.radionuclide.as_str(),
+                pet.injection_date_time.as_str(),
+                pet.injection_time.as_str(),
+                pet.injection_offset.as_str(),
+                pet.scan_start.as_str(),
+                pet.decay_correction.as_str(),
+                pet.scanner_model.as_str(),
+                pet.reconstruction.as_str(),
+            ] {
+                total += optional_str_bound(24, text);
+            }
+        }
+        total
+    }
+}
+
+impl Series {
+    /// Upper bound on `import_budget::serialized_size(self)` without serializing every frame's series metadata to JSON.
+    pub fn estimated_serialized_bytes(&self) -> usize {
+        // Fixed keys, numeric arrays/scalars (dimensions[3], spacing[3], origin[3], direction[9], windows, revisions),
+        // booleans, and always-serialized string keys.
+        let mut total = 1536usize;
+        for text in [
+            self.id.as_str(),
+            self.uid.as_str(),
+            self.study_uid.as_str(),
+            self.patient_key.as_str(),
+            self.patient_id.as_str(),
+            self.patient_name.as_str(),
+            self.study_date.as_str(),
+            self.description.as_str(),
+            self.modality.as_str(),
+            self.value_unit.as_str(),
+            self.photometric_interpretation.as_str(),
+            self.frame_of_reference_uid.as_str(),
+            self.pixel_type.as_str(),
+            self.patient_sex.as_str(),
+        ] {
+            total += json_str_bound(text);
+        }
+        for (key_len, opt) in [
+            ("previousPetId".len(), self.previous_pet_id.as_deref()),
+            (
+                "studyScopedPatientKey".len(),
+                self.study_scoped_patient_key.as_deref(),
+            ),
+            (
+                "studyScopedPetId".len(),
+                self.study_scoped_pet_id.as_deref(),
+            ),
+            ("voiFunction".len(), self.voi_function),
+        ] {
+            if let Some(text) = opt {
+                total += key_len + 4 + json_str_bound(text);
+            }
+        }
+        if !self.legacy_grid_ids.is_empty() {
+            total += 24
+                + self
+                    .legacy_grid_ids
+                    .iter()
+                    .map(|id| json_str_bound(id) + 1)
+                    .sum::<usize>();
+        }
+        for flag in [
+            self.window_from_pixels,
+            self.sul_factor.is_some(),
+            self.suv_bsa_factor.is_some(),
+            self.reading.is_some(),
+            self.patient_age.is_some(),
+            self.echo_time.is_some(),
+            self.repetition_time.is_some(),
+            self.inversion_time.is_some(),
+            self.diffusion_b_value.is_some(),
+            self.padding_range.is_some(),
+        ] {
+            if flag {
+                total += 80;
+            }
+        }
+        if !self.warnings.is_empty() {
+            // `Notes` flattens into both `warnings` (English strings) and `warningNotes` (full `Note` objects).
+            total += 40
+                + self
+                    .warnings
+                    .iter()
+                    .map(|note| json_str_bound(&note.text) + note_bound(note) + 4)
+                    .sum::<usize>();
+        }
+        total += self.acquisition.estimated_serialized_bytes();
+        if let Some(phase) = &self.phase {
+            total += 256
+                + json_str_bound(&phase.kind)
+                + json_str_bound(&phase.value)
+                + json_str_bound(&phase.label);
+        }
+        if !self.frame_metadata.is_empty() {
+            total += 24
+                + self
+                    .frame_metadata
+                    .iter()
+                    .map(|frame| frame.estimated_serialized_bytes() + 1)
+                    .sum::<usize>();
+        }
+        if let Some(cine) = &self.cine {
+            total += 64 + cine.slices.len() * 22 + cine.intervals_ms.len() * 26;
+        }
+        if let Some(seg) = &self.segmentation {
+            total += 96
+                + json_str_bound(&seg.kind)
+                + json_str_bound(&seg.referenced_series_uid)
+                + seg.referenced_series.as_ref().map_or(0, |pairs| {
+                    24 + pairs
+                        .iter()
+                        .map(|(a, b)| json_str_bound(a) + json_str_bound(b) + 6)
+                        .sum::<usize>()
+                })
+                + seg.referenced_instances.as_ref().map_or(0, |items| {
+                    28 + items
+                        .iter()
+                        .map(|(uid, _)| json_str_bound(uid) + 18)
+                        .sum::<usize>()
+                })
+                + seg
+                    .segments
+                    .iter()
+                    .map(|s| 48 + json_str_bound(&s.label))
+                    .sum::<usize>();
+        }
+        if !self.voi_luts.is_empty() {
+            total += 24
+                + self
+                    .voi_luts
+                    .iter()
+                    .map(|lut| 64 + json_str_bound(&lut.explanation) + lut.data.len() * 6)
+                    .sum::<usize>();
+        }
+        total
+    }
+}
+
 #[derive(Serialize)]
 pub struct ImportResult {
     pub series: Vec<Series>,
@@ -662,7 +975,7 @@ pub struct ImportResult {
 
 #[cfg(test)]
 mod tests {
-    use super::PixelBuffer;
+    use super::*;
 
     #[test]
     fn pixel_bytes_are_the_samples_little_endian() {
@@ -686,5 +999,178 @@ mod tests {
         assert_eq!(i16_buf.value(0), -2.0);
         assert_eq!(i16_buf.value(1), 0x0102 as f64);
         assert!(PixelBuffer::zeroed("unknown", 1).is_none());
+    }
+
+    #[test]
+    fn estimated_serialized_bytes_upper_bounds_actual_json_size() {
+        let default_series = Series::default();
+        assert!(
+            default_series.estimated_serialized_bytes()
+                >= crate::import_budget::serialized_size(&default_series).unwrap()
+        );
+
+        let populated_frame = FrameMetadata {
+            origin: [-123.4567890123456, 987.6543210987654, -0.000123456789],
+            direction: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            spacing: [0.48828125, 0.48828125, 1.25],
+            position_known: true,
+            orientation_known: true,
+            spacing_known: true,
+            instance_number: Some(300),
+            sop_instance_uid: "1.2.840.10008.5.1.4.1.1.2.99999999999".into(),
+            source_frame_number: Some(12),
+            window_center: Some(40.123456789),
+            window_width: Some(400.987654321),
+            padding_range: Some([-32768.0, -32767.0]),
+            padding_is_nan: true,
+            segment_number: Some(3),
+            referenced_sop_instance_uid: "1.2.840.10008.5.1.4.1.1.2.1".into(),
+            referenced_frame_number: Some(4),
+            voi_lut: Some(1),
+            voi_function: Some("LINEAR_EXACT"),
+            nm: Some(NmFrame {
+                view: Some("RAO"),
+                detector: Some(2),
+                energy_window: "Tc-99m \"peak\"\n140keV".into(),
+                phase: Some(1),
+            }),
+            projection: Some(crate::projection::Projection {
+                basis: crate::projection::Basis::Calibrated,
+                spacing: Some([0.143, 0.143]),
+                pixel_spacing: Some([0.143, 0.143]),
+                imager_pixel_spacing: Some([0.15, 0.15]),
+                nominal_scanned_pixel_spacing: Some([0.16, 0.16]),
+                magnification: Some(1.15),
+                calibration_type: "GEOMETRY".into(),
+                calibration_description: "Calibrated \"table\"\x00height".into(),
+                source_detector: Some(1800.0),
+                source_patient: Some(1500.0),
+                patient_orientation: vec!["L".into(), "F".into()],
+                laterality: "L".into(),
+                body_part: "CHEST".into(),
+                view_position: "PA".into(),
+                ignored_magnification: None,
+            }),
+        };
+        assert!(
+            populated_frame.estimated_serialized_bytes()
+                >= crate::import_budget::serialized_size(&populated_frame).unwrap()
+        );
+
+        let mut warnings = crate::message::Notes::default();
+        warnings.push(note!(
+            "test.warn",
+            "Sample warning with \"quotes\" and {detail}",
+            detail = "line1\nline2"
+        ));
+        let populated_series = Series {
+            catalog_revision: 42,
+            source_revision: 7,
+            id: "series-id-1234567890".into(),
+            uid: "1.2.826.0.1.3680043.8.498.1234567890".into(),
+            study_uid: "1.2.826.0.1.3680043.8.498.9876543210".into(),
+            patient_key: "synthetic-patient-1".into(),
+            previous_pet_id: Some("old-pet-id".into()),
+            legacy_grid_ids: vec!["legacy-1".into(), "legacy-2".into()],
+            study_scoped_patient_key: Some("scoped-patient-key".into()),
+            study_scoped_pet_id: Some("scoped-pet-id".into()),
+            patient_id: "SYNTH-001".into(),
+            patient_name: "DOE^JANE \"QUOTE\"\\ESCAPE".into(),
+            study_date: "20250101".into(),
+            description: "CT CHEST WITH CONTRAST\x01".into(),
+            modality: "PT".into(),
+            series_number: 5,
+            dimensions: [512, 512, 300],
+            spacing: [0.48828125, 0.48828125, 1.25],
+            origin: [-150.1234567, -150.1234567, -300.5],
+            direction: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            window_center: 40.0,
+            window_width: 400.0,
+            voi_function: Some("SIGMOID"),
+            window_from_pixels: true,
+            value_unit: "SUV".into(),
+            suv_factor: Some(0.000123456789),
+            sul_factor: Some(0.0000987654321),
+            suv_bsa_factor: Some(0.0000456789),
+            can_reconstruct: true,
+            reading: Some(Reading {
+                read: 150,
+                files: 300,
+            }),
+            warnings,
+            photometric_interpretation: "MONOCHROME2".into(),
+            frame_of_reference_uid: "1.2.826.0.1.3680043.8.498.1".into(),
+            components: 1,
+            pixel_type: "float32".into(),
+            spacing_known: true,
+            orientation_known: true,
+            patient_age: Some(54.0),
+            patient_sex: "F".into(),
+            echo_time: Some(12.5),
+            repetition_time: Some(500.0),
+            inversion_time: Some(1800.0),
+            diffusion_b_value: Some(1000.0),
+            acquisition: AcquisitionMetadata {
+                protocol_name: "WB FDG PET/CT".into(),
+                manufacturer: "SYNTHETIC".into(),
+                pet_acquisition: Some(PetAcquisition {
+                    tracer: "Fludeoxyglucose F^18^".into(),
+                    injected_activity: Some(3.7e8),
+                    half_life: Some(6586.2),
+                    weight: Some(72.5),
+                    height: Some(1.74),
+                    glucose: Some(5.4),
+                    multiple_administrations: true,
+                    decay_correction: "START".into(),
+                    ..PetAcquisition::default()
+                }),
+                ..AcquisitionMetadata::default()
+            },
+            phase: Some(PhaseIdentity {
+                kind: "gate".into(),
+                value: "1".into(),
+                label: "Gate 1/8".into(),
+                order: 1.0,
+                sort_values: vec![1.0],
+                gate: Some(Gate {
+                    slot: 1,
+                    slots: 8,
+                    interval: Some(1),
+                    intervals: Some(2),
+                    beats: Some([600.0, 900.0]),
+                    slot_time: Some(125.0),
+                }),
+            }),
+            frame_metadata: vec![populated_frame],
+            cine: Some(crate::cine::CineTiming {
+                slices: vec![0, 1, 2],
+                intervals_ms: vec![33.3333333],
+                sweeping: true,
+            }),
+            padding_range: Some([-32768.0, -32768.0]),
+            segmentation: Some(Segmentation {
+                kind: "BINARY".into(),
+                referenced_series_uid: "1.2.3.4".into(),
+                referenced_series: Some(vec![("1.2.3.4".into(), "1.2.3.4.5".into())]),
+                referenced_instances: Some(vec![("1.2.3.4.5.6".into(), Some(1))]),
+                segments: vec![Segment {
+                    number: 1,
+                    label: "Liver".into(),
+                    color: Some([255, 0, 128]),
+                }],
+            }),
+            voi_luts: vec![VoiLut {
+                first: -1024,
+                bits: 12,
+                data: vec![0, 2048, 4095],
+                explanation: "Custom LUT".into(),
+            }],
+        };
+        let actual = crate::import_budget::serialized_size(&populated_series).unwrap();
+        let estimated = populated_series.estimated_serialized_bytes();
+        assert!(
+            estimated >= actual,
+            "estimated {estimated} must upper-bound actual {actual}"
+        );
     }
 }

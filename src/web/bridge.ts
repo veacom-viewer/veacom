@@ -257,7 +257,7 @@ export function createWebBridge(): DesktopBridge {
     if (inFlight !== null && pending.get(inFlight)?.op === 'volume') dispatchQuick();
   }
   // Requests made together (a series and its first slice) are sorted before the first one goes out.
-  const dispatchSoon = () => { if (!dispatching) { dispatching = true; setTimeout(dispatch); } };
+  const dispatchSoon = () => { if (!dispatching) { dispatching = true; queueMicrotask(dispatch); } };
 
   /** Ends the engine Worker and its helpers, and forgets what was waiting for them. */
   function stop(): void {

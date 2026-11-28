@@ -10,11 +10,19 @@ use std::{
     ffi::OsString,
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, OnceLock},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::SystemTime,
 };
 
 static READ_HOOK: OnceLock<fn()> = OnceLock::new();
+static NEXT_IDENTITY: AtomicU64 = AtomicU64::new(1);
+
+fn next_identity() -> u64 {
+    NEXT_IDENTITY.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Has `hook` called before every read. Imports and decodes read all along, so a browser's engine, which cannot
 /// answer messages while it works, reports progress and notices a cancellation from here.
@@ -37,9 +45,14 @@ enum Data {
     Source(Arc<dyn Source>),
     Memory(Arc<Mutex<Vec<u8>>>),
 }
+#[derive(Clone)]
+struct FileEntry {
+    data: Data,
+    identity: Arc<AtomicU64>,
+}
 enum Node {
     Folder,
-    File(Data),
+    File(FileEntry),
 }
 
 static TREE: Mutex<BTreeMap<PathBuf, Node>> = Mutex::new(BTreeMap::new());
@@ -85,12 +98,19 @@ fn length(data: &Data) -> u64 {
     }
 }
 
-/// Lists a file at `path`, with the folders above it.
-pub fn add(path: impl AsRef<Path>, source: Arc<dyn Source>) {
+/// Lists a file at `path`, with the folders above it, and returns its normalized path.
+pub fn add(path: impl AsRef<Path>, source: Arc<dyn Source>) -> PathBuf {
     let path = normal(path.as_ref());
     let mut nodes = tree();
     add_folders(&mut nodes, &path);
-    nodes.insert(path, Node::File(Data::Source(source)));
+    nodes.insert(
+        path.clone(),
+        Node::File(FileEntry {
+            data: Data::Source(source),
+            identity: Arc::new(AtomicU64::new(next_identity())),
+        }),
+    );
+    path
 }
 
 /// Forgets every file and folder.
@@ -103,7 +123,7 @@ pub fn memory_bytes() -> u64 {
     tree()
         .values()
         .map(|node| match node {
-            Node::File(data @ Data::Memory(_)) => length(data),
+            Node::File(entry) if matches!(entry.data, Data::Memory(_)) => length(&entry.data),
             _ => 0,
         })
         .sum()
@@ -192,6 +212,7 @@ pub fn remove_dir_all(path: impl AsRef<Path>) -> io::Result<()> {
 pub struct Metadata {
     folder: bool,
     length: u64,
+    identity: u64,
 }
 impl Metadata {
     pub fn is_dir(&self) -> bool {
@@ -205,6 +226,10 @@ impl Metadata {
     }
     pub fn is_empty(&self) -> bool {
         self.length == 0
+    }
+    /// Monotonic version assigned when a file is listed or created and bumped on every write.
+    pub fn identity(&self) -> u64 {
+        self.identity
     }
     /// Files handed over by a page cannot change while they are listed here, so no time is kept: both readings of a
     /// file's time (see `input_guard`) find none.
@@ -222,10 +247,12 @@ pub fn metadata(path: impl AsRef<Path>) -> io::Result<Metadata> {
         Some(Node::Folder) => Ok(Metadata {
             folder: true,
             length: 0,
+            identity: 0,
         }),
-        Some(Node::File(data)) => Ok(Metadata {
+        Some(Node::File(entry)) => Ok(Metadata {
             folder: false,
-            length: length(data),
+            length: length(&entry.data),
+            identity: entry.identity.load(Ordering::Acquire),
         }),
         None => Err(not_found(&path)),
     }
@@ -288,6 +315,7 @@ pub fn read_dir(path: impl AsRef<Path>) -> io::Result<std::vec::IntoIter<io::Res
 
 struct Handle {
     data: Data,
+    identity: Arc<AtomicU64>,
     position: u64,
     writable: bool,
 }
@@ -308,8 +336,9 @@ impl File {
     pub fn open(path: impl AsRef<Path>) -> io::Result<File> {
         let path = normal(path.as_ref());
         match tree().get(&path) {
-            Some(Node::File(data)) => Ok(File(Arc::new(Mutex::new(Handle {
-                data: data.clone(),
+            Some(Node::File(entry)) => Ok(File(Arc::new(Mutex::new(Handle {
+                data: entry.data.clone(),
+                identity: entry.identity.clone(),
                 position: 0,
                 writable: false,
             })))),
@@ -321,9 +350,11 @@ impl File {
         OpenOptions::default()
     }
     pub fn metadata(&self) -> io::Result<Metadata> {
+        let handle = self.handle();
         Ok(Metadata {
             folder: false,
-            length: length(&self.handle().data),
+            length: length(&handle.data),
+            identity: handle.identity.load(Ordering::Acquire),
         })
     }
     pub fn try_clone(&self) -> io::Result<File> {
@@ -377,9 +408,17 @@ impl OpenOptions {
             return Err(not_found(&path));
         }
         let data = Data::Memory(Arc::new(Mutex::new(Vec::new())));
-        nodes.insert(path, Node::File(data.clone()));
+        let identity = Arc::new(AtomicU64::new(next_identity()));
+        nodes.insert(
+            path,
+            Node::File(FileEntry {
+                data: data.clone(),
+                identity: identity.clone(),
+            }),
+        );
         Ok(File(Arc::new(Mutex::new(Handle {
             data,
+            identity,
             position: 0,
             writable: true,
         }))))
@@ -465,6 +504,7 @@ impl Write for File {
         }
         bytes[start..end].copy_from_slice(input);
         handle.position = end as u64;
+        handle.identity.store(next_identity(), Ordering::Release);
         Ok(input.len())
     }
     fn flush(&mut self) -> io::Result<()> {
@@ -497,7 +537,11 @@ mod tests {
 
     #[test]
     fn listed_files_are_found_read_and_sought_through_their_folders() {
+        let added_path = add("/listed/Study/a.dcm", Arc::new(Bytes((0..=255).collect())));
+        assert_eq!(added_path, PathBuf::from("/listed/Study/a.dcm"));
+        let first_id = metadata("/listed/Study/a.dcm").unwrap().identity();
         add("/listed/Study/a.dcm", Arc::new(Bytes((0..=255).collect())));
+        assert!(metadata("/listed/Study/a.dcm").unwrap().identity() > first_id);
         add("/listed/Study/Sub/b.dcm", Arc::new(Bytes(vec![7; 3])));
         assert!(exists(Path::new("/listed/Study")) && is_file(Path::new("/listed/Study/a.dcm")));
         assert!(metadata("/listed/Study/Sub").unwrap().is_dir());
@@ -535,7 +579,9 @@ mod tests {
             .create_new(true)
             .open("/written/tmp/x/out.dcm")
             .unwrap();
+        let created_id = file.metadata().unwrap().identity();
         file.write_all(b"hello").unwrap();
+        assert!(file.metadata().unwrap().identity() > created_id);
         assert_eq!(
             File::options()
                 .write(true)
