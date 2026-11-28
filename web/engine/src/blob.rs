@@ -173,6 +173,14 @@ pub fn listed() -> Vec<u32> {
     sources().by_id.keys().copied().collect()
 }
 
+/// The browser Blob id and size registered for `path`, when it is a page-supplied file (not an extracted ZIP entry).
+pub fn file_for_path(path: &Path) -> Option<(u32, u64)> {
+    sources()
+        .by_path
+        .get(path)
+        .map(|source| (source.id, source.length))
+}
+
 /// The page files at these paths that are not held whole yet, by number, for the Worker to read itself, several at a
 /// time, and hand over with `hold_read`. None when they all come to more than `limit` bytes: `hold` would not hold
 /// them either.

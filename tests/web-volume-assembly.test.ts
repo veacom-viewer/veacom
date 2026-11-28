@@ -138,4 +138,72 @@ describe('chunked browser volume assembly', () => {
       /1 GiB decoded output limit/,
     );
   });
+
+  it('copies identity raw chunks directly and overlaps prefetch with processing', async () => {
+    const frames = [[10, -20], [30, -40], [50, -60], [70, -80], [90, -100]];
+    const readStarts: number[] = [];
+    const stepped: number[] = [];
+    const plan: VolumePlan = {
+      ...planFor(5, 2, ['int16', 'float32']),
+      rawVolume: {
+        directPixelType: 'int16',
+        frames: frames.map((_, i) => ({ fileId: i + 1, fileSize: 100, offset: 0, byteLen: 4 })),
+      },
+    };
+    const volume = await assembleVolumeChunks(plan, {
+      chunkFrames: 2,
+      prefetchConcurrency: 3,
+      readRawChunk: async (start, count) => {
+        readStarts.push(start);
+        return encodeChunk(frames.slice(start, start + count).flat(), 'int16');
+      },
+      decodeRawChunk: () => { throw new Error('direct copy must not invoke decodeRawChunk'); },
+      onDirectChunk: count => stepped.push(count),
+      cancelled: () => false,
+      yieldTurn: async () => {},
+    });
+    assert.equal(volume.pixelType, 'int16');
+    assert.deepEqual([...new Int16Array(volume.bytes.buffer)], frames.flat());
+    assert.deepEqual(readStarts, [0, 2, 4]);
+    assert.deepEqual(stepped, [2, 2, 1]);
+  });
+
+  it('reuses fetched raw bytes across type widening and falls back when a raw read returns null', async () => {
+    const frames = [[0, 100], [200, 300], [40000, 50000], [60000, 65535]];
+    const readCalls: number[] = [];
+    const fallbackCalls: string[] = [];
+    const plan: VolumePlan = {
+      ...planFor(4, 2, ['int16', 'uint16', 'float32']),
+      rawVolume: {
+        directPixelType: null,
+        frames: frames.map((_, i) => ({ fileId: i + 1, fileSize: 100, offset: 0, byteLen: 4 })),
+      },
+    };
+    const volume = await assembleVolumeChunks(plan, {
+      chunkFrames: 2,
+      readRawChunk: async (start, count) => {
+        readCalls.push(start);
+        if (start === 0) return null; // Exercise fallback to decodeChunkInto.
+        return encodeChunk(frames.slice(start, start + count).flat(), 'uint16');
+      },
+      decodeRawChunk: (start, count, pixelType, rawBytes, target) => {
+        const stored = new Uint16Array(rawBytes.buffer, rawBytes.byteOffset, count * 2);
+        if (pixelType === 'int16' && [...stored].some(v => v > 32767)) return 'typeDoesNotFit';
+        target.set(encodeChunk([...stored], pixelType));
+        return 'ok';
+      },
+      decodeChunkInto: (start, count, pixelType, target) => {
+        fallbackCalls.push(`${start}:${pixelType}`);
+        target.set(encodeChunk(frames.slice(start, start + count).flat(), pixelType));
+        return 'ok';
+      },
+      cancelled: () => false,
+      yieldTurn: async () => {},
+    });
+    assert.equal(volume.pixelType, 'uint16');
+    assert.deepEqual([...new Uint16Array(volume.bytes.buffer)], frames.flat());
+    // Chunk 2 was fetched once even though it triggered int16 -> uint16 widening.
+    assert.deepEqual(readCalls, [0, 2]);
+    assert.deepEqual(fallbackCalls, ['0:int16']);
+  });
 });

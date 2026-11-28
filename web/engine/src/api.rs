@@ -28,6 +28,9 @@ thread_local! {
     /// The page's progress listener and its cancel flag (a request id or zero).
     static WATCH: RefCell<Option<(js_sys::Function, js_sys::Int32Array)>> = const { RefCell::new(None) };
     static LAST_REPORT: Cell<f64> = const { Cell::new(0.) };
+    static READ_HOOK_TICK: Cell<u32> = const { Cell::new(0) };
+    /// Reused input buffer for batched raw volume chunks; cleared when the volume decode ends.
+    static RAW_CHUNK_IN: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     /// The running export's own stop flag, which the engine checks between files.
     static EXPORT_CANCEL: RefCell<Arc<AtomicBool>> = RefCell::new(Arc::new(AtomicBool::new(false)));
 }
@@ -57,6 +60,7 @@ fn json(value: impl serde::Serialize) -> Result<String, JsError> {
 #[wasm_bindgen(js_name = beginRequest)]
 pub fn begin_request(id: u32) {
     REQUEST_ID.store(id, Ordering::Release);
+    READ_HOOK_TICK.set(0);
 }
 
 pub(super) fn request_cancelled() -> bool {
@@ -71,16 +75,7 @@ fn cancel(id: i32) {
     }
 }
 
-/// Called before every file read during imports and decodes (`memory_fs::on_read`), on whichever thread reads:
-/// cancels the job the page asked to cancel, and passes on the progress record at most ten times a second (on the
-/// Worker's own thread to the page's listener; on any thread into the shared record).
-fn read_hook() {
-    cancel(SHARED_CANCEL.load(Ordering::Acquire));
-    WATCH.with_borrow(|watch| {
-        if let Some((_, flag)) = watch {
-            cancel(js_sys::Atomics::load(flag, 0).unwrap_or(0));
-        }
-    });
+fn publish_progress() {
     let now = crate::blob::now();
     if now - LAST_REPORT.get() < 100. {
         return;
@@ -101,6 +96,24 @@ fn read_hook() {
             let _ = listener.call1(&JsValue::NULL, &JsValue::from_str(&record.to_string()));
         }
     });
+}
+
+/// Called before every file read during imports and decodes (`memory_fs::on_read`), on whichever thread reads:
+/// cancels the job the page asked to cancel, and passes on the progress record at most ten times a second (on the
+/// Worker's own thread to the page's listener; on any thread into the shared record).
+fn read_hook() {
+    cancel(SHARED_CANCEL.load(Ordering::Acquire));
+    let tick = READ_HOOK_TICK.get();
+    READ_HOOK_TICK.set(tick.wrapping_add(1));
+    if tick & 15 != 0 {
+        return;
+    }
+    WATCH.with_borrow(|watch| {
+        if let Some((_, flag)) = watch {
+            cancel(js_sys::Atomics::load(flag, 0).unwrap_or(0));
+        }
+    });
+    publish_progress();
 }
 
 /// Where the shared cancel flag and progress record are in the module's memory: `[flag, record]` byte addresses.
@@ -348,8 +361,106 @@ pub fn begin_volume_progress(total: usize) {
 #[wasm_bindgen(js_name = endVolumeProgress)]
 pub fn end_volume_progress() {
     progress::finish();
+    RAW_CHUNK_IN.with_borrow_mut(|buf| {
+        buf.clear();
+        buf.shrink_to_fit();
+    });
     #[cfg(feature = "threads")]
     crate::blob::release();
+}
+
+/// Advances the progress record after a direct-copy raw volume chunk handled without a Wasm decode call.
+#[wasm_bindgen(js_name = stepVolumeProgress)]
+pub fn step_volume_progress(count: usize) -> Result<(), JsError> {
+    cancel(SHARED_CANCEL.load(Ordering::Acquire));
+    progress::step_by(count).map_err(error)?;
+    publish_progress();
+    Ok(())
+}
+
+fn write_chunk_outcome_into(
+    outcome: decode::ChunkOutcome,
+    target: &js_sys::Uint8Array,
+) -> Result<String, JsError> {
+    match outcome {
+        decode::ChunkOutcome::Decoded(pixels) => {
+            let bytes = pixels.bytes();
+            if target.byte_length() as usize != bytes.len() {
+                return Err(error(anyhow::anyhow!(
+                    "Decoded chunk size ({}) differs from target buffer ({})",
+                    bytes.len(),
+                    target.byte_length()
+                )));
+            }
+            target.copy_from(bytes);
+            publish_progress();
+            Ok("ok".to_owned())
+        }
+        decode::ChunkOutcome::TypeDoesNotFit => Ok("typeDoesNotFit".to_owned()),
+        decode::ChunkOutcome::Float64Required => Ok("float64Required".to_owned()),
+    }
+}
+
+/// Decodes frames `start..start + count` directly into caller-allocated JS `target`, avoiding a temporary JS buffer.
+#[wasm_bindgen(js_name = volumeChunkInto)]
+pub fn volume_chunk_into(
+    id: &str,
+    start: usize,
+    count: usize,
+    pixel_type: &str,
+    target: &js_sys::Uint8Array,
+    catalog_revision: Option<f64>,
+) -> Result<String, JsError> {
+    cancel(SHARED_CANCEL.load(Ordering::Acquire));
+    let series = SESSION
+        .with_borrow(|session| session.volume_chunk_source(id, revision(catalog_revision)))
+        .map_err(error)?;
+    let outcome = decode_chunk_of(&series, start, count, pixel_type).map_err(error)?;
+    write_chunk_outcome_into(outcome, target)
+}
+
+/// Decodes frames `start..start + count` from pre-read contiguous raw bytes directly into JS `target`.
+#[wasm_bindgen(js_name = decodeRawChunkInto)]
+pub fn decode_raw_chunk_into(
+    id: &str,
+    start: usize,
+    count: usize,
+    pixel_type: &str,
+    raw_bytes: &js_sys::Uint8Array,
+    target: &js_sys::Uint8Array,
+    catalog_revision: Option<f64>,
+) -> Result<String, JsError> {
+    cancel(SHARED_CANCEL.load(Ordering::Acquire));
+    let series = SESSION
+        .with_borrow(|session| session.volume_chunk_source(id, revision(catalog_revision)))
+        .map_err(error)?;
+    let byte_len = raw_bytes.byte_length() as usize;
+    let outcome = RAW_CHUNK_IN
+        .with_borrow_mut(|buf| {
+            if buf.capacity() < byte_len {
+                let extra = byte_len.saturating_sub(buf.len());
+                buf.try_reserve_exact(extra).map_err(|_| {
+                    anyhow::anyhow!(veacom_core::coded!(
+                        "decode.noMemory",
+                        "Not enough memory for the decoded volume"
+                    ))
+                })?;
+            }
+            buf.resize(byte_len, 0);
+            raw_bytes.copy_to(buf);
+            #[cfg(feature = "threads")]
+            {
+                decode::decode_raw_bytes_chunk(&series, start, count, pixel_type, buf)
+            }
+            #[cfg(not(feature = "threads"))]
+            {
+                parallel::on_this_thread(|| {
+                    decode::decode_raw_bytes_chunk(&series, start, count, pixel_type, buf)
+                })
+            }
+        })
+        .map_err(error)?;
+    write_chunk_outcome_into(outcome, target)
 }
 
 /// Decodes frames `start..start + count` of a single-file-per-frame series into `pixelType`.

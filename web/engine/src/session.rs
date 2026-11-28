@@ -74,6 +74,34 @@ pub struct FramePixels {
     pub metadata: FrameMetadata,
 }
 
+/// Byte location of one uncompressed single-file scalar frame inside a browser-supplied File.
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    allow(dead_code, reason = "only serialized in wasm32 api.rs")
+)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawFramePlan {
+    pub file_id: u32,
+    pub file_size: u64,
+    pub offset: u64,
+    pub byte_len: usize,
+}
+
+/// Pre-validated uncompressed scalar volume layout for batched async Blob reads in the browser Worker.
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    allow(dead_code, reason = "only serialized in wasm32 api.rs")
+)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RawVolumePlan {
+    /// When set, the stored bytes are identical to the decoded pixels of this type (identity rescale,
+    /// full-width little-endian storage) and can be copied directly without a Wasm conversion pass.
+    pub direct_pixel_type: Option<&'static str>,
+    pub frames: Vec<RawFramePlan>,
+}
+
 /// Metadata a browser Worker needs to assemble a single-file-per-frame series chunk by chunk.
 #[cfg_attr(
     not(target_arch = "wasm32"),
@@ -90,6 +118,64 @@ pub struct VolumePlan {
     pub chunkable: bool,
     pub max_bytes: usize,
     pub cache_limit: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub raw_volume: Option<RawVolumePlan>,
+}
+
+#[cfg_attr(
+    not(target_arch = "wasm32"),
+    allow(dead_code, reason = "only called in wasm32 and unit tests")
+)]
+fn build_raw_volume_plan(
+    series: &SourceSeries,
+    widening: &[&'static str],
+    resolve: impl Fn(&Path) -> Option<(u32, u64)>,
+) -> Option<RawVolumePlan> {
+    if !decode::is_single_file_per_frame(series) || series.info.components != 1 {
+        return None;
+    }
+    let first_type = widening.first().copied();
+    let mut direct_type: Option<&'static str> = first_type;
+    let mut frames = Vec::with_capacity(series.frames.len());
+    for frame in &series.frames {
+        let raw = frame.raw_pixels?;
+        let (file_id, file_size) = resolve(&frame.source.path)?;
+        if file_size != frame.source.len
+            || raw
+                .offset
+                .checked_add(raw.byte_len as u64)
+                .is_none_or(|end| end > file_size)
+        {
+            return None;
+        }
+        let frame_direct = if frame.slope == 1.0
+            && frame.intercept == 0.0
+            && raw.high_bit + 1 == raw.bits_stored
+            && !raw.big_endian
+        {
+            match (raw.bits_allocated, raw.bits_stored, raw.signed) {
+                (16, 16, true) => Some("int16"),
+                (16, 16, false) => Some("uint16"),
+                (8, 8, false) => Some("uint8"),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        if frame_direct != direct_type {
+            direct_type = None;
+        }
+        frames.push(RawFramePlan {
+            file_id,
+            file_size,
+            offset: raw.offset,
+            byte_len: raw.byte_len,
+        });
+    }
+    Some(RawVolumePlan {
+        direct_pixel_type: direct_type,
+        frames,
+    })
 }
 
 pub struct Session {
@@ -284,15 +370,21 @@ impl Session {
     pub fn volume_plan(&self, id: &str, revision: Option<u64>) -> Result<VolumePlan> {
         let series = self.source(id)?;
         check_revision(&series, revision)?;
+        let widening = decode::volume_widening_order(&series).to_vec();
+        #[cfg(target_arch = "wasm32")]
+        let raw_volume = build_raw_volume_plan(&series, &widening, crate::blob::file_for_path);
+        #[cfg(not(target_arch = "wasm32"))]
+        let raw_volume = None;
         Ok(VolumePlan {
             cached: self.has_volume(id),
             frames: series.frames.len(),
             frame_samples: decode::frame_sample_count(&series)?,
             components: series.info.components,
-            widening: decode::volume_widening_order(&series).to_vec(),
+            widening,
             chunkable: decode::is_single_file_per_frame(&series),
             max_bytes: decode::MAX_DECODED_VOLUME_BYTES,
             cache_limit: self.cache.limit,
+            raw_volume,
         })
     }
 
@@ -719,5 +811,70 @@ mod tests {
             })
             .expect("skip oversize");
         assert!(!skipped);
+    }
+
+    #[test]
+    fn raw_volume_plan_detects_direct_and_rescaled_layouts() {
+        use super::build_raw_volume_plan;
+        use veacom_core::model::RawPixelLayout;
+
+        let mut series = (*synthetic_series("ct-raw", 1)).clone();
+        // Give each frame a distinct path so is_single_file_per_frame is true.
+        let mut frame1 = series.frames[1].clone();
+        // Build two distinct temp files so SourceFile::dicom produces distinct paths.
+        let dir = std::env::temp_dir().join(format!("veacom-raw-plan-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut header = vec![0u8; 128];
+        header.extend_from_slice(b"DICM");
+        header.extend_from_slice(&[0x02, 0x00, 0x00, 0x00, b'U', b'L', 4, 0, 28, 0, 0, 0]);
+        header.extend_from_slice(&[0x02, 0x00, 0x10, 0x00, b'U', b'I', 20, 0]);
+        header.extend_from_slice(b"1.2.840.10008.1.2.1\0");
+        let p0 = dir.join("f0.dcm");
+        let p1 = dir.join("f1.dcm");
+        std::fs::write(&p0, &header).unwrap();
+        std::fs::write(&p1, &header).unwrap();
+        let (s0, _, _) = SourceFile::dicom(&p0).unwrap();
+        let (s1, _, _) = SourceFile::dicom(&p1).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let layout = RawPixelLayout {
+            offset: (header.len() - 8) as u64,
+            byte_len: 8,
+            bits_allocated: 16,
+            bits_stored: 16,
+            high_bit: 15,
+            signed: true,
+            big_endian: false,
+        };
+        series.frames[0].source = s0.clone();
+        series.frames[0].raw_pixels = Some(layout);
+        frame1.source = s1.clone();
+        frame1.raw_pixels = Some(layout);
+        series.frames[1] = frame1;
+
+        let resolve = |path: &std::path::Path| {
+            if path == s0.path {
+                Some((10u32, s0.len))
+            } else if path == s1.path {
+                Some((11u32, s1.len))
+            } else {
+                None
+            }
+        };
+        // Identity int16 selects directPixelType = Some("int16").
+        let direct = build_raw_volume_plan(&series, &["int16", "float32"], resolve).unwrap();
+        assert_eq!(direct.direct_pixel_type, Some("int16"));
+        assert_eq!(direct.frames.len(), 2);
+        assert_eq!(direct.frames[0].file_id, 10);
+        assert_eq!(direct.frames[1].file_id, 11);
+
+        // Rescaled CT (intercept -1024) still uses batched raw reads but requires Wasm conversion.
+        series.frames[0].intercept = -1024.0;
+        series.frames[1].intercept = -1024.0;
+        let rescaled = build_raw_volume_plan(&series, &["int16", "float32"], resolve).unwrap();
+        assert_eq!(rescaled.direct_pixel_type, None);
+
+        // Mismatched file size rejects raw plan safely.
+        assert!(build_raw_volume_plan(&series, &["int16"], |_| Some((10, 1))).is_none());
     }
 }

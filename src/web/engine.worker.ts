@@ -11,13 +11,22 @@
 
 import { readImportFiles, type ImportFiles } from './droppedFiles';
 import type { HelperFiles } from './engine.helper';
-import { assembleVolumeChunks, VOLUME_CHUNK_FRAMES, type VolumeChunkResult, type VolumePlan } from './volumeAssembly';
+import {
+  assembleVolumeChunks,
+  RAW_VOLUME_CHUNK_FRAMES,
+  VOLUME_CHUNK_FRAMES,
+  type RawVolumePlan,
+  type VolumeChunkStatus,
+  type VolumePlan,
+} from './volumeAssembly';
 import * as threadedEngine from '../../web/engine/pkg-threads/veacom_web_engine.js';
 
 type Engine = typeof import('../../web/engine/pkg/veacom_web_engine.js');
 type ThreadedEngine = typeof threadedEngine;
 
 const THREADS = Math.max(1, Math.min(4, Math.floor((navigator.hardwareConcurrency || 2) / 2)));
+/** Keep small chunked volumes in Wasm cache for repeat requests without growing Wasm linear memory by 150+ MiB for CTs. */
+const BROWSER_CACHE_VOLUME_MAX_BYTES = 16 * 1024 * 1024;
 
 // One channel to each helper, for the page's files (`shareFiles`), and the batches it has not answered yet.
 let helperPorts: MessagePort[] = [];
@@ -334,19 +343,45 @@ async function answer(data: EngineRequest): Promise<void> {
             throw new Error(JSON.stringify({ code: 'job.cancelled', text: 'Operation cancelled' }));
           }
           const plan = JSON.parse(engine.volumePlan(data.seriesId, data.revision)) as VolumePlan;
-          if (plan.chunkable && !plan.cached && plan.frames > VOLUME_CHUNK_FRAMES) {
+          if (plan.chunkable && !plan.cached && plan.frames > RAW_VOLUME_CHUNK_FRAMES) {
             if (loaded.threaded) await runWhileUrgentEnabled(() => prepareVolume(loaded.threaded!, data.seriesId, data.id));
+            // Use the batched async Blob reader when files are not in degraded helper-preload mode
+            // (degraded mode keeps files held in Wasm memory and decodes via volumeChunkInto).
+            const rawVolume: RawVolumePlan | undefined = plan.rawVolume
+              && (!loaded.threaded || !loaded.threaded.volumeFiles(data.seriesId))
+              ? plan.rawVolume
+              : undefined;
+            const readRawChunk = rawVolume ? async (start: number, count: number): Promise<Uint8Array | null> => {
+              const parts: Blob[] = [];
+              let expectedBytes = 0;
+              for (let i = 0; i < count; i++) {
+                const frame = rawVolume.frames[start + i];
+                const file = pageFiles.get(frame.fileId);
+                if (!file || file.size !== frame.fileSize || frame.offset + frame.byteLen > file.size) return null;
+                parts.push(file.slice(frame.offset, frame.offset + frame.byteLen));
+                expectedBytes += frame.byteLen;
+              }
+              const buffer = await new Blob(parts).arrayBuffer();
+              if (buffer.byteLength !== expectedBytes) return null;
+              return new Uint8Array(buffer);
+            } : undefined;
             engine.beginVolumeProgress(plan.frames);
             try {
               const assembled = await assembleVolumeChunks(plan, {
-                chunkFrames: VOLUME_CHUNK_FRAMES,
-                decodeChunk: (start, count, pixelType) =>
-                  engine.volumeChunk(data.seriesId, start, count, pixelType, data.revision) as VolumeChunkResult,
+                chunkFrames: rawVolume ? RAW_VOLUME_CHUNK_FRAMES : VOLUME_CHUNK_FRAMES,
+                readRawChunk,
+                awaitPending: pending => runWhileUrgentEnabled(() => pending),
+                decodeRawChunk: (start, count, pixelType, rawBytes, target) =>
+                  engine.decodeRawChunkInto(data.seriesId, start, count, pixelType, rawBytes, target, data.revision) as VolumeChunkStatus,
+                decodeChunkInto: (start, count, pixelType, target) =>
+                  engine.volumeChunkInto(data.seriesId, start, count, pixelType, target, data.revision) as VolumeChunkStatus,
+                onDirectChunk: count => engine.stepVolumeProgress(count),
                 cancelled: () => isVolumeCancelled(data.id),
                 yieldTurn: () => runWhileUrgentEnabled(nextTurn),
                 onRestart: total => engine.beginVolumeProgress(total),
               });
-              if (plan.cacheLimit && assembled.bytes.byteLength <= plan.cacheLimit) {
+              const cacheCap = Math.min(plan.cacheLimit ?? 0, BROWSER_CACHE_VOLUME_MAX_BYTES);
+              if (cacheCap > 0 && assembled.bytes.byteLength <= cacheCap) {
                 engine.cacheVolume(data.seriesId, assembled.bytes, assembled.pixelType, data.revision);
               }
               value = assembled; transfer = [assembled.bytes.buffer];
