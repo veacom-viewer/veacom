@@ -12,9 +12,10 @@
 import { readImportFiles, type ImportFiles } from './droppedFiles';
 import type { HelperFiles } from './engine.helper';
 import { assembleVolumeChunks, VOLUME_CHUNK_FRAMES, type VolumeChunkResult, type VolumePlan } from './volumeAssembly';
+import * as threadedEngine from '../../web/engine/pkg-threads/veacom_web_engine.js';
 
 type Engine = typeof import('../../web/engine/pkg/veacom_web_engine.js');
-type ThreadedEngine = typeof import('../../web/engine/pkg-threads/veacom_web_engine.js');
+type ThreadedEngine = typeof threadedEngine;
 
 const THREADS = Math.max(1, Math.min(4, Math.floor((navigator.hardwareConcurrency || 2) / 2)));
 
@@ -25,6 +26,9 @@ const waiting = new Map<number, { left: number; done: () => void; shared: Promis
 // A helper takes a batch the moment it is woken; one that has not after this long has stopped, and the page replaces
 // the engine. Until then a series is decoded from files held in memory, as without the helpers' files.
 const SHARE_TIMEOUT_MS = 5000;
+
+let resolveStartModule!: (module: WebAssembly.Module | null) => void;
+const startModule = new Promise<WebAssembly.Module | null>(resolve => { resolveStartModule = resolve; });
 
 /** Asks the page to start `count` helper Workers and the picture decoder on the threads build's module and memory, and
  * waits for its answer.
@@ -75,10 +79,12 @@ function shareFiles(threaded: ThreadedEngine, ids: number[], files: File[]): voi
 async function load(): Promise<{ engine: Engine; threaded?: ThreadedEngine; threads: number; memory: WebAssembly.Memory }> {
   if (self.crossOriginIsolated) {
     try {
-      const threaded: ThreadedEngine = await import('../../web/engine/pkg-threads/veacom_web_engine.js');
-      const exports = await threaded.default();
-      await startHelpers(threaded, THREADS - 1);
-      return { engine: threaded as unknown as Engine, threaded, threads: THREADS, memory: exports.memory };
+      const precompiled = await startModule;
+      const exports = await (precompiled
+        ? threadedEngine.default({ module_or_path: precompiled })
+        : threadedEngine.default());
+      await startHelpers(threadedEngine, THREADS - 1);
+      return { engine: threadedEngine as unknown as Engine, threaded: threadedEngine, threads: THREADS, memory: exports.memory };
     } catch (error) {
       console.warn('The threaded engine could not start; using one thread.', error);
     }
@@ -168,8 +174,16 @@ export interface EngineInfo { threads: number; shared?: { buffer: SharedArrayBuf
 export interface EngineExport { result: { directory: string; files: number; warnings: string[] }; files: { name: string; bytes: Uint8Array }[] }
 export interface EnginePixels { bytes: Uint8Array; pixelType: string; components: number; index?: number; sopInstanceUid?: string; sourceFrameNumber?: number }
 
-const ready = load().then(loaded => { engine = loaded.engine; return loaded; });
-const scope = self as unknown as { postMessage(message: unknown, transfer?: Transferable[]): void; onmessage: ((event: MessageEvent<EngineRequest | { cancelVolume: number }>) => void) | null };
+const ready = load().then(loaded => {
+  engine = loaded.engine;
+  (self as unknown as { __veacomMemory?: () => { bytes: number; listed: number; threaded: boolean } }).__veacomMemory = () => ({
+    bytes: loaded.memory.buffer.byteLength,
+    listed: engine.listedFiles().length,
+    threaded: Boolean(loaded.threaded),
+  });
+  return loaded;
+});
+const scope = self as unknown as { postMessage(message: unknown, transfer?: Transferable[]): void; onmessage: ((event: MessageEvent<EngineRequest | { cancelVolume: number } | { startModule: WebAssembly.Module | null }>) => void) | null };
 
 // A panic's message is written to console.error just before the engine stops; it goes with the crash report.
 let lastError = '';
@@ -377,6 +391,10 @@ async function answer(data: EngineRequest): Promise<void> {
 }
 
 scope.onmessage = ({ data }) => {
+  if ('startModule' in data) {
+    resolveStartModule(data.startModule);
+    return;
+  }
   if ('cancelVolume' in data) {
     volumeCancelledIds.add(data.cancelVolume);
     if (preparingVolume?.id === data.cancelVolume) preparingVolume.stop();

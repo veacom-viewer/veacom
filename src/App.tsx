@@ -37,7 +37,6 @@ import { isSoftwareWebglStatus } from './imaging/rendererInfo';
 import { patchView, renderedView, resolveView, usesSourceFrames } from './imaging/viewState';
 import { SourceFrameCache } from './sourceFrames';
 import { useEngineRecovery } from './useEngineRecovery';
-import { captureViewportCanvas, captureViewportPng } from './export-video';
 import { copyCanvas } from './ui/clipboard';
 import type { ExportDialogProps } from './components/ExportDialog';
 import { INACTIVE_VOLUME_BUDGET, trimInactiveVolumes, VolumeIndex } from './domain/volumeCache';
@@ -131,6 +130,7 @@ async function saveBytes(name: string, bytes: ArrayBuffer | string) {
 }
 
 async function captureImage(element: HTMLElement, kind: 'png' | 'jpeg') {
+  const { captureViewportPng } = await import('./export-video');
   let bytes = await captureViewportPng(element);
   if (kind === 'jpeg') {
     const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
@@ -141,6 +141,11 @@ async function captureImage(element: HTMLElement, kind: 'png' | 'jpeg') {
     if (!blob) throw new Error(t('notice.imageNotCreated')); bytes = await blob.arrayBuffer();
   }
   return bytes;
+}
+
+async function captureCopyCanvas(element: HTMLElement): Promise<HTMLCanvasElement> {
+  const { captureViewportCanvas } = await import('./export-video');
+  return captureViewportCanvas(element, { hidePatientData: true });
 }
 
 /** After a control removes itself, focus goes to the first of these that exists (never to <body>). */
@@ -2666,7 +2671,7 @@ export default function App() {
   const copyImage = async (all: boolean) => {
     const element = all ? gridRef.current : gridRef.current?.querySelector<HTMLElement>('.viewport-cell.is-active');
     if (!element) return;
-    const picture = captureViewportCanvas(element, { hidePatientData: true });
+    const picture = captureCopyCanvas(element);
     const [capture, copy] = await Promise.allSettled([picture, copyCanvas(picture)]);
     if (capture.status === 'rejected' || copy.status === 'rejected') {
       usage.milestone('copy-image-done', 'error');
