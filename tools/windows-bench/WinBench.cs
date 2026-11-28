@@ -463,9 +463,9 @@ namespace Veacom
             return null;
         }
 
-        private static MarkerHit FindMainMarker(byte[] pixels, int width, int height, int step, int yMin, int yMax, byte[] rowBuf, List<int> rises, List<int> falls)
+        private static MarkerHit FindMainMarker(byte[] pixels, int width, int height, int step, int yMin, int yMax, int maxSlices, byte[] rowBuf, List<int> rises, List<int> falls)
         {
-            int y0 = yMin < 0 ? 0 : yMin;
+            int y0 = yMin < 0 ? 0 : (yMin / step) * step;
             int y1 = yMax > height ? height : yMax;
             List<MarkerHit> bands = new List<MarkerHit>();
 
@@ -496,6 +496,7 @@ namespace Veacom
                         if (fall <= rise + 2 * CELLS) continue;
                         MarkerHit hit = ReadBetween(rowBuf, width, rise, fall, y);
                         if (hit == null) continue;
+                        if (hit.Index < 0 || (maxSlices > 0 && hit.Index >= maxSlices)) continue;
 
                         MarkerHit existing = null;
                         for (int bi = 0; bi < bands.Count; bi++)
@@ -995,37 +996,40 @@ namespace Veacom
                         }
                     }
 
-                    BitBlt(memDc, 0, 0, targetW, targetH, screenDc, 0, 0, SRCCOPY);
-                    Marshal.Copy(dibBits, pixels, 0, pixels.Length);
-                    double captureTs = clock.Elapsed.TotalMilliseconds;
-
-                    MarkerHit hit = FindMainMarker(pixels, targetW, targetH, 2, 0, targetH, rowBuf, rises, falls);
-                    if (hit != null && hit.Unit >= MAIN_MIN_SHARE * targetW)
+                    if (positionedHwnd != IntPtr.Zero)
                     {
-                        bool changed = lastMarker == null || hit.Index != lastMarker.Index || Math.Abs(hit.X - lastMarker.X) > 2 || Math.Abs(hit.Y - lastMarker.Y) > 2;
-                        if (!foundFirst)
+                        BitBlt(memDc, 0, 0, targetW, targetH, screenDc, 0, 0, SRCCOPY);
+                        Marshal.Copy(dibBits, pixels, 0, pixels.Length);
+                        double captureTs = clock.Elapsed.TotalMilliseconds;
+
+                        MarkerHit hit = FindMainMarker(pixels, targetW, targetH, 2, 0, targetH, totalSlices, rowBuf, rises, falls);
+                        if (hit != null && hit.Unit >= MAIN_MIN_SHARE * targetW)
                         {
-                            foundFirst = true;
-                            firstImageMs = captureTs;
+                            bool changed = lastMarker == null || hit.Index != lastMarker.Index || Math.Abs(hit.X - lastMarker.X) > 2 || Math.Abs(hit.Y - lastMarker.Y) > 2;
+                            if (!foundFirst)
+                            {
+                                foundFirst = true;
+                                firstImageMs = captureTs;
+                            }
+                            if (changed || captureTs - lastSampleTs >= 100)
+                            {
+                                FrameRecord rec = new FrameRecord();
+                                rec.Ts = captureTs;
+                                rec.Width = targetW;
+                                rec.Height = targetH;
+                                rec.Index = hit.Index;
+                                rec.HasIndex = true;
+                                rec.Unit = hit.Unit;
+                                rec.X = hit.X;
+                                rec.Y = hit.Y;
+                                rec.BandWidth = hit.BandWidth;
+                                rec.Grey = hit.Grey;
+                                rec.HasGrey = hit.HasGrey;
+                                frames.Add(rec);
+                                lastSampleTs = captureTs;
+                            }
+                            lastMarker = hit;
                         }
-                        if (changed || captureTs - lastSampleTs >= 100)
-                        {
-                            FrameRecord rec = new FrameRecord();
-                            rec.Ts = captureTs;
-                            rec.Width = targetW;
-                            rec.Height = targetH;
-                            rec.Index = hit.Index;
-                            rec.HasIndex = true;
-                            rec.Unit = hit.Unit;
-                            rec.X = hit.X;
-                            rec.Y = hit.Y;
-                            rec.BandWidth = hit.BandWidth;
-                            rec.Grey = hit.Grey;
-                            rec.HasGrey = hit.HasGrey;
-                            frames.Add(rec);
-                            lastSampleTs = captureTs;
-                        }
-                        lastMarker = hit;
                     }
 
                     if (nowMs - lastStatAt >= 150)
@@ -1095,7 +1099,7 @@ namespace Veacom
                     BitBlt(memDc, 0, 0, targetW, targetH, screenDc, 0, 0, SRCCOPY);
                     Marshal.Copy(dibBits, pixels, 0, pixels.Length);
                     SavePng(openShotPath, pixels, targetW, targetH);
-                    MarkerHit fresh = FindMainMarker(pixels, targetW, targetH, 2, 0, targetH, rowBuf, rises, falls);
+                    MarkerHit fresh = FindMainMarker(pixels, targetW, targetH, 2, 0, targetH, totalSlices, rowBuf, rises, falls);
                     if (fresh != null && fresh.Unit >= MAIN_MIN_SHARE * targetW) lastMarker = fresh;
                 }
 
@@ -1128,10 +1132,10 @@ namespace Veacom
                         BitBlt(memDc, 0, 0, targetW, targetH, screenDc, 0, 0, SRCCOPY);
                         Marshal.Copy(dibBits, pixels, 0, pixels.Length);
                         double ts = clock.Elapsed.TotalMilliseconds;
-                        MarkerHit h = FindMainMarker(pixels, targetW, targetH, 2, bandY0, bandY1, rowBuf, rises, falls);
+                        MarkerHit h = FindMainMarker(pixels, targetW, targetH, 2, bandY0, bandY1, totalSlices, rowBuf, rises, falls);
                         if (h == null || h.Unit < MAIN_MIN_SHARE * targetW)
                         {
-                            h = FindMainMarker(pixels, targetW, targetH, 2, 0, targetH, rowBuf, rises, falls);
+                            h = FindMainMarker(pixels, targetW, targetH, 2, 0, targetH, totalSlices, rowBuf, rises, falls);
                         }
                         FrameRecord r = new FrameRecord();
                         r.Ts = ts;
