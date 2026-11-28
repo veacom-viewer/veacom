@@ -15,7 +15,7 @@ import { fitCircle, distance } from '../imaging/deformity/plane';
 import { coraPlaceable, MAX_OSTEOTOMIES, solveAngleMany, type Osteotomy, type Target } from '../imaging/deformity/osteotomy';
 import {
   AUTOPLAN_RULE_SPECS, autoPlanOsteotomy, DEFAULT_AUTOPLAN_LIMITS, defaultTargetWbl, WBL_PRESET_SPECS,
-  type AutoPlanLimits, type StrategyCandidate,
+  type AutoPlanLimits, type DecisionOutcome, type DecisionStability, type StrategyCandidate,
 } from '../imaging/deformity/autoplan';
 import { coraNeeds } from '../imaging/deformity/analysis';
 import { UNCHECKED } from '../imaging/deformity/suggest';
@@ -393,6 +393,19 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
         const after = view.simulation.leg.values;
         const multi = view.simulation.cuts.length > 1;
         const cutRows: ReportSection['rows'] = [];
+        if (autoplan.status !== 'unavailable') {
+          const favouredText = autoplan.recommendedId
+            ? t(`deformity.autoplan.strategy.${autoplan.recommendedId}` as MessageKey)
+            : autoplan.status === 'aligned'
+              ? t('deformity.autoplan.outcome.aligned')
+              : t('deformity.autoplan.outcome.noLimits');
+          cutRows.push([
+            t('deformity.autoplan.title'),
+            `${favouredText} · WBL ${autoplan.targetWblPercent.toFixed(1)}%`,
+            autoplan.rulesVersion,
+            autoplan.stability ? stabilitySummary(autoplan.stability, t) : undefined,
+          ]);
+        }
         view.simulation.cuts.forEach((cutSim, orderIdx) => {
           const o = cutSim.osteotomy, cutRule = view.rules[cutSim.index];
           const cutLabel = multi ? t('deformity.report.cutNumber', { number: orderIdx + 1 }) : t('deformity.report.cut');
@@ -626,17 +639,12 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
         </label>}
         {autoplan.status === 'no_strategy_within_limits' && <p className="deformity-caution" role="note" data-testid="deformity-autoplan-no-limits">
           {t('deformity.autoplan.noLimits')}</p>}
-        {autoplan.borderline && <p className="deformity-autoplan-borderline" role="note" data-testid="deformity-autoplan-borderline">
+        {autoplan.stability && (autoplan.borderline ? <p className="deformity-autoplan-borderline" role="note" data-testid="deformity-autoplan-borderline">
           <span className="deformity-badge is-warn">{t('deformity.autoplan.borderline')}</span>
-          <span>{autoplan.stability && autoplan.alternativeId
-            ? t('deformity.autoplan.borderlineStabilityAlt', {
-              pct: Math.round(autoplan.stability.flipShare * 100),
-              strategy: t(`deformity.autoplan.strategy.${autoplan.alternativeId}` as MessageKey),
-            })
-            : autoplan.stability
-              ? t('deformity.autoplan.borderlineStability', { pct: Math.round(autoplan.stability.flipShare * 100) })
-              : t('deformity.autoplan.borderlinePlain')}</span>
-        </p>}
+          <span>{stabilitySummary(autoplan.stability, t)}</span>
+        </p> : <p className="deformity-note" role="note" data-testid="deformity-autoplan-stability">
+          {t('deformity.autoplan.stabilityLine', { breakdown: stabilitySummary(autoplan.stability, t) })}
+        </p>)}
         {autoplan.status === 'aligned' ? <p className="deformity-note">{t('deformity.autoplan.aligned')}</p>
           : <div className="deformity-autoplan-list">
             {autoplan.candidates.map(cand => {
@@ -695,6 +703,14 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
             </button>
           </div>}
         </details>
+        {autoplan.why.length > 0 && <details className="deformity-why" data-testid="deformity-autoplan-why">
+          <summary data-action="deformity-autoplan-why-toggle">{t('deformity.autoplan.why', { version: autoplan.rulesVersion })}</summary>
+          <ol className="deformity-why-list">
+            {autoplan.why.map((step, idx) => <li key={`${step.rule}-${idx}`}>
+              <code>{step.rule}</code>: {step.summary}
+            </li>)}
+          </ol>
+        </details>}
         <p className="deformity-note deformity-research-note" role="note" data-testid="deformity-autoplan-research">{t('deformity.autoplan.research')}</p>
       </div>}
       {!osteotomy ? <div className="deformity-osteotomy">
@@ -833,6 +849,20 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
 
 /** Thrown when the pane or the plan changed while the report's pictures were drawn. */
 const REPORT_CHANGED = new Error('The film or the plan changed while the report was drawn.');
+
+/** Formats Monte Carlo outcome shares descending (e.g. "67% Single tibial (HTO) · 21% Double-level (DFO + HTO) (n=200)"). */
+function stabilitySummary(stability: DecisionStability, t: Translator): string {
+  const outcomeLabel = (outcome: DecisionOutcome) => (
+    outcome === 'aligned' ? t('deformity.autoplan.outcome.aligned')
+    : outcome === 'no_strategy_within_limits' ? t('deformity.autoplan.outcome.noLimits')
+    : t(`deformity.autoplan.strategy.${outcome}` as MessageKey)
+  );
+  const parts = (Object.entries(stability.outcomeShares) as Array<[DecisionOutcome, number]>)
+    .filter(([, share]) => share >= 0.005)
+    .sort((a, b) => b[1] - a[1])
+    .map(([outcome, share]) => t('deformity.autoplan.stabilityShare', { pct: Math.round(share * 100), label: outcomeLabel(outcome) }));
+  return `${parts.join(' · ')} (n=${stability.samples})`;
+}
 
 /** Standing knee joint-line obliquity formatted with slope direction (positive = lateral slope). */
 function jloText(value: number | null, t: Translator): string {

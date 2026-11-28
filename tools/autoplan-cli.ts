@@ -35,7 +35,7 @@ registerHooks({
 
 const { coras, malalignmentTest } = await import('../src/imaging/deformity/analysis.ts');
 const {
-  AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, WBL_PRESET_SPECS, autoPlanOsteotomy,
+  AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, ORIGIN_STRATEGY_ORDER, WBL_PRESET_SPECS, autoPlanOsteotomy,
 } = await import('../src/imaging/deformity/autoplan.ts');
 const { LANDMARKS } = await import('../src/imaging/deformity/landmarks.ts');
 const { lateralOnImage, measureLeg } = await import('../src/imaging/deformity/measure.ts');
@@ -227,7 +227,7 @@ function main() {
     else if (arg === '--plan-index') overrides.planIndex = Number(args[++i]);
     else if (arg === '--rules' || arg === '--limits') overrides.rules = { ...overrides.rules, ...(JSON.parse(args[++i]) as Partial<AutoPlanRules>) };
     else if (arg === '--list-rules') {
-      process.stdout.write(`${JSON.stringify({ rulesVersion: AUTOPLAN_RULES_VERSION, rules: AUTOPLAN_RULE_SPECS, wblPresets: WBL_PRESET_SPECS }, null, 2)}\n`);
+      process.stdout.write(`${JSON.stringify({ rulesVersion: AUTOPLAN_RULES_VERSION, rules: AUTOPLAN_RULE_SPECS, originStrategyOrder: ORIGIN_STRATEGY_ORDER, wblPresets: WBL_PRESET_SPECS }, null, 2)}\n`);
       return;
     } else if (arg === '--help' || arg === '-h') {
       process.stdout.write('Usage: node tools/autoplan-cli.ts [input.json|-] [--target-wbl N] [--compensate-jlca] [--plan-index N] [--rules JSON] [--list-rules]\n');

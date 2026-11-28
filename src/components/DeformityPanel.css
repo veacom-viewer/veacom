@@ -75,8 +75,10 @@
 .deformity-badge.is-alt { border: 1px solid var(--accent); color: var(--accent); }
 .deformity-badge.is-warn { border: 1px solid var(--warning); color: var(--warning); }
 .deformity-autoplan-borderline { display: flex; align-items: center; gap: 6px; margin: 2px 0; padding: 5px 7px; border: 1px solid var(--warning); border-radius: var(--radius-sm); color: var(--text-strong); line-height: 1.35; }
-.deformity-limits { border-top: 1px solid var(--line-subtle); padding-top: 4px; }
-.deformity-limits > summary { cursor: pointer; color: var(--text-secondary); font-size: var(--text-xs, 11px); user-select: none; }
+.deformity-limits, .deformity-why { border-top: 1px solid var(--line-subtle); padding-top: 4px; }
+.deformity-limits > summary, .deformity-why > summary { cursor: pointer; color: var(--text-secondary); font-size: var(--text-xs, 11px); user-select: none; }
+.deformity-why-list { margin: 4px 0 2px; padding-left: 16px; color: var(--text-secondary); font-size: var(--text-xs, 11px); line-height: 1.4; }
+.deformity-why-list code { color: var(--text-strong); font-size: inherit; }
 .deformity-limits-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; margin-top: 6px; }
 .deformity-limits-grid label { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--text-secondary); font-size: var(--text-xs, 11px); }
 .deformity-limits-grid input[type=number] { width: 62px; height: var(--control-sm); }

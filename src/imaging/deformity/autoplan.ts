@@ -16,13 +16,13 @@ import {
 } from './osteotomy';
 import {
   AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, type AutoPlanLimits, type AutoPlanRules, DEFAULT_AUTOPLAN_LIMITS,
-  DEFAULT_AUTOPLAN_RULES, WBL_PRESETS, WBL_PRESET_SPECS,
+  DEFAULT_AUTOPLAN_RULES, ORIGIN_STRATEGY_ORDER, WBL_PRESETS, WBL_PRESET_SPECS,
 } from './autoplanRules';
 import { acrossAxis, add, distance, dot, midpoint, type Point, rotate, scale, signedAngle, sub, unit } from './plane';
 
 export {
-  AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, DEFAULT_AUTOPLAN_LIMITS, DEFAULT_AUTOPLAN_RULES, WBL_PRESETS, WBL_PRESET_SPECS,
-  type AutoPlanLimits, type AutoPlanRules,
+  AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, DEFAULT_AUTOPLAN_LIMITS, DEFAULT_AUTOPLAN_RULES,
+  ORIGIN_STRATEGY_ORDER, WBL_PRESETS, WBL_PRESET_SPECS, type AutoPlanLimits, type AutoPlanRules,
 };
 
 export type StrategyId = 'hto' | 'dfo' | 'dlo' | 'cora_femur' | 'cora_tibia';
@@ -495,7 +495,7 @@ function dloFemoralGoals(correctionDir: 'valgus' | 'varus', limits: AutoPlanLimi
   const lo = limits.mldfaMin + rules.dloGuardMarginDeg;
   const hi = limits.mldfaMax - rules.dloGuardMarginDeg;
   if (lo > hi) return [Number(((limits.mldfaMin + limits.mldfaMax) / 2).toFixed(2))];
-  const step = Math.max(0.25, rules.dloFemoralGoalStepDeg);
+  const step = Math.max(rules.dloGoalMinStepDeg, rules.dloFemoralGoalStepDeg);
   const ideal = Math.max(lo, Math.min(hi, rules.dloFemoralIdealDeg));
   const goals: number[] = [Number(ideal.toFixed(2))];
   const sign = correctionDir === 'valgus' ? -1 : 1;
@@ -503,18 +503,18 @@ function dloFemoralGoals(correctionDir: 'valgus' | 'varus', limits: AutoPlanLimi
     goals.push(Number(Math.max(lo, Math.min(hi, g)).toFixed(2)));
   }
   const bound = Number((sign < 0 ? lo : hi).toFixed(2));
-  if (!goals.some(g => Math.abs(g - bound) < 0.05)) goals.push(bound);
+  if (!goals.some(g => Math.abs(g - bound) < rules.dloViolationTieDeg)) goals.push(bound);
   return goals;
 }
 
-/** Lexicographic comparator for two DLO solutions (zero arbitrary weights). */
-function dloBetter(a: StrategyCandidate, b: StrategyCandidate): boolean {
+/** Lexicographic comparator for two DLO solutions (zero arbitrary weights; tie tolerances from autoplanRules.ts). */
+function dloBetter(a: StrategyCandidate, b: StrategyCandidate, rules: AutoPlanRules): boolean {
   if (a.feasible !== b.feasible) return a.feasible;
   if (a.violations.length !== b.violations.length) return a.violations.length < b.violations.length;
   const exDiff = sumViolationExcess(a) - sumViolationExcess(b);
-  if (Math.abs(exDiff) > 0.05) return exDiff < 0;
+  if (Math.abs(exDiff) > rules.dloViolationTieDeg) return exDiff < 0;
   const jloDiff = Math.abs(a.jloAfter ?? 0) - Math.abs(b.jloAfter ?? 0);
-  if (Math.abs(jloDiff) > 0.15) return jloDiff < 0;
+  if (Math.abs(jloDiff) > rules.dloJloTieDeg) return jloDiff < 0;
   const dev = (c: StrategyCandidate) => Math.abs((c.simulation.leg.values.MPTA.value ?? NORMALS.MPTA.typical) - NORMALS.MPTA.typical)
     + Math.abs((c.simulation.leg.values.mLDFA.value ?? NORMALS.mLDFA.typical) - NORMALS.mLDFA.typical);
   return dev(a) < dev(b);
@@ -692,7 +692,7 @@ function runCorePlan(
       };
       const cand = evaluateCandidate('dlo', [femCut, tibCut], input, leg, limits);
       if (!cand) continue;
-      if (!bestDlo || dloBetter(cand, bestDlo)) bestDlo = cand;
+      if (!bestDlo || dloBetter(cand, bestDlo, rules)) bestDlo = cand;
     }
     if (bestDlo) candidates.push(bestDlo);
   }
@@ -711,7 +711,7 @@ function runCorePlan(
     return {
       status: 'unavailable', missing: 'axis', deformity, correctionDirection, origin,
       targetWblPercent: requestedWbl, jlcaReductionDeg, jlcaWarningDeg, jloBefore,
-      why: [...why, { rule: 'solver', summary: 'No osteotomy geometry reached the chosen target within 45°.' }],
+      why: [...why, { rule: 'solver', summary: `No osteotomy geometry reached the chosen target within ${rules.maxSolverAngleDeg}°.` }],
       candidates: [], recommendedId: null,
     };
   }
@@ -808,12 +808,12 @@ function runCorePlan(
     }
   }
 
-  // Deterministic display ordering: chosen first, then feasible before infeasible, then cleanest guard profile
-  const preferredOrder: Record<StrategyId, number> =
-    origin === 'femur' ? { dfo: 0, dlo: 1, hto: 2, cora_femur: 3, cora_tibia: 4 }
-    : origin === 'combined' ? { dlo: 0, hto: 1, dfo: 2, cora_femur: 3, cora_tibia: 4 }
-    : origin === 'diaphyseal' ? { cora_tibia: 0, cora_femur: 1, hto: 2, dfo: 3, dlo: 4 }
-    : { hto: 0, dlo: 1, dfo: 2, cora_tibia: 3, cora_femur: 4 };
+  // Deterministic display ordering from ORIGIN_STRATEGY_ORDER (autoplanRules.ts)
+  const originOrder: readonly StrategyId[] = ORIGIN_STRATEGY_ORDER[origin];
+  const orderOf = (id: StrategyId) => {
+    const idx = originOrder.indexOf(id);
+    return idx >= 0 ? idx : originOrder.length;
+  };
 
   const ordered = [...candidates].sort((a, b) => {
     if (chosen && a.id === chosen.id) return -1;
@@ -822,9 +822,9 @@ function runCorePlan(
     if (!a.feasible && !b.feasible) {
       if (a.violations.length !== b.violations.length) return a.violations.length - b.violations.length;
       const exDiff = sumViolationExcess(a) - sumViolationExcess(b);
-      if (Math.abs(exDiff) > 0.05) return exDiff;
+      if (Math.abs(exDiff) > rules.dloViolationTieDeg) return exDiff;
     }
-    return preferredOrder[a.id] - preferredOrder[b.id];
+    return orderOf(a.id) - orderOf(b.id);
   });
 
   if (!chosen) {

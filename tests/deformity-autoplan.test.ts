@@ -495,6 +495,7 @@ describe('AO / Paley automated osteotomy planner', () => {
     assert.equal(listed.rules.mptaMax.value, 95);
     assert.equal(listed.rules.jloMax.value, 5);
     assert.equal(listed.rules.jloMax.doi, '10.1007/s00167-017-4680-x');
+    assert.ok(Array.isArray(listed.originStrategyOrder?.femur) && listed.originStrategyOrder.femur[0] === 'dfo');
     assert.ok(Array.isArray(listed.wblPresets) && listed.wblPresets.length >= 4);
   });
 });

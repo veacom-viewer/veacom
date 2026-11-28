@@ -722,4 +722,29 @@ describe('multi-level osteotomies, backward-compatible files and direct canvas g
     assert.equal(current.plans[0].osteotomies.length, 1);
     assert.equal(current.plans[0].osteotomies[0].bone, 'femur');
   });
+
+  it('round-trips accepted model sigmaMm through planFile and parsePlanFile, while rejecting hostile sigmaMm', async () => {
+    const base = film();
+    const withSug = withSuggestions(
+      base,
+      { kneeCentre: [[200, 500]], ankleCentre: [[205, 900]] },
+      MODEL,
+      UNCHECKED,
+      { kneeCentre: [1.1, 1.4], ankleCentre: [0.8, 0.9] },
+    );
+    const accepted = acceptSuggestions(withSug);
+    const saved = await planFile(accepted, frame);
+    const kneeLabel = saved.plans[0].landmarks.find(l => l.name === 'kneeCentre')!;
+    assert.deepEqual(kneeLabel.sigmaMm, [1.1, 1.4]);
+
+    const reopened = await parsePlanFile(JSON.stringify(saved), accepted, frame);
+    assert.ok(!('error' in reopened));
+    assert.deepEqual(reopened.plans[0].sigmaMm?.kneeCentre, [1.1, 1.4]);
+    assert.deepEqual(reopened.plans[0].sigmaMm?.ankleCentre, [0.8, 0.9]);
+
+    // Hostile out-of-range sigmaMm is rejected cleanly.
+    const bad = structuredClone(saved);
+    bad.plans[0].landmarks.find(l => l.name === 'kneeCentre')!.sigmaMm = [-1, 999];
+    assert.deepEqual(await parsePlanFile(JSON.stringify(bad), accepted, frame), { error: 'content' });
+  });
 });

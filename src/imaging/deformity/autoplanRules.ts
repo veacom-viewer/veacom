@@ -1,9 +1,9 @@
 // Sourced rules and editable thresholds for the coronal osteotomy auto-planner (autoplan.ts), kept as data in the
-// same convention as normals.ts. Every numerical constant used by the planner lives here with its unit, status
-// ('cited' or 'proposal'), published citation and DOI (when cited), and verification record. All physiological
-// guardrails are surgeon-editable in the interface and via the headless CLI JSON.
+// same convention as normals.ts. Every numerical constant and strategy priority order used by the planner lives here
+// with its unit, status ('cited' or 'proposal'), published citation and DOI (when cited), and honest verification
+// record. All physiological guardrails are surgeon-editable in the interface and via the headless CLI JSON.
 
-export const AUTOPLAN_RULES_VERSION = '2026-11-28.v2';
+export const AUTOPLAN_RULES_VERSION = '2026-11-28.v3';
 
 export type RuleStatus = 'cited' | 'proposal';
 
@@ -24,14 +24,15 @@ export interface WblPresetSpec {
   verifiedBy: string;
 }
 
-const VERIFIED_CITATION = 'Antigravity (2026-11-28, web-verified DOI)';
+const VERIFIED_ABSTRACT = 'Antigravity (2026-11-28, DOI + threshold confirmed in abstract/methods)';
+const VERIFIED_PALEY_CH1 = 'Antigravity (2026-11-28, DOI verified; Paley 2002 Ch. 1 normal coronal joint orientation range 85°–90°)';
 const PROPOSAL_RECORD = 'Antigravity (2026-11-28, proposal pending surgeon sign-off)';
 
 /**
  * Every numerical threshold and geometric parameter used by `autoPlanOsteotomy`.
  *
  * Verified published references:
- * - Paley D. Principles of Deformity Correction. Springer, 2002. DOI: 10.1007/978-3-642-59373-4
+ * - Paley D. Principles of Deformity Correction. Springer, 2002 (Ch. 1: Normal Lower Limb Alignment and Joint Orientation). DOI: 10.1007/978-3-642-59373-4
  * - Fujisawa Y et al. Orthop Clin North Am 1979;10(3):585-608. DOI: 10.1016/S0030-5898(20)30753-7
  * - Lobenhoffer P, Agneskirchner JD. Knee Surg Sports Traumatol Arthrosc 2003;11(3):132-138. DOI: 10.1007/s00167-002-0334-7
  * - Bellemans J et al. Clin Orthop Relat Res 2012;470(1):45-53. DOI: 10.1007/s11999-011-1936-5
@@ -46,33 +47,33 @@ export const AUTOPLAN_RULE_SPECS = {
   // Post-op physiological joint orientation and obliquity limits (editable by the surgeon)
   mptaMin: {
     value: 85, unit: '°', status: 'cited',
-    source: 'Paley 2002 (Springer); Lin et al. JPOSNA 2020: normal MPTA 85°–90°',
+    source: 'Paley 2002 Ch. 1 (Normal Lower Limb Alignment and Joint Orientation): normal MPTA 85°–90°',
     doi: '10.1007/978-3-642-59373-4',
-    verifiedBy: VERIFIED_CITATION,
+    verifiedBy: VERIFIED_PALEY_CH1,
   },
   mptaMax: {
     value: 95, unit: '°', status: 'cited',
-    source: 'Feucht et al. KSSTA 2021 (29:3299-3309); Schröter et al. Arch Orthop Trauma Surg 2019 (139:519-527): avoid post-op MPTA > 95°',
+    source: 'Feucht et al. KSSTA 2021 (29:3299-3309, Methods): overcorrection upper limit MPTA <= 95°; Schröter et al. Arch Orthop Trauma Surg 2019 (139:519-527)',
     doi: '10.1007/s00167-020-06166-3',
-    verifiedBy: VERIFIED_CITATION,
+    verifiedBy: VERIFIED_ABSTRACT,
   },
   mldfaMin: {
     value: 85, unit: '°', status: 'cited',
-    source: 'Paley 2002 (Springer); Feucht et al. KSSTA 2021 (29:3299-3309): keep post-op mLDFA >= 85°',
+    source: 'Feucht et al. KSSTA 2021 (29:3299-3309, Methods): lower limit mLDFA >= 85°; Paley 2002 Ch. 1 (normal mLDFA 85°–90°)',
     doi: '10.1007/s00167-020-06166-3',
-    verifiedBy: VERIFIED_CITATION,
+    verifiedBy: VERIFIED_ABSTRACT,
   },
   mldfaMax: {
     value: 90, unit: '°', status: 'cited',
-    source: 'Paley 2002 (Springer); Lin et al. JPOSNA 2020; Schröter et al. Arch Orthop Trauma Surg 2019: normal mLDFA 85°–90°',
+    source: 'Paley 2002 Ch. 1 (Normal Lower Limb Alignment and Joint Orientation): normal mLDFA 85°–90°',
     doi: '10.1007/978-3-642-59373-4',
-    verifiedBy: VERIFIED_CITATION,
+    verifiedBy: VERIFIED_PALEY_CH1,
   },
   jloMax: {
     value: 5, unit: '°', status: 'cited',
-    source: 'Nakayama et al. KSSTA 2018 (26:1873-1878): standing knee joint-line obliquity of 5° or more causes steep rise in articular cartilage shear stress',
+    source: 'Nakayama et al. KSSTA 2018 (26:1873-1878, Abstract/Results): standing joint-line obliquity of 5° or more causes steep rise in articular cartilage shear stress',
     doi: '10.1007/s00167-017-4680-x',
-    verifiedBy: VERIFIED_CITATION,
+    verifiedBy: VERIFIED_ABSTRACT,
   },
   maxSingleAngle: {
     value: 15, unit: '°', status: 'proposal',
@@ -83,33 +84,33 @@ export const AUTOPLAN_RULE_SPECS = {
   // Explicit anatomical deformity-origin thresholds (decides femoral vs tibial vs combined origin)
   femoralVarusThreshold: {
     value: 90, unit: '°', status: 'cited',
-    source: 'Paley 2002 (Springer); Feucht et al. KSSTA 2021: femoral varus deformity present when pre-op mLDFA > 90°',
+    source: 'Paley 2002 Ch. 1 (Malalignment Test, normal mLDFA 85°–90°): pre-op mLDFA > 90° indicates femoral varus',
     doi: '10.1007/978-3-642-59373-4',
-    verifiedBy: VERIFIED_CITATION,
+    verifiedBy: VERIFIED_PALEY_CH1,
   },
   femoralValgusThreshold: {
     value: 85, unit: '°', status: 'cited',
-    source: 'Paley 2002 (Springer); Feucht et al. KSSTA 2021: femoral valgus deformity present when pre-op mLDFA < 85°',
+    source: 'Paley 2002 Ch. 1 (Malalignment Test, normal mLDFA 85°–90°): pre-op mLDFA < 85° indicates femoral valgus',
     doi: '10.1007/978-3-642-59373-4',
-    verifiedBy: VERIFIED_CITATION,
+    verifiedBy: VERIFIED_PALEY_CH1,
   },
   tibialVarusThreshold: {
     value: 85, unit: '°', status: 'cited',
-    source: 'Paley 2002 (Springer); Feucht et al. KSSTA 2021: tibial varus deformity present when pre-op MPTA < 85°',
+    source: 'Paley 2002 Ch. 1 (Malalignment Test, normal MPTA 85°–90°): pre-op MPTA < 85° indicates tibial varus',
     doi: '10.1007/978-3-642-59373-4',
-    verifiedBy: VERIFIED_CITATION,
+    verifiedBy: VERIFIED_PALEY_CH1,
   },
   tibialValgusThreshold: {
     value: 90, unit: '°', status: 'cited',
-    source: 'Paley 2002 (Springer); Feucht et al. KSSTA 2021: tibial valgus deformity present when pre-op MPTA > 90°',
+    source: 'Paley 2002 Ch. 1 (Malalignment Test, normal MPTA 85°–90°): pre-op MPTA > 90° indicates tibial valgus',
     doi: '10.1007/978-3-642-59373-4',
-    verifiedBy: VERIFIED_CITATION,
+    verifiedBy: VERIFIED_PALEY_CH1,
   },
   jlcaNormalMax: {
     value: 2, unit: '°', status: 'cited',
-    source: 'Paley 2002 (Springer); Micicoi et al. J Exp Orthop 2020 (7:40): normal physiological JLCA 0°–2°',
+    source: 'Micicoi et al. J Exp Orthop 2020 (7:40, Review): normal physiological JLCA 0°–2°; Paley 2002 Ch. 1',
     doi: '10.1186/s40634-020-00283-1',
-    verifiedBy: VERIFIED_CITATION,
+    verifiedBy: VERIFIED_ABSTRACT,
   },
 
   // Alignment status, default target, and ordered decision preconditions
@@ -120,15 +121,15 @@ export const AUTOPLAN_RULE_SPECS = {
   },
   defaultVarusTargetWbl: {
     value: 62.5, unit: '%', status: 'cited',
-    source: 'Fujisawa et al. Orthop Clin North Am 1979 (10:585-608): classic 62%–65% lateral plateau target for medial compartment OA',
+    source: 'Fujisawa et al. Orthop Clin North Am 1979 (10:585-608, Abstract): classic 62%–65% lateral plateau target for medial compartment OA',
     doi: '10.1016/S0030-5898(20)30753-7',
-    verifiedBy: VERIFIED_CITATION,
+    verifiedBy: VERIFIED_ABSTRACT,
   },
   defaultNeutralTargetWbl: {
     value: 50, unit: '%', status: 'cited',
-    source: 'Paley 2002 (Springer): neutral mechanical axis (50% of tibial plateau, MAD 0)',
+    source: 'Paley 2002 Ch. 1 (Springer): neutral mechanical axis (50% of tibial plateau, MAD 0)',
     doi: '10.1007/978-3-642-59373-4',
-    verifiedBy: VERIFIED_CITATION,
+    verifiedBy: VERIFIED_PALEY_CH1,
   },
   deformityNeutralBandDeg: {
     value: 0.5, unit: '°', status: 'proposal',
@@ -155,20 +156,40 @@ export const AUTOPLAN_RULE_SPECS = {
     source: 'Proposal for the surgeons: minimum per-bone correction angle to justify adding a second osteotomy level in DLO',
     verifiedBy: PROPOSAL_RECORD,
   },
+  maxSolverAngleDeg: {
+    value: 45, unit: '°', status: 'proposal',
+    source: 'Proposal for the surgeons: upper angular search bound for single-cut WBL and joint-orientation solvers',
+    verifiedBy: PROPOSAL_RECORD,
+  },
   dloFemoralIdealDeg: {
     value: 87.5, unit: '°', status: 'cited',
-    source: 'Paley 2002 (Springer): centre of physiological mLDFA range (85°–90°) targeted first during double-level correction',
+    source: 'Paley 2002 Ch. 1 (Springer): midpoint of physiological mLDFA range (85°–90°) targeted first during double-level correction',
     doi: '10.1007/978-3-642-59373-4',
-    verifiedBy: VERIFIED_CITATION,
+    verifiedBy: VERIFIED_PALEY_CH1,
   },
   dloFemoralGoalStepDeg: {
     value: 1.0, unit: '°', status: 'proposal',
     source: 'Proposal for the surgeons: step size when searching physiological femoral mLDFA goals in double-level planning',
     verifiedBy: PROPOSAL_RECORD,
   },
+  dloGoalMinStepDeg: {
+    value: 0.25, unit: '°', status: 'proposal',
+    source: 'Proposal for the surgeons: minimum step size floor for DLO femoral goal search',
+    verifiedBy: PROPOSAL_RECORD,
+  },
   dloGuardMarginDeg: {
     value: 0.2, unit: '°', status: 'proposal',
     source: 'Proposal for the surgeons: inset inside [mldfaMin, mldfaMax] so 0.1° cut rounding stays inside the guardrail',
+    verifiedBy: PROPOSAL_RECORD,
+  },
+  dloViolationTieDeg: {
+    value: 0.05, unit: '°', status: 'proposal',
+    source: 'Proposal for the surgeons: tie tolerance when comparing total guardrail violation excess between candidates',
+    verifiedBy: PROPOSAL_RECORD,
+  },
+  dloJloTieDeg: {
+    value: 0.15, unit: '°', status: 'proposal',
+    source: 'Proposal for the surgeons: tie tolerance when comparing standing KJLO between feasible DLO femoral goal options',
     verifiedBy: PROPOSAL_RECORD,
   },
   dloSingleMissMinDeg: {
@@ -324,25 +345,38 @@ export const DEFAULT_AUTOPLAN_LIMITS: AutoPlanLimits = {
   maxSingleAngle: AUTOPLAN_RULE_SPECS.maxSingleAngle.value,
 };
 
+/**
+ * Display tie-break ordering of candidate strategies per deformity origin (Proposal for the surgeons).
+ * Kept as data alongside the numeric thresholds so no hidden ordering table lives inside autoplan.ts.
+ */
+export const ORIGIN_STRATEGY_ORDER = {
+  femur: ['dfo', 'dlo', 'hto', 'cora_femur', 'cora_tibia'],
+  tibia: ['hto', 'dlo', 'dfo', 'cora_tibia', 'cora_femur'],
+  combined: ['dlo', 'hto', 'dfo', 'cora_femur', 'cora_tibia'],
+  diaphyseal: ['cora_tibia', 'cora_femur', 'hto', 'dfo', 'dlo'],
+  intra_articular: ['hto', 'dlo', 'dfo', 'cora_tibia', 'cora_femur'],
+  none: ['hto', 'dlo', 'dfo', 'cora_tibia', 'cora_femur'],
+} as const;
+
 /** Standard target WBL presets (% from medial plateau edge) with verified sources. */
 export const WBL_PRESET_SPECS: readonly WblPresetSpec[] = [
   {
     percent: 50, status: 'cited',
-    source: 'Paley 2002 (Springer): neutral mechanical axis (MAD 0)',
+    source: 'Paley 2002 Ch. 1 (Springer): neutral mechanical axis (MAD 0)',
     doi: '10.1007/978-3-642-59373-4',
-    verifiedBy: VERIFIED_CITATION,
+    verifiedBy: VERIFIED_PALEY_CH1,
   },
   {
     percent: 55, status: 'cited',
-    source: 'Feucht et al. Int Orthop 2014 (38:2273-2280): individualised 50%–55% / 55%–60% target for mild medial OA',
+    source: 'Feucht et al. Int Orthop 2014 (38:2273-2280, Abstract/Methods): individualised 50%–55% / 55%–60% target for mild medial OA',
     doi: '10.1007/s00264-014-2442-7',
-    verifiedBy: VERIFIED_CITATION,
+    verifiedBy: VERIFIED_ABSTRACT,
   },
   {
     percent: 62.5, status: 'cited',
-    source: 'Fujisawa et al. Orthop Clin North Am 1979 (10:585-608): classic 62%–65% lateral plateau target for medial OA',
+    source: 'Fujisawa et al. Orthop Clin North Am 1979 (10:585-608, Abstract): classic 62%–65% lateral plateau target for medial OA',
     doi: '10.1016/S0030-5898(20)30753-7',
-    verifiedBy: VERIFIED_CITATION,
+    verifiedBy: VERIFIED_ABSTRACT,
   },
   {
     percent: 67.5, status: 'proposal',
