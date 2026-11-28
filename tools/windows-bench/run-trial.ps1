@@ -3,45 +3,33 @@
 # PowerShell 5.1 and 7 compatible, ASCII only.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][string]$Executable,
-    [string]$Arguments = '',
-    [string]$WorkingDir = '',
-    [string]$EnvKeys = '',
-    [string]$EnvVals = '',
-    [int]$TotalSlices = 300,
-    [string]$Rates = '30,60,120',
-    [switch]$RunPaging,
-    [switch]$RunWl,
-    [string]$OpenShot = '',
-    [string]$WlShot = '',
-    [string]$ErrorShot = '',
-    [int]$OpenLimitMs = 120000,
-    [Parameter(Mandatory = $true)][string]$OutJson
+    [Parameter(Mandatory = $true)][string]$SpecFile
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+$Spec = ConvertFrom-Json ([IO.File]::ReadAllText($SpecFile))
 $Source = Join-Path $PSScriptRoot 'WinBench.cs'
 if (!('Veacom.WinBench' -as [type])) {
     Add-Type -Path $Source
 }
 
 $Json = [Veacom.WinBench]::RunTrial(
-    $Executable,
-    $Arguments,
-    $WorkingDir,
-    $EnvKeys,
-    $EnvVals,
-    $TotalSlices,
-    $Rates,
-    [bool]$RunPaging,
-    [bool]$RunWl,
-    $OpenShot,
-    $WlShot,
-    $ErrorShot,
-    $OpenLimitMs
+    [string]$Spec.executable,
+    [string]$Spec.arguments,
+    [string]$Spec.workingDir,
+    [string]$Spec.envKeys,
+    [string]$Spec.envVals,
+    [int]$Spec.totalSlices,
+    [string]$Spec.rates,
+    [bool]$Spec.runPaging,
+    [bool]$Spec.runWl,
+    [string]$Spec.openShot,
+    [string]$Spec.wlShot,
+    [string]$Spec.errorShot,
+    [int]$Spec.openLimitMs
 )
 
-$OutDir = Split-Path -Parent $OutJson
+$OutDir = Split-Path -Parent ([string]$Spec.outJson)
 if ($OutDir) { [IO.Directory]::CreateDirectory($OutDir) | Out-Null }
-[IO.File]::WriteAllText($OutJson, $Json, (New-Object Text.UTF8Encoding $false))
+[IO.File]::WriteAllText([string]$Spec.outJson, $Json, (New-Object Text.UTF8Encoding $false))

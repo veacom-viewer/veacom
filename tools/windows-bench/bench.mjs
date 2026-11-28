@@ -209,24 +209,29 @@ function runOneTrial({ shell, viewerId, viewerMeta, exe, studyName, studyDir, to
     envVals = `${profileDir}|lab|lab`;
   }
 
+  const specJson = path.join(outDir, `spec-${viewerId}-${studyName}-r${round}.json`);
+  fs.writeFileSync(specJson, JSON.stringify({
+    executable: exe,
+    arguments: argsStr,
+    workingDir,
+    envKeys,
+    envVals,
+    totalSlices,
+    rates: rates.join(','),
+    runPaging,
+    runWl,
+    openShot,
+    wlShot,
+    errorShot,
+    openLimitMs: 120000,
+    outJson: tmpJson,
+  }));
+
   const psArgs = [
     '-NoProfile', '-ExecutionPolicy', 'Bypass',
     '-File', path.join(HERE, 'run-trial.ps1'),
-    '-Executable', exe,
-    '-Arguments', argsStr,
-    '-WorkingDir', workingDir,
-    '-EnvKeys', envKeys,
-    '-EnvVals', envVals,
-    '-TotalSlices', String(totalSlices),
-    '-Rates', rates.join(','),
-    '-OpenShot', openShot,
-    '-WlShot', wlShot,
-    '-ErrorShot', errorShot,
-    '-OpenLimitMs', '120000',
-    '-OutJson', tmpJson,
+    '-SpecFile', specJson,
   ];
-  if (runPaging) psArgs.push('-RunPaging');
-  if (runWl) psArgs.push('-RunWl');
 
   let raw;
   try {
@@ -235,6 +240,7 @@ function runOneTrial({ shell, viewerId, viewerMeta, exe, studyName, studyDir, to
   } catch (error) {
     raw = { error: error instanceof Error ? error.message : String(error) };
   } finally {
+    fs.rmSync(specJson, { force: true });
     fs.rmSync(tmpJson, { force: true });
   }
 

@@ -1273,7 +1273,7 @@ namespace Veacom
                     if (runWl)
                     {
                         int x0 = Math.Max(20, Math.Min(targetW - 150, mx - 60));
-                        int y0 = Math.Max(20, Math.Min(targetH - 90, my - 30));
+                        int y0 = Math.Max(20, Math.Min(targetH - 90, lastMarker.Bottom + Math.Max(12, (int)Math.Round(2.0 * lastMarker.Unit))));
                         SendMouseMove(x0, y0, screenW, screenH);
                         Thread.Sleep(100);
                         captureNow();
