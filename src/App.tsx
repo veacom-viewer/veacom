@@ -794,6 +794,8 @@ export default function App() {
       for (const request of frameRequests.current.values()) request.controller.abort();
     };
   }, [frameCache]);
+  const hasSeries = series.length > 0;
+  const graphicsChecked = useRef(false);
   // Find out how images will be drawn before a study opens. Without a usable graphics driver Chromium draws
   // WebGL in software (Direct3D WARP or SwiftShader), which is slow; the user is told so instead of guessing.
   useEffect(() => {
@@ -801,18 +803,30 @@ export default function App() {
     const inspect = async () => {
       let info: RendererInfo;
       try { info = sliceRenderer().info; }
-      catch (error) { if (!disposed) { setGraphics(null); setGraphicsError(error); } return; }
-      const status = await window.veacom?.getGraphicsStatus?.().catch(() => undefined);
+      catch (error) { if (!disposed) { graphicsChecked.current = true; setGraphics(null); setGraphicsError(error); } return; }
+      const pendingStatus = window.veacom?.getGraphicsStatus?.();
+      const status = pendingStatus ? await pendingStatus.catch(() => undefined) : undefined;
       if (disposed) return;
+      graphicsChecked.current = true;
       setGraphicsError(null);
       setGraphics({ renderer: info.renderer, software: info.software || isSoftwareWebglStatus(status?.webgl), webgl: status?.webgl });
     };
-    // Creating a WebGL context can block the first browser click. A study can still acquire the shared renderer immediately.
-    const timer = window.setTimeout(() => void inspect(), window.veacom?.web ? 250 : 0);
-    const restored = () => void inspect();
+    // Creating a WebGL context can block the first browser click on the welcome screen. Once a study is open,
+    // the viewport acquires the shared renderer immediately anyway, so inspect right away instead of letting
+    // the software-rendering notice appear 250 ms later and shift the pane mid-open.
+    let timer: number | undefined;
+    if (!graphicsChecked.current) {
+      if (hasSeries) void inspect();
+      else timer = window.setTimeout(() => void inspect(), window.veacom?.web ? 250 : 0);
+    }
+    const restored = () => { graphicsChecked.current = false; void inspect(); };
     window.addEventListener('veacom-gpu-restored', restored);
-    return () => { disposed = true; window.clearTimeout(timer); window.removeEventListener('veacom-gpu-restored', restored); };
-  }, []);
+    return () => {
+      disposed = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      window.removeEventListener('veacom-gpu-restored', restored);
+    };
+  }, [hasSeries]);
   useEffect(() => window.veacom?.onUpdateStatus(status => {
     if (status.phase === 'available') setNotice(current => current?.kind === 'error' ? current : {
       message: t('notice.updateAvailable', { version: status.version ?? '' }), kind: 'info', key: 'notice.updateAvailable', params: { version: status.version ?? '' },
