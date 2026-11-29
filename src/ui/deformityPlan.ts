@@ -6,7 +6,7 @@ import { indexToWorld, screenMapping, sub, worldToIndex, worldToScreen, type Scr
 import { millimetresPerPixel, projectionOf } from '../imaging/radiograph';
 import { coras, malalignmentTest, type Cora, type Step } from '../imaging/deformity/analysis';
 import type { TibialCortexSnap } from '../imaging/deformity/cortexSnap';
-import { lateralOnImage, measureLeg, toImage, type KneeCentreConvention, type Leg, type LegInput, type Value } from '../imaging/deformity/measure';
+import { hasUsablePair, lateralOnImage, measureLeg, toImage, type KneeCentreConvention, type Leg, type LegInput, type Value } from '../imaging/deformity/measure';
 import {
   clipFragmentProximal, coraCut, fragmentFor, insertFragmentVertex, MAX_OSTEOTOMIES, moved, paleyRule,
   removeFragmentVertex, simulateMany, type CutSimulation, type MultiSimulation, type Osteotomy,
@@ -194,7 +194,11 @@ export function withSuggestions(
 ): FilmPlans {
   const plan = activePlan(film);
   const names = LANDMARKS.filter(name => points[name]?.length && !isPlaced(plan, name));
-  if (!names.length) return pose || tibialCortices ? withPlan(film, { ...plan, ...(pose ? { pose } : {}), ...(tibialCortices ? { tibialCortices } : {}) }) : film;
+  // Only store worker-computed tibial cortex snaps when the plan does not already hold reader-placed plateau or ankle landmarks.
+  const snapSourceMatches = (['tibialPlateauMedial', 'tibialPlateauLateral', 'ankleCentre'] as const)
+    .every(name => !isPlaced(plan, name) && Boolean(points[name]?.length));
+  const nextCortices = tibialCortices && snapSourceMatches ? tibialCortices : undefined;
+  if (!names.length) return pose ? withPlan(film, { ...plan, pose }) : film;
   const origin = { ...plan.origin };
   for (const name of names) origin[name] = { ...origin[name], shown: true };
   const marked = names.filter(name => unchecked.includes(name));
@@ -208,7 +212,7 @@ export function withSuggestions(
       ...(keptSigma && Object.keys(keptSigma).length ? { sigmaMm: keptSigma } : {}),
     },
     ...(pose ? { pose } : {}),
-    ...(tibialCortices ? { tibialCortices } : {}),
+    ...(nextCortices ? { tibialCortices: nextCortices } : {}),
     origin,
   });
 }
@@ -261,9 +265,13 @@ export const MEASURED_FROM: Record<Value['key'] | 'subluxation' | 'coraFemur' | 
 };
 
 /** The landmarks each value, step and CORA actually depends on for `plan`'s active convention and placed landmarks. */
-function measuredLandmarksFor(plan: LegPlan, key: keyof typeof MEASURED_FROM): readonly LandmarkName[] {
+function measuredLandmarksFor(
+  plan: LegPlan,
+  key: keyof typeof MEASURED_FROM,
+  mmPerPixel: readonly [number, number] | null = null,
+): readonly LandmarkName[] {
   const conv = plan.kneeCentreConvention ?? 'two_point';
-  const hasPlateau = Boolean(plan.points.tibialPlateauMedial?.length && plan.points.tibialPlateauLateral?.length);
+  const hasPlateau = hasUsablePair(plan.points, 'tibialPlateauMedial', 'tibialPlateauLateral', mmPerPixel);
   const femurUsesPlateau = conv === 'plateau_midpoint' && hasPlateau;
   const tibiaUsesKnee = conv === 'intercondylar_notch_top' || !hasPlateau;
   if (key === 'mLPFA') return femurUsesPlateau ? [HEAD, ...PLATEAU, 'greaterTrochanterTip'] : MEASURED_FROM.mLPFA;
@@ -285,9 +293,9 @@ function measuredLandmarksFor(plan: LegPlan, key: keyof typeof MEASURED_FROM): r
 
 /** The values (and CORAs) measured from a landmark that is still the model's unchecked suggestion as it was: each is
  * marked beside it, in the panel and the report, until the reader moves or places that landmark. */
-export function fromUnchecked(plan: LegPlan): Set<keyof typeof MEASURED_FROM> {
+export function fromUnchecked(plan: LegPlan, mmPerPixel: readonly [number, number] | null = null): Set<keyof typeof MEASURED_FROM> {
   const keys = Object.keys(MEASURED_FROM) as Array<keyof typeof MEASURED_FROM>;
-  return new Set(keys.filter(key => measuredLandmarksFor(plan, key).some(name => uncheckedAsSuggested(plan, name))));
+  return new Set(keys.filter(key => measuredLandmarksFor(plan, key, mmPerPixel).some(name => uncheckedAsSuggested(plan, name))));
 }
 
 /** Drops model uncertainty for `name` once the reader places or moves it manually. */

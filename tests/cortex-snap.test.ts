@@ -11,9 +11,11 @@ import { autoPlanOsteotomy } from '../src/imaging/deformity/autoplan';
 import { CORTEX_SNAP, snapEdge, snapTibialCutCortices } from '../src/imaging/deformity/cortexSnap';
 import { measureLeg, type LegInput } from '../src/imaging/deformity/measure';
 import type { Point } from '../src/imaging/deformity/plane';
-import { setKneeCentreConvention, withSuggestions, place } from '../src/ui/deformityPlan';
+import { setKneeCentreConvention, withSuggestions, place, fromUnchecked } from '../src/ui/deformityPlan';
+import { planFile, parsePlanFile } from '../src/ui/deformityFile';
 import { activePlan, newPlan, type FilmPlans } from '../src/ui/deformityStore';
 import { MODEL } from '../src/ui/landmarkSuggestions';
+import type { Series } from '../src/model';
 
 const require = createRequire(import.meta.url);
 const { encodePng } = require('../tools/lib/png.cjs') as {
@@ -200,29 +202,82 @@ describe('tibial cortex snap', () => {
       assert.equal(withFilmOff.autoplan.tibialCortexSnap, null);
       assert.ok(cliSnappedHto.cuts[0].boneWidth > cliOffHto.cuts[0].boneWidth + 6);
       assert.equal(withPlateau.autoplan.kneeCentreConvention.convention, 'plateau_midpoint');
+
+      // An all-false cortex snapshot must preserve Monte Carlo uncertainty identical to no snapshot.
+      const sigma = { tibialPlateauMedial: [1.5, 1.5] as const, tibialPlateauLateral: [1.5, 1.5] as const, ankleCentre: [1.5, 1.5] as const };
+      const mcNoSnap = autoPlanOsteotomy(input, leg, legCora, { targetWblPercent: 62.5, sigmaMm: sigma });
+      const mcAllFalse = autoPlanOsteotomy(input, leg, legCora, {
+        targetWblPercent: 62.5,
+        sigmaMm: sigma,
+        tibialCortices: { medial: [220, 170], lateral: [160, 130], snappedMedial: false, snappedLateral: false },
+      });
+      assert.deepEqual(mcAllFalse.candidates.find(c => c.id === 'hto')!.postSigma, mcNoSnap.candidates.find(c => c.id === 'hto')!.postSigma);
+      assert.equal(mcAllFalse.why.some(step => step.rule === 'tibial_cortex_snap'), false);
+
+      // Trailing --knee-centre or --film without a value must fail loudly rather than falling back silently.
+      assert.throws(() => execFileSync(process.execPath, [cli, '-', '--knee-centre'], { input: payload, stdio: 'pipe' }));
+      assert.throws(() => execFileSync(process.execPath, [cli, '-', '--film'], { input: payload, stdio: 'pipe' }));
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 
-  it('stores tibialCortices on suggestions, clears them on manual plateau/ankle edits, and toggles knee-centre convention', () => {
+  it('stores tibialCortices only when snap landmarks are unplaced, clears on manual edits, round-trips plan files, and handles coincident plateaus', async () => {
     const plan = newPlan('R');
     const film: FilmPlans = {
       seriesId: 's1', frame: 0, sopInstanceUid: '1.2.3', frameNumber: 1,
       plans: [plan], active: plan.id, marker: null,
     };
     const snap = { medial: [220, 170] as Point, lateral: [160, 130] as Point, snappedMedial: true, snappedLateral: true };
-    const suggested = withSuggestions(film, { ankleCentre: [[200, 800]] }, MODEL, [], undefined, undefined, snap);
+    const snapPts = {
+      tibialPlateauMedial: [[220, 100]] as Point[],
+      tibialPlateauLateral: [[180, 100]] as Point[],
+      ankleCentre: [[200, 800]] as Point[],
+    };
+    const suggested = withSuggestions(film, snapPts, MODEL, [], undefined, undefined, snap);
     assert.deepEqual(activePlan(suggested).tibialCortices, snap);
 
     const switched = setKneeCentreConvention(suggested, 'plateau_midpoint');
     assert.equal(activePlan(switched).kneeCentreConvention, 'plateau_midpoint');
+
+    // Plan file round-trip persists both kneeCentreConvention and tibialCortices per plan, and CLI Format 1 reads them.
+    const fakeFrame = {
+      id: 's1', uid: '1.2.3', modality: 'DX', dimensions: [400, 900, 1] as [number, number, number],
+      spacing: [0.5, 0.5, 1] as [number, number, number], measurementScale: 1,
+      projection: { patientOrientation: ['L', 'F'] as [string, string], imagerPixelSpacing: [0.5, 0.5] as [number, number] },
+    } as unknown as Series;
+    const saved = await planFile(switched, fakeFrame, new Date('2026-11-29T00:00:00Z'));
+    assert.equal(saved.plans[0].kneeCentreConvention, 'plateau_midpoint');
+    assert.deepEqual(saved.plans[0].tibialCortices, snap);
+    const parsed = await parsePlanFile(JSON.stringify(saved), switched, fakeFrame);
+    assert.ok(!('error' in parsed));
+    assert.equal(parsed.plans[0].kneeCentreConvention, 'plateau_midpoint');
+    assert.deepEqual(parsed.plans[0].tibialCortices, snap);
+
     const backDefault = setKneeCentreConvention(switched, 'two_point');
     assert.equal(activePlan(backDefault).kneeCentreConvention, undefined);
 
-    // Manually placing ankleCentre clears stale snapped cortices.
-    const fakeSeries = { dimensions: [400, 900] } as never;
-    const edited = place(backDefault, { film: 'k', kind: 'landmark', name: 'ankleCentre' }, [205, 805], fakeSeries).film;
+    // Manually placing ankleCentre clears stale snapped cortices, and re-suggesting does not overwrite with model snaps.
+    const edited = place(backDefault, { film: 'k', kind: 'landmark', name: 'ankleCentre' }, [205, 805], fakeFrame).film;
     assert.equal(activePlan(edited).tibialCortices, undefined);
+    const resuggested = withSuggestions(edited, snapPts, MODEL, [], undefined, undefined, snap);
+    assert.equal(activePlan(resuggested).tibialCortices, undefined);
+
+    // Coincident plateau points (< 0.5 px apart) fall back to kneeCentre in fromUnchecked, matching measureLeg.
+    const coincidentPlan = {
+      ...newPlan('R'),
+      points: {
+        femoralHeadContour: [[180, 20], [200, 0], [220, 20]] as Point[],
+        kneeCentre: [[200, 100]] as Point[],
+        tibialPlateauMedial: [[200, 110]] as Point[],
+        tibialPlateauLateral: [[200.2, 110]] as Point[],
+        ankleCentre: [[200, 800]] as Point[],
+      },
+      provenance: { kneeCentre: ['accepted' as const] },
+      origin: { kneeCentre: { shown: true as const, model: MODEL, unchecked: true as const } },
+    };
+    const uncheckedKeys = fromUnchecked(coincidentPlan, [0.5, 0.5]);
+    assert.equal(uncheckedKeys.has('tibiaLength'), true);
+    assert.equal(uncheckedKeys.has('MAD'), true);
   });
 });

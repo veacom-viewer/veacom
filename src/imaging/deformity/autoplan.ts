@@ -501,16 +501,29 @@ function buildTibialCut(
   const lateralDrop = Math.min(rules.tibiaLateralDropMm * frame.k, frame.boneLen * rules.tibiaHingeDropMaxBoneRatio);
 
   let medialCortex = add(add(plateauMid, scale(frame.lateral, -openSpan)), scale(frame.axis, medialDrop));
-  let lateralHinge = add(add(plateauMid, scale(frame.lateral, hingeOuterSpan - hingeInsetDefault)), scale(frame.axis, lateralDrop));
+  const lateralOuterDefault = add(add(plateauMid, scale(frame.lateral, hingeOuterSpan)), scale(frame.axis, lateralDrop));
+  let lateralHinge = sub(lateralOuterDefault, scale(frame.lateral, hingeInsetDefault));
+  let appliedMedial = false;
+  let appliedLateral = false;
 
   if (tibialCortices && tibialCortices.medial.every(Number.isFinite) && tibialCortices.lateral.every(Number.isFinite)) {
-    const snappedMed = toPlane(tibialCortices.medial, mm);
-    const snappedLatOuter = toPlane(tibialCortices.lateral, mm);
-    const spanAcross = dot(sub(snappedLatOuter, snappedMed), frame.lateral);
-    if (spanAcross > 10 * frame.k) {
-      const hingeInset = Math.min(rules.hingeInsetMm * frame.k, spanAcross * rules.hingeInsetMaxRatio);
-      medialCortex = snappedMed;
-      lateralHinge = sub(snappedLatOuter, scale(frame.lateral, hingeInset));
+    const useMed = tibialCortices.snappedMedial;
+    const useLat = tibialCortices.snappedLateral;
+    if (useMed || useLat) {
+      const candMed = useMed ? toPlane(tibialCortices.medial, mm) : medialCortex;
+      const candLatOuter = useLat ? toPlane(tibialCortices.lateral, mm) : lateralOuterDefault;
+      const spanAcross = dot(sub(candLatOuter, candMed), frame.lateral);
+      if (spanAcross > 10 * frame.k) {
+        if (useMed) {
+          medialCortex = candMed;
+          appliedMedial = true;
+        }
+        if (useLat) {
+          const hingeInset = Math.min(rules.hingeInsetMm * frame.k, spanAcross * rules.hingeInsetMaxRatio);
+          lateralHinge = sub(candLatOuter, scale(frame.lateral, hingeInset));
+          appliedLateral = true;
+        }
+      }
     }
   }
   const cut: [Point, Point] = [toImage(medialCortex, mm), toImage(lateralHinge, mm)];
@@ -522,6 +535,7 @@ function buildTibialCut(
     wedge: direction === 'valgus' ? 'opening' : 'closing',
     degrees: 0, direction, shiftLateral: 0, shiftDistal: 0, lengthen: 0, fragment,
     wedgeApproximate: true,
+    ...(appliedMedial || appliedLateral ? { cortexSnapped: { medial: appliedMedial, lateral: appliedLateral } } : {}),
   };
 }
 
@@ -858,16 +872,15 @@ function runCorePlan(
     });
   }
 
-  if (tibialCortices && (tibialCortices.snappedMedial || tibialCortices.snappedLateral)) {
-    const sides = [tibialCortices.snappedMedial ? 'medial wedge end' : '', tibialCortices.snappedLateral ? 'lateral hinge side' : ''].filter(Boolean).join(' and ');
+  // 1. Single Tibial Osteotomy (HTO)
+  const htoBase = buildTibialCut(leg, input, correctionDirection, rules, tibialCortices);
+  if (htoBase?.cortexSnapped) {
+    const sides = [htoBase.cortexSnapped.medial ? 'medial wedge end' : '', htoBase.cortexSnapped.lateral ? 'lateral hinge side' : ''].filter(Boolean).join(' and ');
     why.push({
       rule: 'tibial_cortex_snap',
       summary: `Tibial cut snapped to film cortex on ${sides}; wedge height remains marked approximate until cortices are verified.`,
     });
   }
-
-  // 1. Single Tibial Osteotomy (HTO)
-  const htoBase = buildTibialCut(leg, input, correctionDirection, rules, tibialCortices);
   if (htoBase) {
     const solved = solveAngleMany(input, leg, [htoBase], 0, wblTarget);
     if (solved) {

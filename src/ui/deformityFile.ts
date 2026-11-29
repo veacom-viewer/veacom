@@ -4,7 +4,10 @@
 import type { Series } from '../model';
 import { calibrationState, manualCalibration, millimetresPerPixel, projectionOf, type CalibrationState, type FilmCalibration } from '../imaging/radiograph';
 import { t } from '../i18n';
+import { KNEE_CENTRE_CONVENTIONS } from '../imaging/deformity/autoplanRules';
+import type { TibialCortexSnap } from '../imaging/deformity/cortexSnap';
 import { CONTOUR_MAXIMUM, isContour, LANDMARKS, type LandmarkName } from '../imaging/deformity/landmarks';
+import type { KneeCentreConvention } from '../imaging/deformity/measure';
 import { MAX_FRAGMENT_POINTS, MAX_OSTEOTOMIES, type Osteotomy } from '../imaging/deformity/osteotomy';
 import type { Point } from '../imaging/deformity/plane';
 import { activePlan, newCutId, newPlan, type FilmPlans, type LegPlan, type Marker, type ModelRef, type Provenance } from './deformityStore';
@@ -60,6 +63,10 @@ export interface PlanFile {
     appliedMarker?: { method: Marker['method']; knownMm: number; depthConfirmed?: boolean } };
   active: number;
   plans: Array<{ name: string; side: 'R' | 'L'; landmarks: LandmarkLabel[];
+    /** Selected knee-centre convention when non-default (`two_point` is omitted). */
+    kneeCentreConvention?: KneeCentreConvention;
+    /** Film-snapped tibial cut cortices when present on the plan. */
+    tibialCortices?: { medial: [number, number]; lateral: [number, number]; snappedMedial: boolean; snappedLateral: boolean };
     /** Version 1 stores one cut per plan. */
     osteotomy?: SerializedOsteotomy | null;
     /** Version 2 stores every cut for every plan in the file. */
@@ -118,6 +125,15 @@ export async function planFile(film: FilmPlans, frame: Series, now = new Date())
       if (view.leg.hip) landmarks.push({ ...label('hipCentre', [view.leg.hip.centre], ['derived']), derivedFrom: 'femoralHeadContour' });
       const serialized = plan.osteotomies.map(serializeOsteotomy);
       return { name: plan.name, side: plan.side, landmarks,
+        ...(plan.kneeCentreConvention ? { kneeCentreConvention: plan.kneeCentreConvention } : {}),
+        ...(plan.tibialCortices ? {
+          tibialCortices: {
+            medial: [plan.tibialCortices.medial[0], plan.tibialCortices.medial[1]] as [number, number],
+            lateral: [plan.tibialCortices.lateral[0], plan.tibialCortices.lateral[1]] as [number, number],
+            snappedMedial: plan.tibialCortices.snappedMedial,
+            snappedLateral: plan.tibialCortices.snappedLateral,
+          },
+        } : {}),
         ...(fileVersion === 2 ? { osteotomies: serialized } : { osteotomy: serialized[0] ?? null }),
         values: Object.fromEntries(Object.values(view.leg.values).map(value => [value.key, { value: value.value, unit: value.unit }])) };
     }),
@@ -210,6 +226,31 @@ export async function parsePlanFile(text: string, film: FilmPlans, frame: Series
           plan.sigmaMm = { ...plan.sigmaMm, [name]: [label.sigmaMm[0], label.sigmaMm[1]] };
         }
       }
+    }
+    if (entry.kneeCentreConvention !== undefined) {
+      if (typeof entry.kneeCentreConvention !== 'string' || !(KNEE_CENTRE_CONVENTIONS as readonly string[]).includes(entry.kneeCentreConvention)) {
+        return { error: 'content' };
+      }
+      if (entry.kneeCentreConvention !== 'two_point') {
+        plan.kneeCentreConvention = entry.kneeCentreConvention as KneeCentreConvention;
+      }
+    }
+    if (entry.tibialCortices !== undefined) {
+      if (!isObject(entry.tibialCortices)) return { error: 'content' };
+      const medial = point(entry.tibialCortices.medial);
+      const lateral = point(entry.tibialCortices.lateral);
+      if (!medial || !lateral
+        || typeof entry.tibialCortices.snappedMedial !== 'boolean'
+        || typeof entry.tibialCortices.snappedLateral !== 'boolean') {
+        return { error: 'content' };
+      }
+      const cortices: TibialCortexSnap = {
+        medial,
+        lateral,
+        snappedMedial: entry.tibialCortices.snappedMedial,
+        snappedLateral: entry.tibialCortices.snappedLateral,
+      };
+      plan.tibialCortices = cortices;
     }
     if (value.version === 2 || entry.osteotomies !== undefined) {
       if (!Array.isArray(entry.osteotomies) || entry.osteotomies.length > MAX_OSTEOTOMIES) return { error: 'content' };

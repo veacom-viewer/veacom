@@ -518,7 +518,7 @@ export function kneeCentreConventionSpec(convention: KneeCentreConvention = 'two
     femoralLandmark: 'kneeCentre',
     tibialLandmark: 'tibialPlateauMidpoint',
     availableConventions: KNEE_CENTRE_CONVENTIONS,
-    definition: 'Published two-point knee centre: femoral mechanical axis and mLDFA run from hip centre to the top of the intercondylar notch (kneeCentre); tibial mechanical axis, MPTA, MAD and WBL start from the midpoint of the tibial plateau, and HKA is the angle between the two axes (varus positive).',
+    definition: 'Published two-point knee centre: femoral mechanical axis and mLDFA run from hip centre to the top of the intercondylar notch (kneeCentre); tibial mechanical axis, MPTA, LDTA, tibia length and MAD start from the midpoint of the tibial plateau, and HKA is the angle between the two axes (varus positive). WBL is where the hip-ankle line crosses the tibial plateau.',
     benchmarkNote: KNEE_CENTRE_BENCHMARK_NOTE,
     status: 'cited',
     source: 'Published two-point HKA definition (Paley 2002 Ch. 1, DOI 10.1007/978-3-642-59373-4; Radiopaedia HKA; PMC8246117): femoral mechanical axis to intercondylar notch top, tibial mechanical axis from tibial spines / plateau midpoint.',

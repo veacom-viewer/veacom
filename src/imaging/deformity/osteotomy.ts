@@ -34,6 +34,8 @@ export interface Osteotomy {
   wedgeApproximate?: boolean;
   /** In-memory tracking of which assumed cut ends ([opening/closing end, hinge end]) the reader has dragged. */
   cortexMarked?: [boolean, boolean];
+  /** Per-cut record of which tibial ends actually applied film-snapped cortices during auto-planning. */
+  cortexSnapped?: { medial: boolean; lateral: boolean };
 }
 
 /** The bone's distal direction on the plane: hip to femoral knee for the femur, tibial knee to ankle for the tibia. */

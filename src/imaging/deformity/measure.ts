@@ -79,6 +79,22 @@ export function lateralOnImage(side: Side, orientation: readonly string[] | unde
 
 const one = (points: Landmarks, name: LandmarkName): Point | null => points[name]?.[0] ?? null;
 
+/** Minimum separation in pixels required for a medial/lateral pair to define a line. */
+const MIN_PAIR_PIXELS = 0.5;
+
+/** Whether two landmarks are both placed and separated by at least half a pixel (matching `measureLeg`'s pair check). */
+export function hasUsablePair(
+  points: Landmarks,
+  medial: LandmarkName,
+  lateral: LandmarkName,
+  mmPerPixel: readonly [number, number] | null = null,
+): boolean {
+  const m = one(points, medial), l = one(points, lateral);
+  if (!m || !l) return false;
+  const [sx, sy] = mmPerPixel ?? [1, 1];
+  return Math.hypot((l[0] - m[0]) * sx, (l[1] - m[1]) * sy) >= MIN_PAIR_PIXELS * Math.min(sx, sy);
+}
+
 export function measureLeg(input: LegInput): Leg {
   const [sx, sy] = input.mmPerPixel ?? [1, 1];
   const unitName = input.mmPerPixel ? 'mm' : 'px';
@@ -89,11 +105,11 @@ export function measureLeg(input: LegInput): Leg {
   const head = contour.length >= CONTOUR_MINIMUM ? fitCircle(contour) : null;
   const H = head?.centre ?? null, K = at('kneeCentre'), A = at('ankleCentre'), GT = at('greaterTrochanterTip');
   // A pair placed within half a pixel of each other gives no line: its values are not given, and say why.
-  const together = new Set<LandmarkName>(), apart = 0.5 * Math.min(sx, sy);
+  const together = new Set<LandmarkName>();
   const pair = (medial: LandmarkName, lateral: LandmarkName) => {
     const m = at(medial), l = at(lateral);
     if (!m || !l) return null;
-    if (length(sub(l, m)) < apart) { together.add(medial); together.add(lateral); return null; }
+    if (!hasUsablePair(input.points, medial, lateral, input.mmPerPixel)) { together.add(medial); together.add(lateral); return null; }
     return [m, l] as [Point, Point];
   };
   const condyles = pair('femoralCondyleMedial', 'femoralCondyleLateral'), plateau = pair('tibialPlateauMedial', 'tibialPlateauLateral');

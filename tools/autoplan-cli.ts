@@ -81,6 +81,13 @@ interface PlanFileLike {
   active?: number;
   plans?: Array<{
     side: Side;
+    kneeCentreConvention?: KneeCentreConvention;
+    tibialCortices?: {
+      medial: [number, number];
+      lateral: [number, number];
+      snappedMedial?: boolean;
+      snappedLateral?: boolean;
+    };
     landmarks: Array<{
       name: string;
       points: Array<[number, number]>;
@@ -202,12 +209,16 @@ function parseInput(
     const mm = obj.calibration?.mmPerPixel ?? null;
     const lateral = lateralOnImage(plan.side, obj.film?.patientOrientation, obj.film?.patientRight);
     const mergedUnchecked = parseUncheckedList([...uncheckedFromPlan, ...(obj.options?.uncheckedLandmarks ?? [])]);
+    const planKneeCentre = parseKneeCentreConvention(plan.kneeCentreConvention, `plans[${idx}].kneeCentreConvention`);
+    const planCortices = parseTibialCortices(plan.tibialCortices, `plans[${idx}].tibialCortices`);
+    const resolvedKneeCentre = optionKneeCentre ?? planKneeCentre ?? inputKneeCentre;
+    const resolvedCortices = optionCortices ?? planCortices ?? inputCortices;
     const opts: AutoPlanOptions = {
       ...obj.options,
       ...(Object.keys(sigmaMm).length ? { sigmaMm: { ...sigmaMm, ...obj.options?.sigmaMm } } : {}),
       ...(mergedUnchecked ? { uncheckedLandmarks: mergedUnchecked } : {}),
       ...(optionKneeCentre ? { kneeCentreConvention: optionKneeCentre } : {}),
-      ...(optionCortices ?? inputCortices ? { tibialCortices: optionCortices ?? inputCortices } : {}),
+      ...(resolvedCortices ? { tibialCortices: resolvedCortices } : {}),
     };
     return {
       input: {
@@ -216,7 +227,7 @@ function parseInput(
         mmPerPixel: mm,
         lateral,
         ...(inputPlateauRatio !== undefined ? { plateauRimExtensionSpanRatio: inputPlateauRatio } : {}),
-        ...(inputKneeCentre ? { kneeCentreConvention: inputKneeCentre } : {}),
+        ...(resolvedKneeCentre ? { kneeCentreConvention: resolvedKneeCentre } : {}),
       },
       options: opts,
       ...(filmPath ? { filmPath } : {}),
@@ -423,9 +434,11 @@ export function runAutoPlanJson(
           wedgeHeightApproximate: c.wedgeApproximate,
           assumedBoneWidth: cs.boneWidth,
           boneWidth: cs.boneWidth,
-          ...(cs.osteotomy.bone === 'tibia' && tibialCortices
-            ? { cortexSnapped: { medial: tibialCortices.snappedMedial, lateral: tibialCortices.snappedLateral } }
-            : {}),
+          ...(cs.osteotomy.cortexSnapped
+            ? { cortexSnapped: cs.osteotomy.cortexSnapped }
+            : cs.osteotomy.bone === 'tibia' && tibialCortices && c.id !== 'cora_tibia'
+              ? { cortexSnapped: { medial: false, lateral: false } }
+              : {}),
         })),
         postValues: valuesOf(c.simulation.leg),
       })),
@@ -437,16 +450,21 @@ function main() {
   const args = process.argv.slice(2);
   let inputPath = '-';
   const overrides: AutoPlanCliOverrides = {};
+  const nextArg = (flag: string, idx: number): string => {
+    const value = args[idx + 1];
+    if (value === undefined || !value.length) throw new Error(`Missing value for ${flag}.`);
+    return value;
+  };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg === '--target-wbl') overrides.targetWblPercent = Number(args[++i]);
+    if (arg === '--target-wbl') overrides.targetWblPercent = Number(nextArg(arg, i++));
     else if (arg === '--compensate-jlca') overrides.compensateJlca = true;
-    else if (arg === '--plan-index') overrides.planIndex = Number(args[++i]);
-    else if (arg === '--knee-centre') overrides.kneeCentreConvention = parseKneeCentreConvention(args[++i], '--knee-centre');
-    else if (arg === '--film') overrides.filmPath = args[++i];
+    else if (arg === '--plan-index') overrides.planIndex = Number(nextArg(arg, i++));
+    else if (arg === '--knee-centre') overrides.kneeCentreConvention = parseKneeCentreConvention(nextArg(arg, i++), '--knee-centre');
+    else if (arg === '--film') overrides.filmPath = nextArg(arg, i++);
     else if (arg === '--no-cortex-snap') overrides.noCortexSnap = true;
-    else if (arg === '--rules') overrides.rules = { ...overrides.rules, ...parseNumericRecord<AutoPlanRules>(JSON.parse(args[++i]), '--rules') };
-    else if (arg === '--limits') overrides.limits = { ...overrides.limits, ...parseNumericRecord<AutoPlanLimits>(JSON.parse(args[++i]), '--limits') };
+    else if (arg === '--rules') overrides.rules = { ...overrides.rules, ...parseNumericRecord<AutoPlanRules>(JSON.parse(nextArg(arg, i++)), '--rules') };
+    else if (arg === '--limits') overrides.limits = { ...overrides.limits, ...parseNumericRecord<AutoPlanLimits>(JSON.parse(nextArg(arg, i++)), '--limits') };
     else if (arg === '--list-rules') {
       process.stdout.write(`${JSON.stringify({
         rulesVersion: AUTOPLAN_RULES_VERSION,

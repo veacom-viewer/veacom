@@ -210,7 +210,8 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
     limits: customLimits,
     rules: { plateauRimExtensionSpanRatio: view.plateauRimExtensionSpanRatio },
     kneeCentreConvention: plan.kneeCentreConvention,
-    tibialCortices: plan.tibialCortices,
+    // Worker snaps in the default plateau-midpoint tibial frame; omit under the legacy notch-top convention.
+    tibialCortices: plan.kneeCentreConvention === 'intercondylar_notch_top' ? undefined : plan.tibialCortices,
   });
   const applyStrategy = (candidate: StrategyCandidate) => {
     deformity.setPlacing(null);
@@ -344,7 +345,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
     ? t('deformity.wblWidenedShort', { pct: wblWidenedPct })
     : plateauInboard ? t('deformity.plateauInboardShort') : '';
   // Values measured from a landmark the model suggested with no real-film check, accepted as it was: marked beside them.
-  const unchecked = fromUnchecked(plan);
+  const unchecked = fromUnchecked(plan, view.mm);
   // The line on what is checked shows with the suggestions, and while an unchecked one is kept as it was suggested.
   const uncheckedShown = LANDMARKS.some(name => uncheckedAsSuggested(plan, name));
   // While the simulation shows, the film's fragments are drawn moved and suggestions are not drawn: none can be accepted.
