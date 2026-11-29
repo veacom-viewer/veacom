@@ -498,12 +498,12 @@ export function moveHandle(film: FilmPlans, handle: Handle, point: Point): FilmP
   const cutIndex = handle.cutIndex ?? activeCutIndex(plan);
   const osteotomy = cutIndex >= 0 ? plan.osteotomies[cutIndex] : undefined;
   if (!osteotomy) return film;
-  if (handle.kind === 'hinge') return updateOsteotomy(film, cutIndex, { hinge: point });
+  if (handle.kind === 'hinge') return updateOsteotomy(film, cutIndex, { hinge: point, wedgeApproximate: undefined });
   if (handle.kind === 'cut') {
     const cut: [Point, Point] = handle.index === 0 ? [point, osteotomy.cut[1]] : [osteotomy.cut[0], point];
     // The hinge follows the cut's hinge end while it sits on it.
     const onEnd = handle.index === 1 && osteotomy.hinge[0] === osteotomy.cut[1][0] && osteotomy.hinge[1] === osteotomy.cut[1][1];
-    return updateOsteotomy(film, cutIndex, { cut, hinge: onEnd ? point : osteotomy.hinge });
+    return updateOsteotomy(film, cutIndex, { cut, hinge: onEnd ? point : osteotomy.hinge, wedgeApproximate: undefined });
   }
   return updateOsteotomy(film, cutIndex, { fragment: osteotomy.fragment.map((p, i) => i === handle.index ? point : p) });
 }

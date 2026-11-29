@@ -1,4 +1,4 @@
-// Pose v3 knee axial-rotation estimator (locked ConvNeXt-Femto m3b_tib12_st, single 256 x 256 knee crop)
+// Pose v3 knee axial-rotation estimator (locked ConvNeXt-Femto m3b_tib12_st, 5-crop shift-averaged 256 x 256 knee crops)
 // and ray-to-cabin film geometry conversion ported from veacom-train's film_geometry.py.
 // Pure float math with no DOM or runtime dependency so unit tests check every step.
 import { percentile, roundHalfEven, type ImageLeg } from './suggest';
@@ -12,12 +12,19 @@ export const POSE_V3 = {
   ordinarySidLowMm: 1800,
   ordinarySidDefaultMm: 2400,
   ordinarySidHighMm: 3000,
-  /** Empirical 90% absolute error band on the reopened Yareta EOS development cohort (106 limbs, 27 models). */
+  /** Empirical 90% absolute error band on the reopened Yareta EOS development cohort (106 limbs, 27 models, 5 reads). */
   eosDevBandDeg: 5.0,
-  /** Axial rotation magnitude above which projected coronal angles warrant positioning caution. */
-  cautionDeg: 10.0,
   modelId: 'pose-v3-femto',
 } as const;
+
+/** Five knee-centre shifts (dx, dy) in film millimetres applied before mirroring (EOS read 5 repeatability average). */
+export const POSE_V3_SHIFTS_MM: readonly (readonly [number, number])[] = [
+  [0, 0],
+  [3, 0],
+  [-3, 0],
+  [0, 3],
+  [0, -3],
+];
 
 export type SourceSide = 'anterior' | 'posterior';
 export type GeometryKind = 'eos' | 'ordinary';
@@ -50,8 +57,6 @@ export interface KneePoseV3 {
   sourceDistanceMm: number;
   geometryKind: GeometryKind;
   sourceSide: SourceSide;
-  /** True when |yawCabinDeg| or |yawRayDeg| reaches the 10 deg caution threshold. */
-  caution: boolean;
   model: string;
 }
 
@@ -148,7 +153,6 @@ export function resolveKneePoseV3(raw: RawPoseV3, context: PoseGeometryContext):
 
   const yawCabinDeg = cabinFromRayDeg(raw.yawRayDeg, phiDeg, sourceSide);
   const bandDeg = POSE_V3.eosDevBandDeg + halfSpreadDeg;
-  const caution = Math.abs(yawCabinDeg) >= POSE_V3.cautionDeg || Math.abs(raw.yawRayDeg) >= POSE_V3.cautionDeg;
 
   return {
     yawRayDeg: raw.yawRayDeg,
@@ -162,7 +166,6 @@ export function resolveKneePoseV3(raw: RawPoseV3, context: PoseGeometryContext):
     sourceDistanceMm,
     geometryKind,
     sourceSide,
-    caution,
     model: POSE_V3.modelId,
   };
 }
@@ -269,4 +272,57 @@ export function samplePoseKneeCrop(
     out[i] = Math.min(1, Math.max(0, (quant[i] - lo) / span));
   }
   return out;
+}
+
+/**
+ * Extracts the five Pose v3 256 x 256 knee crops concatenated into one `[5, 1, 256, 256]` float32 buffer:
+ * the centred crop plus four +/- 3 mm shifts along film +x, -x, +y, -y in millimetres before mirroring.
+ */
+export function samplePoseKneeCrops5(
+  film: Float32Array,
+  columns: number,
+  rows: number,
+  kneeCentre: Point,
+  mm: readonly [number, number],
+  mirror: boolean,
+): Float32Array {
+  const area = POSE_V3.size * POSE_V3.size;
+  const batch = new Float32Array(POSE_V3_SHIFTS_MM.length * area);
+  for (let i = 0; i < POSE_V3_SHIFTS_MM.length; i++) {
+    const [dxMm, dyMm] = POSE_V3_SHIFTS_MM[i];
+    const shifted: Point = [kneeCentre[0] + dxMm / mm[0], kneeCentre[1] + dyMm / mm[1]];
+    batch.set(samplePoseKneeCrop(film, columns, rows, shifted, mm, mirror), i * area);
+  }
+  return batch;
+}
+
+/** Averages Pose v3 `[count, 2]` `pose_deg` and optional `pose_sigma` outputs across shifted crops. */
+export function averagePoseV3Outputs(
+  poseDeg: Float32Array,
+  poseSigma: Float32Array | undefined,
+  count: number,
+  kneeXpx: number,
+): RawPoseV3 | undefined {
+  if (count < 1 || poseDeg.length < count * 2) return undefined;
+  let yawSum = 0;
+  let flexSum = 0;
+  let sigmaSum = 0;
+  let sigmaCount = 0;
+  for (let i = 0; i < count; i++) {
+    const yaw = poseDeg[i * 2];
+    const flex = poseDeg[i * 2 + 1];
+    if (!Number.isFinite(yaw) || !Number.isFinite(flex)) return undefined;
+    yawSum += yaw;
+    flexSum += flex;
+    if (poseSigma && i * 2 < poseSigma.length && Number.isFinite(poseSigma[i * 2])) {
+      sigmaSum += poseSigma[i * 2];
+      sigmaCount += 1;
+    }
+  }
+  return {
+    yawRayDeg: yawSum / count,
+    flexDeg: flexSum / count,
+    sigmaYawDeg: sigmaCount === count ? sigmaSum / count : POSE_V3.eosDevBandDeg / 1.645,
+    kneeXpx,
+  };
 }

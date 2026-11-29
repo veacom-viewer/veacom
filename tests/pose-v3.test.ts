@@ -3,12 +3,15 @@ import { describe, it } from 'node:test';
 import { assertClose } from './support';
 import {
   POSE_V3,
+  POSE_V3_SHIFTS_MM,
+  averagePoseV3Outputs,
   cabinFromRayDeg,
   lateralOffsetFromImageMm,
   ordinaryFilmObliquityDeg,
   rayObliquityDeg,
   resolveKneePoseV3,
   samplePoseKneeCrop,
+  samplePoseKneeCrops5,
 } from '../src/imaging/deformity/poseV3';
 
 describe('Pose v3 ray-to-cabin geometry (film_geometry parity)', () => {
@@ -43,7 +46,7 @@ describe('Pose v3 ray-to-cabin geometry (film_geometry parity)', () => {
     assertClose(cabinFromRayDeg(8.0, 4.9, 'posterior'), 12.9, 9);
   });
 
-  it('resolves EOS vs ordinary films, uncertainty bands, and caution thresholds', () => {
+  it('resolves EOS vs ordinary films and uncertainty bands', () => {
     const eos = resolveKneePoseV3(
       { yawRayDeg: 7.5, flexDeg: 1.2, sigmaYawDeg: 2.1, kneeXpx: 580 },
       { kneeXpx: 580, imageColumns: 2000, pixelMmX: 0.2, leg: 'left', manufacturer: 'EOS imaging' },
@@ -53,7 +56,6 @@ describe('Pose v3 ray-to-cabin geometry (film_geometry parity)', () => {
     assert.equal(eos.halfSpreadDeg, 0);
     assert.equal(eos.bandDeg, 5.0);
     assertClose(eos.yawCabinDeg, 7.5 - rayObliquityDeg(84, 987), 9);
-    assert.equal(eos.caution, false);
 
     const ordinaryNoSid = resolveKneePoseV3(
       { yawRayDeg: 13.5, flexDeg: -0.4, sigmaYawDeg: 2.4, kneeXpx: 1410 },
@@ -62,7 +64,6 @@ describe('Pose v3 ray-to-cabin geometry (film_geometry parity)', () => {
     assert.equal(ordinaryNoSid.geometryKind, 'ordinary');
     assert.equal(ordinaryNoSid.assumedSid, true);
     assert.ok(ordinaryNoSid.bandDeg > 5.4 && ordinaryNoSid.bandDeg < 5.7);
-    assert.equal(ordinaryNoSid.caution, true);
   });
 });
 
@@ -86,5 +87,40 @@ describe('Pose v3 256 x 256 knee crop sampling', () => {
     for (let c = 0; c < 256; c += 17) {
       assertClose(unmirrored[128 * 256 + c], mirrored[128 * 256 + (255 - c)], 6);
     }
+  });
+
+  it('batches five +/- 3 mm shifted knee crops before mirroring and averages model outputs', () => {
+    const w = 640, h = 800;
+    const film = new Float32Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        film[y * w + x] = 0.1 + 0.5 * (x / (w - 1)) + 0.3 * (y / (h - 1));
+      }
+    }
+    const area = POSE_V3.size * POSE_V3.size;
+    const mm: readonly [number, number] = [0.5, 0.5];
+    const knee: [number, number] = [320, 360];
+    for (const mirror of [false, true]) {
+      const batch = samplePoseKneeCrops5(film, w, h, knee, mm, mirror);
+      assert.equal(batch.length, POSE_V3_SHIFTS_MM.length * area);
+      for (let i = 0; i < POSE_V3_SHIFTS_MM.length; i++) {
+        const [dxMm, dyMm] = POSE_V3_SHIFTS_MM[i];
+        const expected = samplePoseKneeCrop(film, w, h, [knee[0] + dxMm / mm[0], knee[1] + dyMm / mm[1]], mm, mirror);
+        assert.deepEqual(batch.subarray(i * area, (i + 1) * area), expected);
+      }
+    }
+
+    const averaged = averagePoseV3Outputs(
+      new Float32Array([4, 1, 6, 2, 5, 3, 2, 0, 8, 4]),
+      new Float32Array([2.0, 1.0, 2.5, 1.0, 3.0, 1.0, 2.5, 1.0, 5.0, 1.0]),
+      5,
+      580,
+    );
+    assert.ok(averaged);
+    assertClose(averaged.yawRayDeg, 5.0, 9);
+    assertClose(averaged.flexDeg, 2.0, 9);
+    assertClose(averaged.sigmaYawDeg, 3.0, 9);
+    assert.equal(averaged.kneeXpx, 580);
+    assert.equal(averagePoseV3Outputs(new Float32Array([1, NaN, 2, 3]), undefined, 2, 500), undefined);
   });
 });

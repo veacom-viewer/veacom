@@ -3,7 +3,7 @@
 // with its unit, status ('cited' or 'proposal'), published citation and DOI (when cited), and honest verification
 // record. All physiological guardrails are surgeon-editable in the interface and via the headless CLI JSON.
 
-export const AUTOPLAN_RULES_VERSION = '2026-11-28.v4';
+export const AUTOPLAN_RULES_VERSION = '2026-11-29.v5';
 
 export type RuleStatus = 'cited' | 'proposal';
 
@@ -320,24 +320,39 @@ export const AUTOPLAN_RULE_SPECS = {
     source: 'Proposal for the surgeons: approximate cortical hinge bridge inset to reduce opposite-cortex fracture risk',
     verifiedBy: PROPOSAL_RECORD,
   },
-  tibiaHalfSpanRatio: {
-    value: 0.36, unit: 'ratio', status: 'proposal',
-    source: 'Proposal for the surgeons: assumed tibial metaphyseal half-width as a fraction of plateau width (approximate until cortices are marked)',
+  tibiaOpenSpanRatio: {
+    value: 0.48, unit: 'ratio', status: 'proposal',
+    source: 'Proposal for the surgeons (fitted on 107 Mendeley development limbs at 0.1445 mm/px ruler scale, no floor): medial tibial cortex offset from detected plateau midpoint at medial cut level as a fraction of detected plateau span (approximate until cortices are marked)',
     verifiedBy: PROPOSAL_RECORD,
   },
-  femurHalfSpanRatio: {
-    value: 0.34, unit: 'ratio', status: 'proposal',
-    source: 'Proposal for the surgeons: assumed femoral supracondylar half-width as a fraction of condylar width (approximate until cortices are marked)',
+  tibiaHingeSpanRatio: {
+    value: 0.8, unit: 'ratio', status: 'proposal',
+    source: 'Proposal for the surgeons (fitted on 107 Mendeley development limbs at 0.1445 mm/px ruler scale, no floor): lateral tibial cortex offset from detected plateau midpoint at hinge level as a fraction of detected plateau span, before hinge inset (approximate until cortices are marked)',
     verifiedBy: PROPOSAL_RECORD,
   },
-  minHalfSpanMm: {
-    value: 20, unit: 'mm', status: 'proposal',
-    source: 'Proposal for the surgeons: lower bound on assumed metaphyseal half-width in millimetres',
+  femurLateralWedgeSpanRatio: {
+    value: 0.7, unit: 'ratio', status: 'proposal',
+    source: 'Proposal for the surgeons (fitted on 107 Mendeley development limbs at 0.1445 mm/px ruler scale, no floor): lateral femoral cortex offset from detected condyle midpoint at wedge level as a fraction of detected condyle span (approximate until cortices are marked)',
+    verifiedBy: PROPOSAL_RECORD,
+  },
+  femurMedialWedgeSpanRatio: {
+    value: 0.84, unit: 'ratio', status: 'proposal',
+    source: 'Proposal for the surgeons (fitted on 107 Mendeley development limbs at 0.1445 mm/px ruler scale, no floor): medial femoral cortex offset from detected condyle midpoint at wedge level as a fraction of detected condyle span (approximate until cortices are marked)',
+    verifiedBy: PROPOSAL_RECORD,
+  },
+  femurLateralHingeSpanRatio: {
+    value: 0.81, unit: 'ratio', status: 'proposal',
+    source: 'Proposal for the surgeons (fitted on 107 Mendeley development limbs at 0.1445 mm/px ruler scale, no floor): lateral femoral cortex offset from detected condyle midpoint at hinge level as a fraction of detected condyle span, before hinge inset (approximate until cortices are marked)',
+    verifiedBy: PROPOSAL_RECORD,
+  },
+  femurMedialHingeSpanRatio: {
+    value: 0.86, unit: 'ratio', status: 'proposal',
+    source: 'Proposal for the surgeons (fitted on 107 Mendeley development limbs at 0.1445 mm/px ruler scale, no floor): medial femoral cortex offset from detected condyle midpoint at hinge level as a fraction of detected condyle span, before hinge inset (approximate until cortices are marked)',
     verifiedBy: PROPOSAL_RECORD,
   },
   hingeInsetMaxRatio: {
-    value: 0.2, unit: 'ratio', status: 'proposal',
-    source: 'Proposal for the surgeons: maximum hinge inset as a fraction of assumed metaphyseal half-width',
+    value: 0.25, unit: 'ratio', status: 'proposal',
+    source: 'Proposal for the surgeons: maximum hinge inset as a fraction of hinge-side assumed cortex span so degenerate narrow lines cannot cross the midline',
     verifiedBy: PROPOSAL_RECORD,
   },
   cortexDropMaxBoneRatio: {

@@ -34,6 +34,7 @@ function syntheticLeg(params: {
   mLDFA?: number;
   MPTA?: number;
   jlca?: number;
+  jointHalf?: number;
   spacing?: readonly [number, number] | null;
 } = {}): LegInput {
   const side = params.side ?? 'R';
@@ -68,7 +69,7 @@ function syntheticLeg(params: {
   const platMed = [rotate(tUnit, MPTA), rotate(tUnit, -MPTA)].find(v => v[0] * latSign < 0)!;
   const platLat: Point = [-platMed[0], -platMed[1]];
 
-  const halfW = 38;
+  const halfW = params.jointHalf ?? 38;
   const fLat: Point = [K[0] + halfW * condLat[0], K[1] + halfW * condLat[1]];
   const fMed: Point = [K[0] - halfW * condLat[0], K[1] - halfW * condLat[1]];
   const tKnee: Point = [K[0], K[1] + 8];
@@ -701,5 +702,50 @@ describe('AO / Paley automated osteotomy planner', () => {
     assert.equal(listed.kneeCentreConvention.convention, 'intercondylar_notch_top');
     assert.ok(Array.isArray(listed.originStrategyOrder?.femur) && listed.originStrategyOrder.femur[0] === 'dfo');
     assert.ok(Array.isArray(listed.wblPresets) && listed.wblPresets.length >= 4);
+  });
+
+  it('scales tibial and femoral cut widths from joint span with no 20 mm floor and clears wedgeApproximate on cortex drag', () => {
+    const planFor = (input: LegInput) => {
+      const leg = measureLeg(input);
+      return autoPlanOsteotomy(input, leg, coras(leg, input.mmPerPixel, input.lateral), { targetWblPercent: 62.5 });
+    };
+    const narrow = syntheticLeg({ mLDFA: 94, MPTA: 81, jlca: 0, jointHalf: 18 }); // 36 mm span
+    const wide = syntheticLeg({ mLDFA: 94, MPTA: 81, jlca: 0, jointHalf: 28 }); // 56 mm span
+    const planNarrow = planFor(narrow);
+    const planWide = planFor(wide);
+    const htoNarrow = planNarrow.candidates.find(c => c.id === 'hto')!;
+    const htoWide = planWide.candidates.find(c => c.id === 'hto')!;
+    const dfoNarrow = planNarrow.candidates.find(c => c.id === 'dfo')!;
+    const dfoWide = planWide.candidates.find(c => c.id === 'dfo')!;
+
+    // Expected horizontal spans without a 20 mm floor:
+    // tibia: (0.48 + 0.80) * span - 6, vertical delta 21 mm; femur (varus -> valgus): (0.70 + 0.86) * span - 6, vertical delta 16 mm.
+    assertClose(htoNarrow.simulation.cuts[0].boneWidth, Math.hypot((0.48 + 0.80) * 36 - 6, 21), 1);
+    assertClose(htoWide.simulation.cuts[0].boneWidth, Math.hypot((0.48 + 0.80) * 56 - 6, 21), 1);
+    assert.ok(htoWide.simulation.cuts[0].boneWidth > htoNarrow.simulation.cuts[0].boneWidth + 20);
+    assertClose(dfoNarrow.simulation.cuts[0].boneWidth, Math.hypot((0.70 + 0.86) * 36 - 6, 16), 1);
+    assertClose(dfoWide.simulation.cuts[0].boneWidth, Math.hypot((0.70 + 0.86) * 56 - 6, 16), 1);
+    assert.ok(dfoWide.simulation.cuts[0].boneWidth > dfoNarrow.simulation.cuts[0].boneWidth + 25);
+
+    // Valgus femur (varus correction -> medial wedge, lateral hinge): (0.84 + 0.81) * span - 6, vertical delta 16 mm.
+    const valgusFemur = syntheticLeg({ mLDFA: 80, MPTA: 88, jlca: 0, jointHalf: 24 }); // 48 mm span
+    const dfoValgus = autoPlanOsteotomy(valgusFemur, measureLeg(valgusFemur), coras(measureLeg(valgusFemur), valgusFemur.mmPerPixel, valgusFemur.lateral), { targetWblPercent: 50 })
+      .candidates.find(c => c.id === 'dfo')!;
+    assertClose(dfoValgus.simulation.cuts[0].boneWidth, Math.hypot((0.84 + 0.81) * 48 - 6, 16), 1);
+
+    // Auto-planned cuts carry wedgeApproximate: true until the reader moves a cut end or hinge handle.
+    assert.equal(htoWide.cuts[0].wedgeApproximate, true);
+    assert.equal(dfoWide.cuts[0].wedgeApproximate, true);
+    const plan = newPlan('R');
+    const film: FilmPlans = {
+      seriesId: 's1', frame: 0, sopInstanceUid: '1.2.3', frameNumber: 1,
+      plans: [plan], active: plan.id, marker: null,
+    };
+    const applied = applyAutoPlan(film, htoWide.cuts);
+    assert.equal(activePlan(applied).osteotomies[0].wedgeApproximate, true);
+    const draggedEnd = moveHandle(applied, { kind: 'cut', cutIndex: 0, index: 0 }, [210, 560]);
+    assert.equal(activePlan(draggedEnd).osteotomies[0].wedgeApproximate, undefined);
+    const draggedHinge = moveHandle(applied, { kind: 'hinge', cutIndex: 0 }, [160, 540]);
+    assert.equal(activePlan(draggedHinge).osteotomies[0].wedgeApproximate, undefined);
   });
 });

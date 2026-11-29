@@ -599,7 +599,7 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
             {gaugeTicks.map(([t1, t2], idx) => <line key={idx} x1={t1[0]} y1={t1[1]} x2={t2[0]} y2={t2[1]} stroke={COLOUR.guide} strokeWidth={1.1} />)}
             {/* Place bone width beside the hinge (opposite the opening HUD chip) so labels never collide. */}
             <text x={hxS - outDir[0] * 12} y={hyS + 4} textAnchor={outDir[0] >= 0 ? 'end' : 'start'} fill={COLOUR.guide} fontSize={11} fontWeight={600} stroke="#000" strokeWidth={2.5} paintOrder="stroke">
-              {t('deformity.guideWidth', { value: `${cutSim.boneWidth.toFixed(0)} ${leg.unit}` })}
+              {t('deformity.guideWidth', { value: `${cutSim.osteotomy.wedgeApproximate ? '≈' : ''}${cutSim.boneWidth.toFixed(0)} ${leg.unit}` })}
             </text>
           </>}
         </g>;
@@ -616,10 +616,14 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
     if (!hasAngle && !hasShift && !(isSelected && dragKind !== null)) return null;
     const prefix = cuts.length > 1 ? `${t(`deformity.bone.${o.bone}` as const)} · ` : '';
     const wedgeKind = cutSim.wedge ?? o.wedge;
+    const approx = o.wedgeApproximate ? '≈' : '';
     const primary = hasAngle
-      ? `${prefix}${o.degrees.toFixed(1)}° ${t(o.direction === 'valgus' ? 'deformity.valgus' : 'deformity.varus')} · ${cutSim.wedgeHeight.toFixed(1)} ${leg.unit} ${t(wedgeKind === 'opening' ? 'deformity.hud.opening' : 'deformity.hud.closing')}`
+      ? `${prefix}${o.degrees.toFixed(1)}° ${t(o.direction === 'valgus' ? 'deformity.valgus' : 'deformity.varus')} · ${approx}${cutSim.wedgeHeight.toFixed(1)} ${leg.unit} ${t(wedgeKind === 'opening' ? 'deformity.hud.opening' : 'deformity.hud.closing')}`
       : `${prefix}0.0°`;
     const lines = [primary];
+    if (hasAngle && o.wedgeApproximate) {
+      lines.push(t('deformity.hud.markCortices'));
+    }
     const rule = plan.rules[cutSim.index];
     if (rule) {
       lines.push(rule.rule === 3

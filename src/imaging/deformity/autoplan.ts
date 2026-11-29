@@ -512,13 +512,14 @@ function buildTibialCut(
   const medialEdge = dot(sub(p1, p0), frame.lateral) >= 0 ? p0 : p1;
   const lateralEdge = medialEdge === p0 ? p1 : p0;
   const plateauMid = midpoint(medialEdge, lateralEdge);
-  const halfSpan = Math.max(frame.jointWidth * rules.tibiaHalfSpanRatio, rules.minHalfSpanMm * frame.k);
-  const hingeInset = Math.min(rules.hingeInsetMm * frame.k, halfSpan * rules.hingeInsetMaxRatio);
+  const openSpan = frame.jointWidth * rules.tibiaOpenSpanRatio;
+  const hingeOuterSpan = frame.jointWidth * rules.tibiaHingeSpanRatio;
+  const hingeInset = Math.min(rules.hingeInsetMm * frame.k, hingeOuterSpan * rules.hingeInsetMaxRatio);
   const medialDrop = Math.min(rules.tibiaMedialDropMm * frame.k, frame.boneLen * rules.cortexDropMaxBoneRatio);
   const lateralDrop = Math.min(rules.tibiaLateralDropMm * frame.k, frame.boneLen * rules.tibiaHingeDropMaxBoneRatio);
 
-  const medialCortex = add(add(plateauMid, scale(frame.lateral, -halfSpan)), scale(frame.axis, medialDrop));
-  const lateralHinge = add(add(plateauMid, scale(frame.lateral, halfSpan - hingeInset)), scale(frame.axis, lateralDrop));
+  const medialCortex = add(add(plateauMid, scale(frame.lateral, -openSpan)), scale(frame.axis, medialDrop));
+  const lateralHinge = add(add(plateauMid, scale(frame.lateral, hingeOuterSpan - hingeInset)), scale(frame.axis, lateralDrop));
   const cut: [Point, Point] = [toImage(medialCortex, mm), toImage(lateralHinge, mm)];
   const hinge = cut[1];
   const fragment = fragmentFor(cut, 'tibia', leg, mm);
@@ -527,6 +528,7 @@ function buildTibialCut(
     bone: 'tibia', cut, hinge,
     wedge: direction === 'valgus' ? 'opening' : 'closing',
     degrees: 0, direction, shiftLateral: 0, shiftDistal: 0, lengthen: 0, fragment,
+    wedgeApproximate: true,
   };
 }
 
@@ -541,8 +543,6 @@ function buildFemoralCut(
   const mm = input.mmPerPixel;
   const p0 = toPlane(leg.femoralLine[0], mm), p1 = toPlane(leg.femoralLine[1], mm);
   const condyleMid = midpoint(p0, p1);
-  const halfSpan = Math.max(frame.jointWidth * rules.femurHalfSpanRatio, rules.minHalfSpanMm * frame.k);
-  const hingeInset = Math.min(rules.hingeInsetMm * frame.k, halfSpan * rules.hingeInsetMaxRatio);
   const cortexRise = Math.min(rules.femurCortexRiseMm * frame.k, frame.boneLen * rules.cortexDropMaxBoneRatio);
   const hingeRise = Math.min(rules.femurHingeRiseMm * frame.k, frame.boneLen * rules.femurHingeRiseMaxBoneRatio);
   const prox = scale(frame.axis, -1);
@@ -550,8 +550,11 @@ function buildFemoralCut(
   const isValgusCorrection = direction === 'valgus';
   const openSide = isValgusCorrection ? 1 : -1;
   const hingeSide = -openSide;
-  const cortexPt = add(add(condyleMid, scale(frame.lateral, openSide * halfSpan)), scale(prox, cortexRise));
-  const hingePt = add(add(condyleMid, scale(frame.lateral, hingeSide * (halfSpan - hingeInset))), scale(prox, hingeRise));
+  const openOuterSpan = frame.jointWidth * (isValgusCorrection ? rules.femurLateralWedgeSpanRatio : rules.femurMedialWedgeSpanRatio);
+  const hingeOuterSpan = frame.jointWidth * (isValgusCorrection ? rules.femurMedialHingeSpanRatio : rules.femurLateralHingeSpanRatio);
+  const hingeInset = Math.min(rules.hingeInsetMm * frame.k, hingeOuterSpan * rules.hingeInsetMaxRatio);
+  const cortexPt = add(add(condyleMid, scale(frame.lateral, openSide * openOuterSpan)), scale(prox, cortexRise));
+  const hingePt = add(add(condyleMid, scale(frame.lateral, hingeSide * (hingeOuterSpan - hingeInset))), scale(prox, hingeRise));
   const cut: [Point, Point] = [toImage(cortexPt, mm), toImage(hingePt, mm)];
   const hinge = cut[1];
   const fragment = fragmentFor(cut, 'femur', leg, mm);
@@ -559,6 +562,7 @@ function buildFemoralCut(
   return {
     bone: 'femur', cut, hinge, wedge: 'closing',
     degrees: 0, direction, shiftLateral: 0, shiftDistal: 0, lengthen: 0, fragment,
+    wedgeApproximate: true,
   };
 }
 

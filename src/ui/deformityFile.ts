@@ -74,6 +74,7 @@ function serializeOsteotomy(o: Osteotomy): SerializedOsteotomy {
     wedge: o.wedge, degrees: o.degrees, direction: o.direction,
     shiftLateral: o.shiftLateral, shiftDistal: o.shiftDistal, lengthen: o.lengthen,
     fragment: o.fragment.map(p => [p[0], p[1]]),
+    ...(o.wedgeApproximate ? { wedgeApproximate: true } : {}),
   };
 }
 
@@ -159,6 +160,7 @@ export async function parsePlanFile(text: string, film: FilmPlans, frame: Series
       id: newCutId(), bone: o.bone, cut: [cut[0], cut[1]], hinge, wedge: o.wedge,
       degrees: Math.abs(o.degrees as number), direction: o.direction,
       shiftLateral: o.shiftLateral as number, shiftDistal: o.shiftDistal as number, lengthen: o.lengthen as number, fragment,
+      ...(o.wedgeApproximate === true ? { wedgeApproximate: true } : {}),
     };
   };
   const text64 = (s: unknown) => typeof s === 'string' ? s.slice(0, 64) : '';

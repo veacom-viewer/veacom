@@ -436,7 +436,12 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
             undefined,
             cutRule && unchecked.has(CORA_KEY[o.bone]) ? t('deformity.uncheckedShort') : undefined,
           ]);
-          cutRows.push([wedgeLabel, `${cutSim.wedgeHeight.toFixed(1)} ${leg.unit}${leg.unit === 'mm' && tag ? ` · ${tag}` : ''}`]);
+          cutRows.push([
+            wedgeLabel,
+            `${o.wedgeApproximate ? '≈' : ''}${cutSim.wedgeHeight.toFixed(1)} ${leg.unit}${leg.unit === 'mm' && tag ? ` · ${tag}` : ''}`,
+            undefined,
+            o.wedgeApproximate ? t('deformity.wedgeApproxShort') : undefined,
+          ]);
           if (o.shiftLateral !== 0 || o.shiftDistal !== 0 || o.lengthen !== 0) {
             const shiftLabel = multi ? t('deformity.report.shiftNumber', { number: orderIdx + 1 }) : t('deformity.report.shift');
             const shiftParts = [
@@ -661,8 +666,6 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
         </p>}
         {autoplan.jlcaWarningDeg !== null && <p className="deformity-caution" role="note" data-testid="deformity-autoplan-jlca-warn">
           {t('deformity.autoplan.jlcaWarn', { angle: autoplan.jlcaWarningDeg.toFixed(1) })}</p>}
-        {plan.pose?.caution && <p className="deformity-caution" role="note" data-testid="deformity-autoplan-pose-warn">
-          {t('deformity.pose.autoplanCaution', { angle: Math.abs(plan.pose.yawCabinDeg).toFixed(1) })}</p>}
         {leg.values.JLCA.value !== null && Math.abs(leg.values.JLCA.value) > autoplan.rules.jlcaNormalMax && <label className="deformity-check">
           <input type="checkbox" data-action="deformity-autoplan-jlca" checked={compensateJlca} onChange={event => setCompensateJlca(event.target.checked)} />
           {t('deformity.autoplan.jlcaComp', {
@@ -752,8 +755,8 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
                   <th scope="row">{t('deformity.autoplan.compare.wedge')}</th>
                   {autoplan.candidates.map(cand => <td key={cand.id}>
                     {cand.postSigma?.wedge !== null && cand.postSigma?.wedge !== undefined
-                      ? `~${cand.totalWedge.toFixed(1)}±${cand.postSigma.wedge.toFixed(1)} ${leg.unit}`
-                      : `~${cand.totalWedge.toFixed(1)} ${leg.unit}`}
+                      ? `≈${cand.totalWedge.toFixed(1)}±${cand.postSigma.wedge.toFixed(1)} ${leg.unit}`
+                      : `≈${cand.totalWedge.toFixed(1)} ${leg.unit}`}
                   </td>)}
                 </tr>
                 <tr>
@@ -897,10 +900,13 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
         {simulated && !state.editCutout && !placing && <p className="deformity-note">{t('deformity.canvasHint')}</p>}
         {selectedSim?.wedge && selectedSim.wedge !== osteotomy.wedge && <p className="deformity-caution" role="note" data-testid="deformity-wedge-mismatch">
           {t(selectedSim.wedge === 'opening' ? 'deformity.wedgeIsOpening' : 'deformity.wedgeIsClosing')}</p>}
-        {selectedSim && view.simulation && <p className="deformity-fit" data-testid="deformity-wedge" data-wedge={selectedSim.wedgeHeight}>
-          {t('deformity.wedgeHeight', { height: selectedSim.wedgeHeight.toFixed(1), unit: leg.unit })}
+        {selectedSim && view.simulation && <p className="deformity-fit" data-testid="deformity-wedge"
+          data-wedge={selectedSim.wedgeHeight} data-approximate={osteotomy.wedgeApproximate || undefined}>
+          {t(osteotomy.wedgeApproximate ? 'deformity.wedgeHeightApprox' : 'deformity.wedgeHeight', { height: selectedSim.wedgeHeight.toFixed(1), unit: leg.unit })}
           {view.simulation.lengthChange !== null ? ` · ${t('deformity.lengthChange', { change: `${view.simulation.lengthChange >= 0 ? '+' : ''}${view.simulation.lengthChange.toFixed(1)}`, unit: leg.unit })}` : ''}
           {leg.unit === 'mm' && tag ? ` · ${tag}` : ''}</p>}
+        {selectedSim && osteotomy.wedgeApproximate && <p className="deformity-caution" role="note" data-testid="deformity-wedge-approx">
+          {t('deformity.wedgeApproxPrompt')}</p>}
         {selectedRule && <p className="deformity-fit" data-testid="deformity-rule" data-rule={selectedRule.rule} data-translation={selectedRule.translation}>{t('deformity.rule', { rule: selectedRule.rule })}{selectedRule.rule === 3 ? ` · ${t('deformity.ruleTranslation', { offset: selectedRule.offset.toFixed(1), translation: selectedRule.translation.toFixed(1), unit: leg.unit })}` : ''}
           {unchecked.has(CORA_KEY[osteotomy.bone]) && <span className="deformity-caution" data-unchecked-value> · {t('deformity.uncheckedShort')}</span>}</p>}
         {cuts.length > 1 && view.simulation && <table className="deformity-values deformity-cut-summary" data-testid="deformity-cut-summary">
@@ -910,7 +916,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
             return <tr key={o.id ?? cutSim.index} data-cut-index={cutSim.index} className={cutSim.index === selectedCut ? 'is-selected' : ''}>
               <th scope="row">{`${orderPos + 1}. ${t(`deformity.bone.${o.bone}` as MessageKey)}`}</th>
               <td>{`${o.degrees.toFixed(1)}° ${t(o.direction === 'valgus' ? 'deformity.valgus' : 'deformity.varus')}`}</td>
-              <td>{`${cutSim.wedgeHeight.toFixed(1)} ${leg.unit}${cutRule ? ` · ${t('deformity.ruleShort', { rule: cutRule.rule })}` : ''}`}</td>
+              <td>{`${o.wedgeApproximate ? '≈' : ''}${cutSim.wedgeHeight.toFixed(1)} ${leg.unit}${cutRule ? ` · ${t('deformity.ruleShort', { rule: cutRule.rule })}` : ''}`}</td>
             </tr>;
           })}</tbody>
         </table>}
@@ -1021,8 +1027,8 @@ function PoseV3Card({ pose, t }: { pose: KneePoseV3; t: Translator }) {
       : t('deformity.pose.geometrySid', { distance: Math.round(pose.sourceDistanceMm) });
   return <>
     <h3>{t('deformity.pose.title')}</h3>
-    <div className={`deformity-pose${pose.caution ? ' is-caution' : ''}`} data-testid="deformity-pose"
-      data-yaw-cabin={pose.yawCabinDeg.toFixed(2)} data-yaw-ray={pose.yawRayDeg.toFixed(2)} data-caution={pose.caution || undefined}>
+    <div className="deformity-pose" data-testid="deformity-pose"
+      data-yaw-cabin={pose.yawCabinDeg.toFixed(2)} data-yaw-ray={pose.yawRayDeg.toFixed(2)}>
       <div className="deformity-pose-head">
         <div>
           <div className="deformity-pose-value">
@@ -1031,13 +1037,9 @@ function PoseV3Card({ pose, t }: { pose: KneePoseV3; t: Translator }) {
           </div>
           <span className="deformity-pose-sub">{t('deformity.pose.cabin')}</span>
         </div>
-        <span className={`deformity-badge ${pose.caution ? 'is-warn' : 'is-ok'}`}>
-          {t(pose.caution ? 'deformity.pose.cautionBadge' : 'deformity.pose.okBadge')}
-        </span>
       </div>
       <div className="deformity-pose-gauge" aria-hidden="true">
         <div className="deformity-pose-track">
-          <div className="deformity-pose-zone" />
           <div className="deformity-pose-zero" />
           <div className="deformity-pose-range" style={{ left: `${lowPct}%`, width: `${Math.max(1, highPct - lowPct)}%` }} />
           <div className="deformity-pose-pin" style={{ left: `${pinPct}%` }} />
@@ -1053,20 +1055,17 @@ function PoseV3Card({ pose, t }: { pose: KneePoseV3; t: Translator }) {
           <dt>{t('deformity.pose.ray')}</dt>
           <dd>{poseAngleText(pose.yawRayDeg, t)}</dd>
         </div>
-        <div>
+        <div title={t('deformity.pose.beamNote')}>
           <dt>{t('deformity.pose.obliquity')}</dt>
           <dd>{`${pose.obliquityDeg >= 0 ? '+' : '−'}${Math.abs(pose.obliquityDeg).toFixed(1)}°`} <span className="deformity-pose-sub">· {geometryLabel}</span></dd>
         </div>
       </dl>
-      {pose.caution && <p className="deformity-caution" role="note" data-testid="deformity-pose-caution">
-        {t('deformity.pose.cautionText', { angle: Math.abs(pose.yawCabinDeg).toFixed(1) })}
-      </p>}
       <p className="deformity-note deformity-research-note" role="note" data-testid="deformity-pose-disclosure">
         {t('deformity.pose.disclosure')}
       </p>
-      {pose.geometryKind === 'ordinary' && <p className="deformity-note deformity-research-note">
-        {t('deformity.pose.stitchedNote')}
-      </p>}
+      <p className="deformity-note deformity-research-note">
+        {t('deformity.pose.beamNote')}
+      </p>
     </div>
   </>;
 }

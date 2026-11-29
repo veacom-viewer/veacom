@@ -7,7 +7,7 @@ import runtimeBinary from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 import type { PixelArray } from '../../model';
 import { ownScript } from '../../web/trusted-types';
 import { CROP_KINDS, CROP_TYPE_ID, STAGE_A, STAGE_B, cropCentre, decodeStageA, readStageB, sampleCrop, stageACanvas, windowed, type Anchors, type ChannelPoint, type Channel, type ImageLeg } from './suggest';
-import { POSE_V3, samplePoseKneeCrop, type RawPoseV3 } from './poseV3';
+import { POSE_V3, POSE_V3_SHIFTS_MM, averagePoseV3Outputs, samplePoseKneeCrops5, type RawPoseV3 } from './poseV3';
 
 export interface SuggestRequest {
   id: number;
@@ -68,18 +68,12 @@ async function suggest(request: SuggestRequest): Promise<SuggestReply> {
   if (poseSession) {
     const knee = channels.kneeCentre?.point ?? anchors.knee;
     if (knee.every(Number.isFinite)) {
-      const kneeCrop = samplePoseKneeCrop(film, columns, rows, knee, mm, mirror);
-      const poseOut = await poseSession.run({ knee_image: new ort.Tensor('float32', kneeCrop, [1, 1, POSE_V3.size, POSE_V3.size]) });
+      const count = POSE_V3_SHIFTS_MM.length;
+      const kneeBatch = samplePoseKneeCrops5(film, columns, rows, knee, mm, mirror);
+      const poseOut = await poseSession.run({ knee_image: new ort.Tensor('float32', kneeBatch, [count, 1, POSE_V3.size, POSE_V3.size]) });
       const deg = Object.hasOwn(poseOut, 'pose_deg') ? (poseOut.pose_deg.data as Float32Array) : undefined;
       const sigma = Object.hasOwn(poseOut, 'pose_sigma') ? (poseOut.pose_sigma.data as Float32Array) : undefined;
-      if (deg && deg.length >= 2 && Number.isFinite(deg[0]) && Number.isFinite(deg[1])) {
-        pose = {
-          yawRayDeg: deg[0],
-          flexDeg: deg[1],
-          sigmaYawDeg: sigma && sigma.length >= 1 && Number.isFinite(sigma[0]) ? sigma[0] : POSE_V3.eosDevBandDeg / 1.645,
-          kneeXpx: knee[0],
-        };
-      }
+      if (deg) pose = averagePoseV3Outputs(deg, sigma, count, knee[0]);
       poseTime = lap();
     }
   }

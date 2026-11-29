@@ -30,6 +30,8 @@ export interface Osteotomy {
   shiftLateral: number; shiftDistal: number; lengthen: number;
   /** The fragment, in image pixels. */
   fragment: Point[];
+  /** True while cut ends come from assumed cortex spans rather than cortices marked or dragged on the film. */
+  wedgeApproximate?: boolean;
 }
 
 /** The bone's distal direction on the plane: hip to knee for the femur, knee to ankle for the tibia. */
@@ -450,7 +452,7 @@ export function coraCut(
   const fragment = fragmentFor(cut, cora.bone, leg, mm);
   if (!fragment) return null;
   const degrees = Number(exactDegrees.toFixed(1));
-  return { bone: cora.bone, cut, hinge, wedge, degrees, direction, shiftLateral: 0, shiftDistal: 0, lengthen: 0, fragment };
+  return { bone: cora.bone, cut, hinge, wedge, degrees, direction, shiftLateral: 0, shiftDistal: 0, lengthen: 0, fragment, wedgeApproximate: true };
 }
 
 /** Inserts a vertex into a fragment polygon after `edgeIndex`, up to `MAX_FRAGMENT_POINTS`. */
