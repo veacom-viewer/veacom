@@ -54,6 +54,7 @@ interface DirectLegJson {
   points: Record<string, Array<[number, number]>>;
   sigmaMm?: Record<string, [number, number]>;
   uncheckedLandmarks?: string[];
+  plateauRimExtensionSpanRatio?: number;
   options?: AutoPlanOptions;
 }
 
@@ -108,6 +109,15 @@ function parseInput(payload: unknown, planIndexOverride?: number): { input: LegI
   if (!payload || typeof payload !== 'object') throw new Error('Input JSON must be an object.');
   const obj = payload as PlanFileLike & DirectLegJson;
 
+  const parsePlateauRatio = (value: unknown): number | undefined => {
+    if (value === undefined) return undefined;
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+      throw new Error('Invalid plateauRimExtensionSpanRatio: expected a non-negative finite number.');
+    }
+    return value;
+  };
+  const inputPlateauRatio = parsePlateauRatio(obj.plateauRimExtensionSpanRatio);
+
   // Format 1: saved `veacom.deformity-plan` v1 file
   if (obj.schema === 'veacom.deformity-plan' && Array.isArray(obj.plans)) {
     const idx = planIndexOverride ?? obj.active ?? 0;
@@ -135,7 +145,16 @@ function parseInput(payload: unknown, planIndexOverride?: number): { input: LegI
       ...(Object.keys(sigmaMm).length ? { sigmaMm: { ...sigmaMm, ...obj.options?.sigmaMm } } : {}),
       ...(mergedUnchecked ? { uncheckedLandmarks: mergedUnchecked } : {}),
     };
-    return { input: { side: plan.side, points, mmPerPixel: mm, lateral }, options: opts };
+    return {
+      input: {
+        side: plan.side,
+        points,
+        mmPerPixel: mm,
+        lateral,
+        ...(inputPlateauRatio !== undefined ? { plateauRimExtensionSpanRatio: inputPlateauRatio } : {}),
+      },
+      options: opts,
+    };
   }
 
   // Format 2: direct leg JSON
@@ -153,10 +172,19 @@ function parseInput(payload: unknown, planIndexOverride?: number): { input: LegI
     ...(sigmaMm ? { sigmaMm: { ...sigmaMm, ...obj.options?.sigmaMm } } : {}),
     ...(mergedUnchecked ? { uncheckedLandmarks: mergedUnchecked } : {}),
   };
-  return { input: { side: obj.side, points, mmPerPixel: mm, lateral }, options };
+  return {
+    input: {
+      side: obj.side,
+      points,
+      mmPerPixel: mm,
+      lateral,
+      ...(inputPlateauRatio !== undefined ? { plateauRimExtensionSpanRatio: inputPlateauRatio } : {}),
+    },
+    options,
+  };
 }
 
-function parseNumericRecord<T extends Record<string, number>>(raw: unknown, label: string): Partial<T> {
+function parseNumericRecord<T extends object>(raw: unknown, label: string): Partial<T> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new Error(`Invalid ${label} JSON: expected an object of numeric overrides.`);
   }

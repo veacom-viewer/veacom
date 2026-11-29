@@ -703,12 +703,18 @@ describe('AO / Paley automated osteotomy planner', () => {
     assert.equal(out2.autoplan.limits.jloMax, 8);
     assert.equal(out2.autoplan.candidates.find((c: { id: string }) => c.id === 'hto').feasible, true);
 
-    // 2b. CLI measurements.WBL moves with plateauRimExtensionSpanRatio (default 0.46 vs forced 0) while HTO cut width stays constant.
+    // 2b. CLI measurements.WBL moves with plateauRimExtensionSpanRatio (default 0.46 vs forced 0 or JSON input 0) while HTO cut width stays constant.
     const outRaw = JSON.parse(execFileSync(process.execPath, [cli, '-', '--target-wbl', '62.5', '--rules', '{"plateauRimExtensionSpanRatio":0}'], {
       input: JSON.stringify(directPayload),
       encoding: 'utf8',
     }));
+    const outInputZero = JSON.parse(execFileSync(process.execPath, [cli, '-', '--target-wbl', '62.5'], {
+      input: JSON.stringify({ ...directPayload, plateauRimExtensionSpanRatio: 0 }),
+      encoding: 'utf8',
+    }));
     assert.ok(out1.measurements.WBL.value > outRaw.measurements.WBL.value + 5);
+    assertClose(outInputZero.measurements.WBL.value, outRaw.measurements.WBL.value, 6);
+    assert.equal(outInputZero.autoplan.rules.plateauRimExtensionSpanRatio, 0);
     assertClose(
       out1.autoplan.candidates.find((c: { id: string }) => c.id === 'hto').cuts[0].boneWidth,
       outRaw.autoplan.candidates.find((c: { id: string }) => c.id === 'hto').cuts[0].boneWidth,
