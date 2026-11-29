@@ -180,6 +180,12 @@ function withoutSuggestion(plan: LegPlan, name: LandmarkName): LegPlan {
   } : undefined };
 }
 
+const TIBIAL_SNAP_SOURCES = ['tibialPlateauMedial', 'tibialPlateauLateral', 'ankleCentre'] as const;
+const TIBIAL_SNAP_LANDMARKS: ReadonlySet<LandmarkName> = new Set(TIBIAL_SNAP_SOURCES);
+function withoutTibialCortices(plan: LegPlan, name: LandmarkName): TibialCortexSnap | undefined {
+  return TIBIAL_SNAP_LANDMARKS.has(name) ? undefined : plan.tibialCortices;
+}
+
 /** The model's suggestions put on the active plan, for the landmarks it has not placed: they replace earlier ones,
  * and each suggested landmark is marked as shown (the plan file's suggestionShown). `unchecked` names the landmarks
  * whose model channels have no check on real films. */
@@ -195,8 +201,8 @@ export function withSuggestions(
   const plan = activePlan(film);
   const names = LANDMARKS.filter(name => points[name]?.length && !isPlaced(plan, name));
   // Only store worker-computed tibial cortex snaps when the plan does not already hold reader-placed plateau or ankle landmarks.
-  const snapSourceMatches = (['tibialPlateauMedial', 'tibialPlateauLateral', 'ankleCentre'] as const)
-    .every(name => !isPlaced(plan, name) && Boolean(points[name]?.length));
+  const touchesSnapSource = names.some(name => TIBIAL_SNAP_LANDMARKS.has(name));
+  const snapSourceMatches = TIBIAL_SNAP_SOURCES.every(name => !isPlaced(plan, name) && Boolean(points[name]?.length));
   const nextCortices = tibialCortices && snapSourceMatches ? tibialCortices : undefined;
   if (!names.length) return pose ? withPlan(film, { ...plan, pose }) : film;
   const origin = { ...plan.origin };
@@ -212,7 +218,7 @@ export function withSuggestions(
       ...(keptSigma && Object.keys(keptSigma).length ? { sigmaMm: keptSigma } : {}),
     },
     ...(pose ? { pose } : {}),
-    ...(nextCortices ? { tibialCortices: nextCortices } : {}),
+    ...(nextCortices ? { tibialCortices: nextCortices } : touchesSnapSource ? { tibialCortices: undefined } : {}),
     origin,
   });
 }
@@ -305,11 +311,6 @@ function withoutSigma(plan: LegPlan, name: LandmarkName): LegPlan['sigmaMm'] {
   return Object.keys(rest).length ? rest : undefined;
 }
 
-const TIBIAL_SNAP_LANDMARKS: ReadonlySet<LandmarkName> = new Set(['tibialPlateauMedial', 'tibialPlateauLateral', 'ankleCentre']);
-function withoutTibialCortices(plan: LegPlan, name: LandmarkName): TibialCortexSnap | undefined {
-  return TIBIAL_SNAP_LANDMARKS.has(name) ? undefined : plan.tibialCortices;
-}
-
 /** A dragged suggestion, let go: the reader's landmark, the dragged point moved and the landmark's other points (the
  * head's outline) accepted as they were. */
 export function settleMoved(film: FilmPlans, name: LandmarkName, index: number): FilmPlans {
@@ -357,7 +358,9 @@ export function cancelDragRestore(
 /** The suggestions taken off the active plan; landmarks already accepted stay. */
 export function clearSuggestions(film: FilmPlans): FilmPlans {
   const plan = activePlan(film);
-  return plan.suggested ? withPlan(film, { ...plan, suggested: undefined }) : film;
+  if (!plan.suggested) return film;
+  const keepCortices = TIBIAL_SNAP_SOURCES.every(name => isPlaced(plan, name));
+  return withPlan(film, { ...plan, suggested: undefined, ...(keepCortices ? {} : { tibialCortices: undefined }) });
 }
 
 /** Adds a cut to the active plan (up to MAX_OSTEOTOMIES) and selects it. */

@@ -11,7 +11,7 @@ import { autoPlanOsteotomy } from '../src/imaging/deformity/autoplan';
 import { CORTEX_SNAP, snapEdge, snapTibialCutCortices } from '../src/imaging/deformity/cortexSnap';
 import { measureLeg, type LegInput } from '../src/imaging/deformity/measure';
 import type { Point } from '../src/imaging/deformity/plane';
-import { setKneeCentreConvention, withSuggestions, place, fromUnchecked } from '../src/ui/deformityPlan';
+import { acceptSuggestions, clearSuggestions, fromUnchecked, place, setKneeCentreConvention, withSuggestions } from '../src/ui/deformityPlan';
 import { planFile, parsePlanFile } from '../src/ui/deformityFile';
 import { activePlan, newPlan, type FilmPlans } from '../src/ui/deformityStore';
 import { MODEL } from '../src/ui/landmarkSuggestions';
@@ -257,27 +257,75 @@ describe('tibial cortex snap', () => {
     const backDefault = setKneeCentreConvention(switched, 'two_point');
     assert.equal(activePlan(backDefault).kneeCentreConvention, undefined);
 
+    // Partial acceptance (plateau accepted, ankle still unplaced) followed by another suggestion run clears stale snap.
+    const partial = acceptSuggestions(suggested, ['tibialPlateauMedial', 'tibialPlateauLateral']);
+    assert.deepEqual(activePlan(partial).tibialCortices, snap);
+    const partialResuggested = withSuggestions(partial, { ...snapPts, ankleCentre: [[204, 800]] }, MODEL, [], undefined, undefined, snap);
+    assert.equal(activePlan(partialResuggested).tibialCortices, undefined);
+
+    // Clearing unaccepted suggestions also drops the unaccepted snap; once all three sources are accepted it stays.
+    assert.equal(activePlan(clearSuggestions(suggested)).tibialCortices, undefined);
+    const allAccepted = acceptSuggestions(suggested, ['tibialPlateauMedial', 'tibialPlateauLateral', 'ankleCentre']);
+    assert.deepEqual(activePlan(clearSuggestions(allAccepted)).tibialCortices, snap);
+
     // Manually placing ankleCentre clears stale snapped cortices, and re-suggesting does not overwrite with model snaps.
     const edited = place(backDefault, { film: 'k', kind: 'landmark', name: 'ankleCentre' }, [205, 805], fakeFrame).film;
     assert.equal(activePlan(edited).tibialCortices, undefined);
     const resuggested = withSuggestions(edited, snapPts, MODEL, [], undefined, undefined, snap);
     assert.equal(activePlan(resuggested).tibialCortices, undefined);
 
-    // Coincident plateau points (< 0.5 px apart) fall back to kneeCentre in fromUnchecked, matching measureLeg.
+    // Near-coincident plateau points test the same plane-distance usability check as measureLeg, including anisotropic
+    // pixel spacing: 0.3 px horizontal separation is < 0.5 px when mm is omitted (falls back to unchecked kneeCentre),
+    // but 0.3 * 2.0 = 0.6 mm >= 0.5 * 0.5 mm under [2.0, 0.5] mm/px (usable plateau midpoint, kneeCentre not used).
     const coincidentPlan = {
       ...newPlan('R'),
       points: {
         femoralHeadContour: [[180, 20], [200, 0], [220, 20]] as Point[],
         kneeCentre: [[200, 100]] as Point[],
         tibialPlateauMedial: [[200, 110]] as Point[],
-        tibialPlateauLateral: [[200.2, 110]] as Point[],
+        tibialPlateauLateral: [[200.3, 110]] as Point[],
         ankleCentre: [[200, 800]] as Point[],
       },
       provenance: { kneeCentre: ['accepted' as const] },
       origin: { kneeCentre: { shown: true as const, model: MODEL, unchecked: true as const } },
     };
-    const uncheckedKeys = fromUnchecked(coincidentPlan, [0.5, 0.5]);
-    assert.equal(uncheckedKeys.has('tibiaLength'), true);
-    assert.equal(uncheckedKeys.has('MAD'), true);
+    const isotropic = fromUnchecked(coincidentPlan, [1.0, 1.0]);
+    assert.equal(isotropic.has('tibiaLength'), true);
+    assert.equal(isotropic.has('MAD'), true);
+    const anisotropic = fromUnchecked(coincidentPlan, [2.0, 0.5]);
+    assert.equal(anisotropic.has('tibiaLength'), false);
+    assert.equal(anisotropic.has('MAD'), false);
+  });
+
+  it('omits tibial_cortex_snap from why when no tibial cut candidate is returned', () => {
+    // Mild varus whose WBL is already at the requested target (within target bounds) so every candidate cut falls
+    // below minSingleCutAngle and no tibial cut candidate is returned.
+    const mm: [number, number] = [1, 1];
+    const input: LegInput = {
+      side: 'R',
+      lateral: [-1, 0],
+      mmPerPixel: mm,
+      points: {
+        femoralHeadContour: [[-20, 0], [0, -20], [20, 0]],
+        kneeCentre: [[0, 400]],
+        femoralCondyleMedial: [[35, 400]],
+        femoralCondyleLateral: [[-35, 400]],
+        tibialPlateauMedial: [[35, 406]],
+        tibialPlateauLateral: [[-35, 404]],
+        ankleCentre: [[18, 800]],
+        plafondMedial: [[38, 800]],
+        plafondLateral: [[-2, 800]],
+      },
+    };
+    const measured = measureLeg(input);
+    assert.ok(measured.values.WBL.value !== null);
+    const plan = autoPlanOsteotomy(input, measured, coras(measured, mm, input.lateral), {
+      targetWblPercent: measured.values.WBL.value,
+      rules: { plateauRimExtensionSpanRatio: 0 },
+      tibialCortices: { medial: [38, 455], lateral: [-34, 430], snappedMedial: true, snappedLateral: true },
+    });
+    assert.equal(plan.status, 'at_target');
+    assert.equal(plan.candidates.length, 0);
+    assert.equal(plan.why.some(entry => entry.rule === 'tibial_cortex_snap'), false);
   });
 });

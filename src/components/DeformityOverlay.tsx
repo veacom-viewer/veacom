@@ -509,7 +509,7 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
   };
   const v = leg.values, number = (value: number | null, digits = 1) => value === null ? '–' : value.toFixed(digits);
   // A value measured from the model's unchecked point, accepted as it was, says so on the image too (the panel's caution).
-  const marked = fromUnchecked(plan.plan), unchecked = (keyName: Parameters<typeof marked.has>[0]) => marked.has(keyName) ? ` · ${t('deformity.uncheckedChip')}` : '';
+  const marked = fromUnchecked(plan.plan, plan.mm), unchecked = (keyName: Parameters<typeof marked.has>[0]) => marked.has(keyName) ? ` · ${t('deformity.uncheckedChip')}` : '';
   // Which way is out, on screen, for the leg's labels.
   const outward = plan.lateral && leg.knee ? Math.sign(at(add(leg.knee, scale(plan.lateral, 20)))[0] - at(leg.knee)[0]) || 1 : 1;
   const shownPoints = simulation ? simulation.points : plan.plan.points;

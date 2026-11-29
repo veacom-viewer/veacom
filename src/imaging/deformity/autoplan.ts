@@ -874,13 +874,6 @@ function runCorePlan(
 
   // 1. Single Tibial Osteotomy (HTO)
   const htoBase = buildTibialCut(leg, input, correctionDirection, rules, tibialCortices);
-  if (htoBase?.cortexSnapped) {
-    const sides = [htoBase.cortexSnapped.medial ? 'medial wedge end' : '', htoBase.cortexSnapped.lateral ? 'lateral hinge side' : ''].filter(Boolean).join(' and ');
-    why.push({
-      rule: 'tibial_cortex_snap',
-      summary: `Tibial cut snapped to film cortex on ${sides}; wedge height remains marked approximate until cortices are verified.`,
-    });
-  }
   if (htoBase) {
     const solved = solveAngleMany(input, leg, [htoBase], 0, wblTarget);
     if (solved) {
@@ -959,6 +952,18 @@ function runCorePlan(
     if (!cut) continue;
     const cand = evaluateCandidate(bone === 'femur' ? 'cora_femur' : 'cora_tibia', [cut], input, leg, limits);
     if (cand) candidates.push(cand);
+  }
+
+  const snappedTibial = candidates
+    .flatMap(cand => cand.simulation.cuts)
+    .map(cs => cs.osteotomy)
+    .find(cut => cut.bone === 'tibia' && cut.cortexSnapped && (cut.cortexSnapped.medial || cut.cortexSnapped.lateral));
+  if (snappedTibial?.cortexSnapped) {
+    const sides = [snappedTibial.cortexSnapped.medial ? 'medial wedge end' : '', snappedTibial.cortexSnapped.lateral ? 'lateral hinge side' : ''].filter(Boolean).join(' and ');
+    why.push({
+      rule: 'tibial_cortex_snap',
+      summary: `Tibial cut snapped to film cortex on ${sides}; wedge height remains marked approximate until cortices are verified.`,
+    });
   }
 
   if (!candidates.length) {
