@@ -1884,6 +1884,122 @@ pub fn decode_frame_chunk(
     }
 }
 
+fn raw_bytes_chunk_as<T: Sample>(
+    source: &SourceSeries,
+    start: usize,
+    count: usize,
+    raw_bytes: &[u8],
+) -> Result<Vec<T>> {
+    crate::progress::check()?;
+    anyhow::ensure!(
+        source.info.components == 1,
+        "Raw byte chunk decode requires scalar pixel data"
+    );
+    anyhow::ensure!(
+        count > 0
+            && start
+                .checked_add(count)
+                .is_some_and(|end| end <= source.frames.len()),
+        "Chunk range is outside this series"
+    );
+    let per_frame = frame_samples(source)?;
+    let total = per_frame
+        .checked_mul(count)
+        .context("Chunk dimensions overflow")?;
+    if total
+        .checked_mul(std::mem::size_of::<T>())
+        .is_none_or(|n| n > MAX_VOLUME_BYTES)
+    {
+        bail!("Volume exceeds the {VOLUME_LIMIT} decoded output limit");
+    }
+    let slice_frames = &source.frames[start..start + count];
+    let mut slices: Vec<(RawPixelLayout, &[u8])> = Vec::with_capacity(count);
+    let mut cursor = 0usize;
+    for frame in slice_frames {
+        let raw = frame
+            .raw_pixels
+            .context("Frame does not have a pre-validated raw pixel layout")?;
+        let end = cursor
+            .checked_add(raw.byte_len)
+            .context("Raw chunk byte range overflow")?;
+        let frame_bytes = raw_bytes
+            .get(cursor..end)
+            .context("Raw chunk byte buffer is shorter than expected")?;
+        slices.push((raw, frame_bytes));
+        cursor = end;
+    }
+    anyhow::ensure!(
+        cursor == raw_bytes.len(),
+        "Raw chunk byte buffer length differs from frame layouts"
+    );
+    let mut output: Vec<T> = Vec::new();
+    output.try_reserve_exact(total).map_err(|_| {
+        coded!(
+            "decode.noMemory",
+            "Not enough memory for the decoded volume"
+        )
+    })?;
+    let space = &mut output.spare_capacity_mut()[..total];
+    let written: Vec<AtomicBool> = (0..count).map(|_| AtomicBool::new(false)).collect();
+    let workers = crate::parallel::available(2).min(8).min(count).max(1);
+    crate::parallel::try_for_each(
+        "raw-chunk-decode",
+        workers,
+        space.chunks_mut(per_frame).enumerate(),
+        |(offset, target)| -> Result<()> {
+            crate::progress::check()?;
+            let frame = &slice_frames[offset];
+            let (raw, frame_bytes) = slices[offset];
+            write_raw_scalar_bytes(raw, frame, frame_bytes, target)?;
+            written[offset].store(true, Ordering::Relaxed);
+            crate::progress::step()?;
+            Ok(())
+        },
+    )?;
+    crate::progress::check()?;
+    anyhow::ensure!(
+        written.iter().all(|frame| frame.load(Ordering::Relaxed)),
+        "A frame of the raw chunk was not decoded"
+    );
+    // SAFETY: `total` values were reserved and every frame's `per_frame` slice was initialized before its flag was set.
+    unsafe { output.set_len(total) };
+    Ok(output)
+}
+
+/// Decodes frames `start..start + count` from pre-read contiguous raw pixel bytes into `pixel_type`.
+pub fn decode_raw_bytes_chunk(
+    source: &SourceSeries,
+    start: usize,
+    count: usize,
+    pixel_type: &str,
+    raw_bytes: &[u8],
+) -> Result<ChunkOutcome> {
+    let result = match pixel_type {
+        "int16" => raw_bytes_chunk_as::<i16>(source, start, count, raw_bytes).map(PixelBuffer::I16),
+        "uint16" => {
+            raw_bytes_chunk_as::<u16>(source, start, count, raw_bytes).map(PixelBuffer::U16)
+        }
+        "uint8" => raw_bytes_chunk_as::<u8>(source, start, count, raw_bytes).map(PixelBuffer::U8),
+        "float32" => {
+            raw_bytes_chunk_as::<f32>(source, start, count, raw_bytes).map(PixelBuffer::F32)
+        }
+        "float64" => {
+            raw_bytes_chunk_as::<f64>(source, start, count, raw_bytes).map(PixelBuffer::F64)
+        }
+        other => bail!("Unsupported chunk pixel type: {other}"),
+    };
+    match result {
+        Ok(pixels) => Ok(ChunkOutcome::Decoded(pixels)),
+        Err(error) if error.downcast_ref::<TypeDoesNotFit>().is_some() => {
+            Ok(ChunkOutcome::TypeDoesNotFit)
+        }
+        Err(error) if error.downcast_ref::<Float64Required>().is_some() => {
+            Ok(ChunkOutcome::Float64Required)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub fn decode_volume(source: &SourceSeries) -> Result<PixelBuffer> {
     anyhow::ensure!(!source.frames.is_empty(), "This series has no image frames");
     match decode_volume_compact(source) {
@@ -3320,5 +3436,67 @@ mod tests {
             );
             assert!(decode_volume(source).is_err());
         }
+    }
+
+    #[test]
+    fn decode_raw_bytes_chunk_matches_frame_chunk_and_rejects_short_buffers() {
+        let dir = crate::test_dir::tempdir().unwrap();
+        let a = dir.path().join("s0.dcm");
+        let b = dir.path().join("s1.dcm");
+        fixture(
+            &a,
+            &[0, 1024, 2048, 3095],
+            false,
+            12,
+            1.0,
+            -1024.0,
+            "MONOCHROME2",
+        );
+        fixture(
+            &b,
+            &[500, 1500, 2500, 3500],
+            false,
+            12,
+            1.0,
+            -1024.0,
+            "MONOCHROME2",
+        );
+        let mut second = dicom_object::open_file(&b).unwrap();
+        second.put_str(Tag(0x0008, 0x0018), VR::UI, "1.2.826.0.1.3680043.8.498.2");
+        second.put_str(Tag(0x0020, 0x0013), VR::IS, "2");
+        second.put_str(Tag(0x0020, 0x0032), VR::DS, "0\\0\\1");
+        second.write_to_file(&b).unwrap();
+        let imported = crate::ingest::import(&[
+            a.to_string_lossy().into_owned(),
+            b.to_string_lossy().into_owned(),
+        ])
+        .unwrap();
+        let series = imported.sources[0].as_ref();
+        assert_eq!(series.frames.len(), 2);
+        let mut raw_concat = Vec::new();
+        for frame in &series.frames {
+            let layout = frame.raw_pixels.expect("raw layout");
+            let file_bytes = std::fs::read(&frame.source.path).unwrap();
+            let start = layout.offset as usize;
+            raw_concat.extend_from_slice(&file_bytes[start..start + layout.byte_len]);
+        }
+        let expected = match decode_frame_chunk(series, 0, 2, "int16").unwrap() {
+            ChunkOutcome::Decoded(pixels) => pixels,
+            _ => panic!("expected int16 chunk"),
+        };
+        let actual = match decode_raw_bytes_chunk(series, 0, 2, "int16", &raw_concat).unwrap() {
+            ChunkOutcome::Decoded(pixels) => pixels,
+            _ => panic!("expected raw int16 chunk"),
+        };
+        assert_eq!(actual.type_name(), expected.type_name());
+        assert_eq!(actual.bytes(), expected.bytes());
+        assert!(matches!(
+            decode_raw_bytes_chunk(series, 0, 2, "uint8", &raw_concat).unwrap(),
+            ChunkOutcome::TypeDoesNotFit
+        ));
+        assert!(
+            decode_raw_bytes_chunk(series, 0, 2, "int16", &raw_concat[..raw_concat.len() - 2])
+                .is_err()
+        );
     }
 }

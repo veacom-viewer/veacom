@@ -1,5 +1,5 @@
-import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { CSSProperties, KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
+import { lazy, Suspense, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { CSSProperties, KeyboardEvent, PointerEvent as ReactPointerEvent, RefObject } from 'react';
 import type { Annotation, CaliperTag, FusionSettings, NmFrame, Series, Tool, Vec3, ViewportProps, ViewState, Volume } from '../model';
 import { fusedPetSummary, measurementSpace, quantitativeScale, shownOnView, storedUnit } from '../imaging/annotations';
 import { acquiredPlane as seriesPlane, add, clamp, cross, dot, getPlaneFrame, isProjection, length, orientationLabel, parallelToAcquired, referenceSegment, projectionAngle, scale, screenMapping, screenToWorld, simplifyPolyline, sliceCount, sourceFrameSeries, stepSlice, sub, worldToIndex, worldToScreen } from '../imaging/geometry';
@@ -33,9 +33,11 @@ import type { Translator } from '../i18n';
 import { useTranslation } from '../i18n/react';
 import { usage, type GestureHandle, type InputKind } from '../usage/tracker';
 import { ValueReadout, type ReadoutSetter } from './ValueReadout';
-import { PlanDrawing, PlanLayers } from './DeformityOverlay';
 import { useDeformity } from '../ui/deformityStore';
-import { isWindowOnlyChange } from '../ui/slotViewStore';
+import { isSliceOrWindowOnlyChange, isWindowOnlyChange } from '../ui/slotViewStore';
+
+const PlanLayers = lazy(() => import('./DeformityOverlay').then(module => ({ default: module.PlanLayers })));
+const PlanDrawing = lazy(() => import('./DeformityOverlay').then(module => ({ default: module.PlanDrawing })));
 
 type Point2 = [number, number];
 interface Drag { mode: Tool; start: Point2; startWorld: Vec3; view: ViewState; pointer: number; pointerType: string; moved: boolean; activating: boolean; edge?: boolean;
@@ -131,26 +133,71 @@ function usePatientCorners(series: Volume['series'], visible: boolean, hidePatie
 function OverlayText({ text, y, width, fontFamily, className }: { text: string; y: number; width: number; fontFamily: string; className?: string }) {
   return <text x={12} y={y} fontSize={12} className={className}><title>{text}</title>{fitWidth(text, width, fontFamily)}</text>;
 }
-class WindowOverlayStore {
+function sameNumbers(a?: readonly number[], b?: readonly number[]): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+const sameOverlayWindow = (a: ViewState, b: ViewState) => a.windowCenter === b.windowCenter && a.windowWidth === b.windowWidth
+  && a.voiLut === b.voiLut && a.voiFunction === b.voiFunction;
+const sameOverlaySlice = (a: ViewState, b: ViewState) => a.slice === b.slice && a.plane === b.plane
+  && (a.mode ?? 'mpr') === (b.mode ?? 'mpr') && a.projection === b.projection
+  && a.slab?.mode === b.slab?.mode && a.slab?.thickness === b.slab?.thickness
+  && (a.oblique?.[0] ?? 0) === (b.oblique?.[0] ?? 0) && (a.oblique?.[1] ?? 0) === (b.oblique?.[1] ?? 0);
+
+class ViewportOverlayStore {
   private view: ViewState;
-  private listeners = new Set<() => void>();
+  private fast = false;
+  private windowListeners = new Set<() => void>();
+  private sliceListeners = new Set<() => void>();
   constructor(initial: ViewState) { this.view = initial; }
   get(): ViewState { return this.view; }
-  set(next: ViewState): void {
-    if (this.view === next) return;
+  isFast(): boolean { return this.fast; }
+  set(next: ViewState, fast = this.fast): void {
+    const previous = this.view;
+    const fastChanged = this.fast !== fast;
+    if (previous === next && !fastChanged) return;
     this.view = next;
-    for (const listener of this.listeners) listener();
+    this.fast = fast;
+    if (!sameOverlayWindow(previous, next)) for (const listener of this.windowListeners) listener();
+    if (fastChanged || !sameOverlaySlice(previous, next)) for (const listener of this.sliceListeners) listener();
   }
-  subscribe(listener: () => void): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
+  subscribeWindow(listener: () => void): () => void {
+    this.windowListeners.add(listener);
+    return () => { this.windowListeners.delete(listener); };
+  }
+  subscribeSlice(listener: () => void): () => void {
+    this.sliceListeners.add(listener);
+    return () => { this.sliceListeners.delete(listener); };
   }
 }
+/** Sole owner of `svg[data-slice]`: mirrors `overlayStore` immediately only when the fast paging path skips
+ * `setOverlayView`, and otherwise waits for React to commit `overlayView` so exports never pair slice N's
+ * canvas with slice N-1's annotations, segmentations, or crosshair. */
+function SvgSliceSync({ store, committedSlice, svgRef }: {
+  store: ViewportOverlayStore;
+  committedSlice: number;
+  svgRef: RefObject<SVGSVGElement | null>;
+}) {
+  const liveSlice = useSyncExternalStore(
+    listener => store.subscribeSlice(listener),
+    () => (store.isFast() ? store.get().slice : null),
+  );
+  const sliceText = String(liveSlice ?? committedSlice);
+  useLayoutEffect(() => {
+    const svg = svgRef.current;
+    if (svg && svg.getAttribute('data-slice') !== sliceText) {
+      svg.setAttribute('data-slice', sliceText);
+    }
+  }, [svgRef, sliceText]);
+  return null;
+}
 function WindowOverlayText({ store, series, y, width, fontFamily }: {
-  store: WindowOverlayStore; series: Volume['series']; y: number; width: number; fontFamily: string;
+  store: ViewportOverlayStore; series: Volume['series']; y: number; width: number; fontFamily: string;
 }) {
   const { t } = useTranslation();
-  const view = useSyncExternalStore(listener => store.subscribe(listener), () => store.get());
+  const view = useSyncExternalStore(listener => store.subscribeWindow(listener), () => store.get());
   // A frame shown through its VOI LUT names the LUT; a non-linear VOI function is named after W / L (from main).
   // The preset's name after its window (the presets are CT windows, so only for values in HU).
   const windowPreset = series.valueUnit === 'HU' && view.voiLut === undefined ? presetFor(view.windowWidth, view.windowCenter) : undefined;
@@ -158,6 +205,37 @@ function WindowOverlayText({ store, series, y, width, fontFamily }: {
     : view.voiLut !== undefined ? `${t('viewport.voiLut')}${series.voiLuts?.[view.voiLut]?.explanation ? ` · ${series.voiLuts[view.voiLut].explanation}` : ''}`
     // A PET with SUV reads its window in SUV (imaging/quantity.ts); every other series in its stored values.
     : suvWindowText(series, view) ?? `W ${general(view.windowWidth)} / L ${general(view.windowCenter)} ${storedUnit(series)}${view.voiFunction ? ` · ${t(view.voiFunction === 'SIGMOID' ? 'viewport.sigmoid' : 'viewport.linearExact')}` : ''}${windowPreset ? ` [${t(`preset.${windowPreset.key}` as const)}]` : ''}`;
+  return <OverlayText text={text} y={y} width={width} fontFamily={fontFamily} />;
+}
+function SliceDetailOverlayText({ store, series, y, width, fontFamily }: {
+  store: ViewportOverlayStore; series: Volume['series']; y: number; width: number; fontFamily: string;
+}) {
+  const { t } = useTranslation();
+  const view = useSyncExternalStore(listener => store.subscribeSlice(listener), () => store.get());
+  if (isProjection(series, view)) return null;
+  const source = usesSourceFrames(series, view);
+  const displayedSeries = source ? sourceFrameSeries(series, view.slice) : series;
+  const frame = getPlaneFrame(series, view);
+  const acquiredPlane = source || parallelToAcquired(series, frame.normal);
+  const normalAxis = frame.normal.reduce((best, value, axis) => Math.abs(value) > Math.abs(frame.normal[best]) ? axis : best, 0);
+  const location = displayedSeries.orientationKnown === true && displayedSeries.positionKnown !== false ? frame.center[normalAxis] : null;
+  const text = sliceDetail(acquiredPlane ? series.sliceThickness : undefined, location, t) || projectionLine(displayedSeries);
+  return text ? <OverlayText text={text} y={y} width={width} fontFamily={fontFamily} className="slice-detail" /> : null;
+}
+function SliceNumberOverlayText({ store, series, joined, y, width, fontFamily }: {
+  store: ViewportOverlayStore; series: Volume['series']; joined?: ViewportProps['joined']; y: number; width: number; fontFamily: string;
+}) {
+  const { t } = useTranslation();
+  const view = useSyncExternalStore(listener => store.subscribeSlice(listener), () => store.get());
+  const source = usesSourceFrames(series, view);
+  const displayedSeries = source ? sourceFrameSeries(series, view.slice) : series;
+  const projected = isProjection(series, view);
+  const frame = getPlaneFrame(series, view);
+  const tilt = source ? 0 : obliqueAngle(series, view);
+  const sourcePlane = source && displayedSeries.orientationKnown === true ? seriesPlane(series) : null;
+  const planeName = source ? (sourcePlane ? t(`plane.${sourcePlane}` as const) : '') : tilt ? t('viewport.obliquePlane', { plane: t(`plane.${view.plane}` as const), angle: tilt }) : t(`plane.${view.plane}` as const);
+  const numbered = shownSlice(series, view, Math.round(view.slice), frame.slices, joined);
+  const text = projected ? t('projection.label', { angle: projectionAngle(view.slice) }) : `${planeName ? `${planeName} · ` : ''}${!source && view.slab ? `${t('slab.label', { mode: t(`slab.${view.slab.mode}` as const), thickness: view.slab.thickness })} · ` : ''}${numbered.number} / ${numbered.total}`;
   return <OverlayText text={text} y={y} width={width} fontFamily={fontFamily} />;
 }
 const sameView = (a: ViewState, b: ViewState) => a.plane === b.plane && a.slice === b.slice && a.windowCenter === b.windowCenter && a.windowWidth === b.windowWidth && a.voiLut === b.voiLut && a.voiFunction === b.voiFunction
@@ -339,11 +417,14 @@ export function Viewport(props: ViewportProps) {
   const { locale, t } = useTranslation();
   const deformity = useDeformity();
   const deformitySimRef = useRef(false);
-  const container = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null);
+  const deformityOpenRef = useRef(false);
+  const container = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null), svgRef = useRef<SVGSVGElement>(null);
   const latest = useRef(props);
   const liveView = useRef(resolveView(props.volume, props.view));
   const size = useRef<[number, number]>(UNMEASURED);
   const rasterRef = useRef<ReturnType<typeof paneRaster> | null>(null);
+  const boundsRef = useRef<DOMRect | null>(null);
+  const boundsStale = useRef(false);
   const sized = useRef(false);
   const drag = useRef<Drag | null>(null);
   /** Set while a paging drag takes the pane from a stack to its reference image or back: the drag is kept. */
@@ -361,7 +442,7 @@ export function Viewport(props: ViewportProps) {
   const [caliperStep, setCaliperStep] = useState(0);
   const [overlayView, setOverlayView] = useState(() => renderedView(props.volume, props.view));
   const overlayViewRef = useRef(overlayView);
-  const [windowStore] = useState(() => new WindowOverlayStore(renderedView(props.volume, props.view)));
+  const [overlayStore] = useState(() => new ViewportOverlayStore(renderedView(props.volume, props.view)));
   // Down the page is towards the feet on an axial stack (see paging.ts): wheel, drags and keys step this way.
   const backwards = pagesBackwards(props.volume.series, { plane: props.view.plane, mode: props.view.mode, oblique: props.view.oblique });
   const pageDirection = backwards ? -1 : 1;
@@ -440,13 +521,43 @@ export function Viewport(props: ViewportProps) {
       set(pointerReadout(current.volume, view, screenToWorld(screenMapping(current.volume.series, view, width, height), ...at), current.fusion));
     } catch { set([]); }
   };
+  const canFastSliceOverlay = (current: ViewportProps, previous: ViewState, displayed: ViewState): boolean => {
+    if (deformitySimRef.current || deformityOpenRef.current) return false;
+    if (current.annotations.length || draftLive.current || editLive.current) return false;
+    if (current.segmentations?.length) return false;
+    if (current.referencePlanes?.length || current.crosshair || current.joined) return false;
+    const series = current.volume.series;
+    if (!series.canReconstruct) return false;
+    if (isProjection(series, displayed)) return false;
+    if (!isSliceOrWindowOnlyChange(previous, displayed)) return false;
+    const meta = series.frameMetadata;
+    if (meta && usesSourceFrames(series, displayed)) {
+      const last = series.dimensions[2] - 1;
+      const prevFrame = meta.at(Math.round(clamp(previous.slice, 0, last)));
+      const nextFrame = meta.at(Math.round(clamp(displayed.slice, 0, last)));
+      if (prevFrame?.nm || nextFrame?.nm || prevFrame?.projection || nextFrame?.projection) return false;
+      if (!sameNumbers(prevFrame?.spacing ?? series.spacing, nextFrame?.spacing ?? series.spacing)) return false;
+      if (!sameNumbers(prevFrame?.direction ?? series.direction, nextFrame?.direction ?? series.direction)) return false;
+      if ((prevFrame?.orientationKnown ?? series.orientationKnown) !== (nextFrame?.orientationKnown ?? series.orientationKnown)) return false;
+      if ((prevFrame?.positionKnown ?? series.positionKnown) !== (nextFrame?.positionKnown ?? series.positionKnown)) return false;
+      if ((prevFrame?.spacingKnown ?? series.spacingKnown) !== (nextFrame?.spacingKnown ?? series.spacingKnown)) return false;
+      if ((prevFrame?.measurementScale ?? series.measurementScale) !== (nextFrame?.measurementScale ?? series.measurementScale)) return false;
+      if ((prevFrame?.manualCalibration ?? series.manualCalibration) !== (nextFrame?.manualCalibration ?? series.manualCalibration)) return false;
+    }
+    return true;
+  };
   const syncOverlay = (displayed: ViewState) => {
-    windowStore.set(displayed);
-    if (deformitySimRef.current || !isWindowOnlyChange(overlayViewRef.current, displayed)) {
+    const needsOverlayRender = deformitySimRef.current
+      || (!isWindowOnlyChange(overlayViewRef.current, displayed)
+        && !canFastSliceOverlay(latest.current, overlayViewRef.current, displayed));
+    if (needsOverlayRender) {
+      overlayStore.set(displayed, false);
       if (!sameView(overlayViewRef.current, displayed)) {
         overlayViewRef.current = displayed;
         setOverlayView(displayed);
       }
+    } else {
+      overlayStore.set(displayed, !isWindowOnlyChange(overlayViewRef.current, displayed));
     }
   };
   const draw = (current: ViewportProps, displayed: ViewState) => {
@@ -513,6 +624,8 @@ export function Viewport(props: ViewportProps) {
   // the layout changes, so pointer events take it too: closing 3D or the inspector widens the pane, and a click before
   // that frame must be judged (the right edge scrolls) and placed on the image by the pane it lands in.
   const measurePane = (bounds: DOMRect) => {
+    boundsRef.current = bounds;
+    boundsStale.current = false;
     const next = paneRaster(bounds);
     const prev = rasterRef.current;
     rasterRef.current = next;
@@ -531,8 +644,13 @@ export function Viewport(props: ViewportProps) {
   const projectedNow = () => isProjection(latest.current.volume.series, renderedView(latest.current.volume, liveView.current));
   /** Where a pick at (x, y) puts the crosshair: the point there, or on a MIP the hottest voxel along that ray. */
   const pickAt = (x: number, y: number) => projectedNow() ? hottestAlongRay(latest.current.volume, renderedView(latest.current.volume, liveView.current), pointAt(x, y)) : pointAt(x, y);
-  const local = (event: { clientX: number; clientY: number }): Point2 => {
-    const bounds = container.current!.getBoundingClientRect(); measurePane(bounds); return [event.clientX - bounds.left, event.clientY - bounds.top];
+  const local = (event: { clientX: number; clientY: number }, refresh = false): Point2 => {
+    let bounds = boundsRef.current;
+    if (refresh || boundsStale.current || !bounds) {
+      bounds = container.current!.getBoundingClientRect();
+      measurePane(bounds);
+    }
+    return [event.clientX - bounds.left, event.clientY - bounds.top];
   };
   // A PET is read inverted (imaging/quantity.ts petLook): reset brings that back, not plain grey.
   const reset = () => changeView({ zoom: 1, pan: [0, 0], rotation: 0, flipX: false, flipY: false, inverted: latest.current.volume.series.modality === 'PT', oblique: [0, 0] });
@@ -586,29 +704,57 @@ export function Viewport(props: ViewportProps) {
     const previous = latest.current;
     latest.current = props;
     deformitySimRef.current = deformity.open && deformity.simulate;
+    deformityOpenRef.current = deformity.open;
     overlayViewRef.current = overlayView;
-    if (container.current && (previous.paneNumber !== props.paneNumber || previous.slotId !== props.slotId)) {
-      measurePane(container.current.getBoundingClientRect());
-    }
     const incomingView = props.liveViews && props.slotId ? props.liveViews.get(props.slotId, props.view) : props.view;
+    let viewChanged = false;
     if (previous.view !== props.view || previous.volume !== props.volume) {
       const incoming = interactionContext(props.volume, incomingView);
       if (incoming.series !== context.current.series || incoming.plane !== context.current.plane) pendingPatch.current = null;
       const next = pendingPatch.current ? patchView(props.volume, incomingView, pendingPatch.current) : resolveView(props.volume, incomingView);
       syncInteractionContext(props.volume, next);
-      if (!sameView(liveView.current, next)) { liveView.current = next; queue(); }
-      else windowStore.set(renderedView(props.volume, next));
+      if (!sameView(liveView.current, next)) { liveView.current = next; viewChanged = true; }
+      else overlayStore.set(renderedView(props.volume, next));
     }
-    if (previous.volume !== props.volume || previous.fusion !== props.fusion) {
-      const fusionChanged = Boolean(previous.fusion) !== Boolean(props.fusion)
-        || Boolean(previous.fusion && props.fusion && !sameImageSource(previous.fusion.volume.series, props.fusion.volume.series));
-      const sourceChanged = !sameImageSource(previous.volume.series, props.volume.series) || fusionChanged;
+    const sourceChanged = (previous.volume !== props.volume || previous.fusion !== props.fusion) && (
+      !sameImageSource(previous.volume.series, props.volume.series)
+      || Boolean(previous.fusion) !== Boolean(props.fusion)
+      || Boolean(previous.fusion && props.fusion && !sameImageSource(previous.fusion.volume.series, props.fusion.volume.series))
+    );
+    let drewSynchronously = false;
+    if (!sized.current && container.current && canvas.current) {
+      // Measure and paint before the first browser frame so initial series display avoids waiting an extra rAF.
+      const bounds = container.current.getBoundingClientRect();
+      if (bounds.width > 0 && bounds.height > 0) {
+        boundsRef.current = bounds;
+        boundsStale.current = false;
+        const nextRaster = paneRaster(bounds);
+        rasterRef.current = nextRaster;
+        if (size.current[0] !== nextRaster.width || size.current[1] !== nextRaster.height) {
+          size.current = [nextRaster.width, nextRaster.height];
+          setDimensions(size.current);
+        }
+        sized.current = true;
+        if (sourceChanged) clearCanvas(canvas.current);
+        renderNeeded.current = true;
+        const displayed = renderedView(props.volume, liveView.current);
+        draw(props, displayed);
+        syncOverlay(displayed);
+        updateReadout();
+        drewSynchronously = true;
+      }
+    } else if (container.current && (previous.paneNumber !== props.paneNumber || previous.slotId !== props.slotId)) {
+      measurePane(container.current.getBoundingClientRect());
+    }
+    if (!drewSynchronously && (previous.volume !== props.volume || previous.fusion !== props.fusion)) {
       if (sourceChanged && canvas.current) {
         // Clear previous-patient pixels immediately so a failed or deferred draw can never show them under new labels.
         clearCanvas(canvas.current);
         if (container.current) {
           const bounds = container.current.getBoundingClientRect();
           if (bounds.width > 0 && bounds.height > 0) {
+            boundsRef.current = bounds;
+            boundsStale.current = false;
             const nextRaster = paneRaster(bounds);
             rasterRef.current = nextRaster;
             if (size.current[0] !== nextRaster.width || size.current[1] !== nextRaster.height) {
@@ -626,6 +772,7 @@ export function Viewport(props: ViewportProps) {
           draw(props, displayed);
           syncOverlay(displayed);
           updateReadout();
+          drewSynchronously = true;
         } else {
           queue();
         }
@@ -633,13 +780,17 @@ export function Viewport(props: ViewportProps) {
         queue();
       }
     }
+    if (viewChanged && !drewSynchronously) queue();
     // An undo, deletion or tool change invalidates a drag before its release can overwrite the change; so does another
     // caliper, whose points mean something else.
     const edit = editing.current;
     if (previous.tool !== props.tool || previous.caliper?.key !== props.caliper?.key || (edit && previous.annotations !== props.annotations && !props.annotations.includes(edit.original))) cancelGesture();
     if ((!props.active || props.hideMeasurements) && twoClick.current) { twoClick.current = null; draftLive.current = null; setDraft(null); }
-    if (deformitySimRef.current) syncOverlay(renderedView(props.volume, liveView.current));
-  }, [props, deformity.open, deformity.simulate, overlayView, windowStore, queue, syncInteractionContext, cancelGesture, draw, syncOverlay, updateReadout]);
+    if (deformity.open || props.annotations.length > 0 || (props.segmentations?.length ?? 0) > 0
+      || (props.referencePlanes?.length ?? 0) > 0 || Boolean(props.crosshair) || Boolean(props.joined)) {
+      syncOverlay(renderedView(props.volume, liveView.current));
+    }
+  }, [props, deformity.open, deformity.simulate, overlayView, overlayStore, queue, syncInteractionContext, cancelGesture, draw, syncOverlay, updateReadout]);
   const applyLiveView = useEffectEvent((incoming: ViewState, immediate = false) => {
     const current = latest.current;
     const ctx = interactionContext(current.volume, incoming);
@@ -677,7 +828,7 @@ export function Viewport(props: ViewportProps) {
     if (action === 'none') return;
     usage.action(action === 'zoom' ? 'wheel-zoom' : action === 'rotate' ? 'wheel-rotate' : 'wheel-scroll', 'wheel', { burst: true });
     if (action === 'zoom') {
-      const [x, y] = local(event), [w, h] = size.current;
+      const [x, y] = local(event, true), [w, h] = size.current;
       const zoom = clamp(view.zoom * Math.exp(-event.deltaY / 300), 0.1, 30), factor = zoom / view.zoom;
       changeView({ zoom, pan: [x - w / 2 - (x - w / 2 - view.pan[0]) * factor, y - h / 2 - (y - h / 2 - view.pan[1]) * factor] });
       return;
@@ -709,6 +860,7 @@ export function Viewport(props: ViewportProps) {
       }
       // On first opening the layout already gives the pane its size. Its draw can use the next animation frame.
       if (!sized.current) { resizePane(element); return; }
+      boundsStale.current = true;
       if (resizeState.frame !== null) return;
       resizeState.frame = requestAnimationFrame(() => { resizeState.frame = null; resizePane(element); });
     };
@@ -740,7 +892,7 @@ export function Viewport(props: ViewportProps) {
     syncInteractionContext(latest.current.volume, liveView.current);
     const activating = !latest.current.active;
     latest.current.onActivate(); container.current?.focus({ preventScroll: true });
-    const start = local(event), world = pointAt(...start);
+    const start = local(event, true), world = pointAt(...start);
     const input: InputKind = event.pointerType === 'touch' ? 'touch' : 'mouse';
     if (event.pointerType === 'touch') {
       touches.current.set(event.pointerId, start);
@@ -1038,7 +1190,7 @@ export function Viewport(props: ViewportProps) {
       if (first && first.mode === active.mode) {
         // Second still click: finish the click-click measurement (a click on the start point cancels it).
         twoClick.current = null;
-        const end = local(event), [x, y] = worldToScreen(mappingNow(), first.startWorld);
+        const end = local(event, true), [x, y] = worldToScreen(mappingNow(), first.startWorld);
         if (Math.hypot(end[0] - x, end[1] - y) > 2) commit(active.mode, twoPointShape(active.mode, first.startWorld, end)); else { usage.touch('marks'); discardDraft(); }
         return;
       }
@@ -1050,7 +1202,7 @@ export function Viewport(props: ViewportProps) {
       draftLive.current = draftAnnotation(active.mode, [active.startWorld]); queue(false); return;
     }
     // A still click with the scroll tool marks the point; the right edge's paging strip only pages (a click there marks nothing).
-    else if (!active.moved && active.mode === 'scroll' && !active.edge) { pendingCrosshair.current = pointAt(...local(event)); queue(false); }
+    else if (!active.moved && active.mode === 'scroll' && !active.edge) { pendingCrosshair.current = pointAt(...local(event, true)); queue(false); }
     if (draftLive.current && !construction.current.length && !twoClick.current) discardDraft();
   };
   const keyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -1199,16 +1351,6 @@ export function Viewport(props: ViewportProps) {
     : length(sub(worldToIndex(displayedSeries, add(mapping.center, mapping.right)), worldToIndex(displayedSeries, mapping.center)));
   const pixelsPerUnit = mapping.pixelsPerMm / Math.max(1e-8, unitsPerWorld);
   const scaleUnits = [1, 2, 5, 10, 20, 50, 100].filter(n => n * pixelsPerUnit <= dimensions[0] * 0.2).at(-1) ?? 1;
-  const tilt = source ? 0 : obliqueAngle(props.volume.series, overlayView);
-  // The acquired images are named by their plane too ("aksiyel"), as VEAcom 1.x did; a click on it changes the plane.
-  // Like the orientation letters, only where the orientation is known: a planar gamma camera view or a picture lies in
-  // no plane of the patient.
-  const sourcePlane = source && displayedSeries.orientationKnown === true ? seriesPlane(props.volume.series) : null;
-  // Written as a name, capitalised ("Koronal"), as VEAcom 1.x wrote it.
-  const planeName = source ? (sourcePlane ? t(`plane.${sourcePlane}` as const) : '') : tilt ? t('viewport.obliquePlane', { plane: t(`plane.${overlayView.plane}` as const), angle: tilt }) : t(`plane.${overlayView.plane}` as const);
-  // The number the slice shows wherever it is numbered: the image's own, or its place in paging order (imaging/paging.ts).
-  const numbered = shownSlice(props.volume.series, overlayView, Math.round(overlayView.slice), frame.slices, props.joined);
-  const sliceLine = projected ? t('projection.label', { angle: projectionAngle(overlayView.slice) }) : `${planeName ? `${planeName} · ` : ''}${!source && overlayView.slab ? `${t('slab.label', { mode: t(`slab.${overlayView.slab.mode}` as const), thickness: overlayView.slab.thickness })} · ` : ''}${numbered.number} / ${numbered.total}`;
   const bottomWidth = Math.max(40, dimensions[0] - 12 - (props.showScale ? scaleUnits * pixelsPerUnit + 14 : 0) - 16);
   const axisLabels = displayedSeries.orientationKnown === true
     ? { left: orientationLabel(scale(mapping.right, -1)), right: orientationLabel(mapping.right), top: orientationLabel(scale(mapping.down, -1)), bottom: orientationLabel(mapping.down) }
@@ -1275,8 +1417,9 @@ export function Viewport(props: ViewportProps) {
     <span id={`${promptId}-keys`} className="sr-only">{t('viewport.keys')}</span>
     <canvas ref={canvas} data-testid="dicom-canvas" role="img" aria-label={t('viewport.pixelImage')} style={canvasStyle} />
     {/* A deformity plan's simulated fragment (DeformityOverlay.tsx), over the image and under every drawing. */}
-    <PlanLayers volume={props.volume} view={overlayView} size={dimensions} mapping={mapping} />
-    <svg data-testid="annotation-overlay" data-mode={overlayView.mode ?? 'mpr'} data-slice={overlayView.slice} data-plane={overlayView.plane} data-series-id={props.volume.series.id} className="annotation-overlay" viewBox={`0 0 ${dimensions[0]} ${dimensions[1]}`} style={dimensions === UNMEASURED ? unmeasuredOverlayStyle : overlayStyle}>
+    {deformity.open && <Suspense fallback={null}><PlanLayers volume={props.volume} view={overlayView} size={dimensions} mapping={mapping} /></Suspense>}
+    <svg ref={svgRef} data-testid="annotation-overlay" data-mode={overlayView.mode ?? 'mpr'} data-plane={overlayView.plane} data-series-id={props.volume.series.id} className="annotation-overlay" viewBox={`0 0 ${dimensions[0]} ${dimensions[1]}`} style={dimensions === UNMEASURED ? unmeasuredOverlayStyle : overlayStyle}>
+      <SvgSliceSync store={overlayStore} committedSlice={overlayView.slice} svgRef={svgRef} />
       {/* Segmentation masks (from main, #3) sit on the image, under every line, measurement and overlay text. */}
       {segmentationFrames.length > 0 && <g data-testid="segmentation-overlay" pointerEvents="none">
         {segmentationFrames.map(({ id, frame: mask }, index) => <g key={`${id}:${index}`} data-segmentation={id} data-segment={mask.segment} transform={maskTransform(mapping, mask)}>
@@ -1307,7 +1450,7 @@ export function Viewport(props: ViewportProps) {
       {shownAnnotations.map((annotation, index) => <AnnotationDrawing key={annotation.id} annotation={annotation} shown={shown[index].points} dashed={shown[index].dashed}
         handles={!projected} mapping={mapping} layout={labelLayouts[index]} selected={selected === annotation.id} />)}
       {!props.hideMeasurements && draft && <AnnotationDrawing annotation={draft} shown={draftShown} mapping={mapping} layout={draftLayout} selected={false} />}
-      <PlanDrawing volume={props.volume} view={overlayView} size={dimensions} mapping={mapping} />
+      {deformity.open && <Suspense fallback={null}><PlanDrawing volume={props.volume} view={overlayView} size={dimensions} mapping={mapping} /></Suspense>}
       {/* Overlay text last: laterality and patient identification stay on top of everything else. */}
       {props.showOverlay !== false && <g data-testid="patient-overlay" data-patient-corners fill="#e6e8eb" fontFamily="var(--font-ui)" fontSize={12} stroke="#000" strokeWidth={2.5} paintOrder="stroke" strokeLinejoin="round">
         {topLeft.map((line, index) => <text key={`l${index}`} x={10} y={18 + index * 16} data-identity={line.identity || undefined}><title>{line.text}</title>{line.fitted}</text>)}
@@ -1328,9 +1471,9 @@ export function Viewport(props: ViewportProps) {
           <text x={dimensions[0] / 2} y={17} textAnchor="middle">{axisLabels.top}</text>
           <text x={dimensions[0] / 2} y={dimensions[1] - 52} textAnchor="middle">{axisLabels.bottom}</text>
         </g>
-        {detailLine && <OverlayText text={detailLine} y={dimensions[1] - 45} width={Math.min(bottomWidth, lowerWidth)} fontFamily={fontFamily} className="slice-detail" />}
-        <WindowOverlayText store={windowStore} series={props.volume.series} y={dimensions[1] - 29} width={bottomWidth} fontFamily={fontFamily} />
-        <OverlayText text={sliceLine} y={dimensions[1] - 13} width={bottomWidth} fontFamily={fontFamily} />
+        <SliceDetailOverlayText store={overlayStore} series={props.volume.series} y={dimensions[1] - 45} width={Math.min(bottomWidth, lowerWidth)} fontFamily={fontFamily} />
+        <WindowOverlayText store={overlayStore} series={props.volume.series} y={dimensions[1] - 29} width={bottomWidth} fontFamily={fontFamily} />
+        <SliceNumberOverlayText store={overlayStore} series={props.volume.series} joined={props.joined} y={dimensions[1] - 13} width={bottomWidth} fontFamily={fontFamily} />
         {bottomRight.map((line, index) => index !== fusionNameAt && <text key={`s${index}`} x={dimensions[0] - 14} y={bottomRightY(index)} fontSize={12} textAnchor="end"><title>{line.text}</title>{line.fitted}</text>)}
         {props.showScale && <>
         <text x={dimensions[0] - 14} y={dimensions[1] - 24} fontSize={12} textAnchor="end">{scaleUnits} {measure.unit}{measure.unit === 'mm' && calibrationTag(displayedSeries) ? ` · ${calibrationTag(displayedSeries)}` : ''}</text>

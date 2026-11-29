@@ -5,6 +5,18 @@
 
 export type VolumePixelType = 'uint8' | 'int16' | 'uint16' | 'float32' | 'float64';
 
+export interface RawFramePlan {
+  fileId: number;
+  fileSize: number;
+  offset: number;
+  byteLen: number;
+}
+
+export interface RawVolumePlan {
+  directPixelType: VolumePixelType | null;
+  frames: RawFramePlan[];
+}
+
 export interface VolumePlan {
   cached: boolean;
   frames: number;
@@ -14,7 +26,10 @@ export interface VolumePlan {
   chunkable: boolean;
   maxBytes: number;
   cacheLimit?: number;
+  rawVolume?: RawVolumePlan;
 }
+
+export type VolumeChunkStatus = 'ok' | 'typeDoesNotFit' | 'float64Required';
 
 export type VolumeChunkResult =
   | { status: 'ok'; bytes: Uint8Array; pixelType: VolumePixelType; components: number }
@@ -28,6 +43,7 @@ interface AssembledVolume {
 }
 
 export const VOLUME_CHUNK_FRAMES = 32;
+export const RAW_VOLUME_CHUNK_FRAMES = 16;
 
 function bytesPerSample(pixelType: VolumePixelType): number {
   switch (pixelType) {
@@ -95,7 +111,13 @@ export async function assembleVolumeChunks(
   plan: VolumePlan,
   options: {
     chunkFrames?: number;
-    decodeChunk: (start: number, count: number, pixelType: VolumePixelType) => VolumeChunkResult;
+    decodeChunk?: (start: number, count: number, pixelType: VolumePixelType) => VolumeChunkResult;
+    decodeChunkInto?: (start: number, count: number, pixelType: VolumePixelType, target: Uint8Array) => VolumeChunkStatus;
+    readRawChunk?: (start: number, count: number) => Promise<Uint8Array | null>;
+    decodeRawChunk?: (start: number, count: number, pixelType: VolumePixelType, rawBytes: Uint8Array, target: Uint8Array) => VolumeChunkStatus;
+    onDirectChunk?: (count: number) => void;
+    prefetchConcurrency?: number;
+    awaitPending?: <T>(pending: Promise<T>) => Promise<T>;
     cancelled: () => boolean;
     yieldTurn: () => Promise<void>;
     onRestart?: (totalFrames: number) => void;
@@ -109,23 +131,81 @@ export async function assembleVolumeChunks(
   let output = allocateVolumeBuffer(totalSamples, pixelType, plan.maxBytes);
   let start = 0;
 
+  const prefetch = new Map<number, Promise<Uint8Array | null>>();
+  const maxPrefetch = options.readRawChunk ? Math.max(1, options.prefetchConcurrency ?? 4) : 0;
+  const schedulePrefetch = (from: number) => {
+    if (!options.readRawChunk || options.cancelled()) return;
+    for (let i = 0; i < maxPrefetch; i++) {
+      const chunkStart = from + i * chunkFrames;
+      if (chunkStart >= plan.frames) break;
+      if (prefetch.has(chunkStart)) continue;
+      const count = Math.min(chunkFrames, plan.frames - chunkStart);
+      // Returning null falls through to decodeChunkInto so the engine reports the coded read error.
+      prefetch.set(chunkStart, options.readRawChunk(chunkStart, count).catch(() => null));
+    }
+  };
+  let heldRawStart = -1;
+  let heldRawBytes: Uint8Array | null = null;
+
+  const fallbackDecode = (chunkStart: number, count: number, target: Uint8Array): VolumeChunkStatus => {
+    if (options.decodeChunkInto) {
+      return options.decodeChunkInto(chunkStart, count, pixelType, target);
+    }
+    if (!options.decodeChunk) throw new Error('No volume chunk decoder configured');
+    const result = options.decodeChunk(chunkStart, count, pixelType);
+    if (result.status !== 'ok') return result.status;
+    if (result.bytes.byteLength !== target.byteLength) {
+      throw new Error('Decoded chunk size differs from series dimensions');
+    }
+    target.set(result.bytes);
+    return 'ok';
+  };
+
   while (start < plan.frames) {
     if (options.cancelled()) throw cancelledError();
     const count = Math.min(chunkFrames, plan.frames - start);
-    const result = options.decodeChunk(start, count, pixelType);
-    if (result.status === 'ok') {
-      const sampleBytes = bytesPerSample(pixelType);
-      const expectedBytes = count * plan.frameSamples * sampleBytes;
-      if (result.bytes.byteLength !== expectedBytes) {
-        throw new Error('Decoded chunk size differs from series dimensions');
+    const sampleBytes = bytesPerSample(pixelType);
+    const expectedBytes = count * plan.frameSamples * sampleBytes;
+    const byteOffset = start * plan.frameSamples * sampleBytes;
+    const target = output.subarray(byteOffset, byteOffset + expectedBytes);
+
+    let rawBytes: Uint8Array | null = null;
+    if (options.readRawChunk) {
+      if (heldRawStart === start) {
+        rawBytes = heldRawBytes;
+      } else {
+        schedulePrefetch(start);
+        const pending = prefetch.get(start)!;
+        prefetch.delete(start);
+        rawBytes = await (options.awaitPending ? options.awaitPending(pending) : pending);
+        heldRawStart = start;
+        heldRawBytes = rawBytes;
+        if (options.cancelled()) throw cancelledError();
+        // Overlap browser Blob reads for upcoming chunks with synchronous Wasm decoding of this chunk.
+        schedulePrefetch(start + count);
       }
-      output.set(result.bytes, start * plan.frameSamples * sampleBytes);
+    }
+
+    let status: VolumeChunkStatus;
+    if (rawBytes !== null && plan.rawVolume?.directPixelType === pixelType && rawBytes.byteLength === expectedBytes) {
+      target.set(rawBytes);
+      options.onDirectChunk?.(count);
+      status = 'ok';
+    } else if (rawBytes !== null && options.decodeRawChunk) {
+      status = options.decodeRawChunk(start, count, pixelType, rawBytes, target);
+    } else {
+      status = fallbackDecode(start, count, target);
+    }
+
+    if (status === 'ok') {
+      heldRawStart = -1;
+      heldRawBytes = null;
       start += count;
       if (start < plan.frames) await options.yieldTurn();
       continue;
     }
 
-    if (result.status === 'typeDoesNotFit') {
+    if (status === 'typeDoesNotFit') {
       const completedSamples = start * plan.frameSamples;
       let widened: Uint8Array | null = null;
       while (typeIndex + 1 < widening.length) {
@@ -148,6 +228,9 @@ export async function assembleVolumeChunks(
     if (f64Index < 0 || pixelType === 'float64') {
       throw new Error('Physical pixels require float64 precision');
     }
+    heldRawStart = -1;
+    heldRawBytes = null;
+    prefetch.clear();
     typeIndex = f64Index;
     pixelType = 'float64';
     output = allocateVolumeBuffer(totalSamples, pixelType, plan.maxBytes);
