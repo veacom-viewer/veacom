@@ -28,7 +28,7 @@ mod tests;
 
 use anyhow::{Result, ensure};
 
-pub use axis::{FitDiagnostics, Frame};
+pub use axis::{FitDiagnostics, Frame, GateDiagnostics, StartDiagnostics};
 pub use curve::{Measures, WallCurve};
 pub use volume::Affine;
 pub use wall::{CylinderGrid, Stop, Track};

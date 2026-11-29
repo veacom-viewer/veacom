@@ -330,7 +330,7 @@ pub(crate) fn fit_axis(
         });
         last_fit = Some(fit);
     }
-    // As in the Python, the last fit made decides, which is the last gate's.
+    // As in the Python, the last fit made decides: the last gate's, or with no gates the last start's (not the best's).
     let gamma = last_fit.map_or(f64::NAN, |f| f.gamma.abs());
     diag.final_plausible = p.pitch_lo <= gamma
         && gamma <= p.pitch_hi

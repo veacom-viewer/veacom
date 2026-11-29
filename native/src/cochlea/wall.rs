@@ -1,7 +1,9 @@
 //! The lateral wall: the lumen resampled on half-planes through the axis, one degree apart, and one cross-section
 //! followed from half-plane to half-plane.
 
-use anyhow::{Result, bail, ensure};
+use std::collections::HashMap;
+
+use anyhow::{Context, Result, bail, ensure};
 
 use super::axis::Frame;
 use super::curve::runs;
@@ -34,10 +36,16 @@ impl CylinderGrid {
 /// a fused multiply-add, as on the arm64 Mac that wrote the fixtures; `mul_add` does so everywhere. The last bit
 /// matters: where the lumen touches the array's face the samples are exactly 0 and 1, outer edges fall on the radius
 /// grid, and `blob_stats` compares them for equality within two steps.
-pub(crate) fn arange(start: f64, stop: f64, step: f64) -> Vec<f64> {
+pub(crate) fn arange(start: f64, stop: f64, step: f64) -> Result<Vec<f64>> {
+    ensure!(step != 0.0, "arange: the step is 0");
     let len = ((stop - start) / step).ceil();
+    ensure!(
+        len.is_finite(),
+        "arange: cannot compute the length of {start}..{stop} by {step}"
+    );
     let len = if len > 0.0 { len as usize } else { 0 };
-    let mut out = Vec::with_capacity(len);
+    let mut out = Vec::new();
+    out.try_reserve_exact(len)?;
     if len > 0 {
         out.push(start);
     }
@@ -47,7 +55,7 @@ pub(crate) fn arange(start: f64, stop: f64, step: f64) -> Vec<f64> {
         out.push(second);
         out.extend((2..len).map(|i| (i as f64).mul_add(delta, start)));
     }
-    out
+    Ok(out)
 }
 
 /// scipy's `map_coordinates(mask, c, order=1, mode="constant", cval=0)`: 0 where any coordinate lies outside
@@ -95,14 +103,19 @@ pub(crate) fn cyl_sample(
     fr: &Frame,
     p: &Params,
 ) -> Result<CylinderGrid> {
-    let rs = arange(p.cyl_dr_mm / 2.0, fr.r_rw + p.cyl_r_pad_mm, p.cyl_dr_mm);
-    let zs = arange(p.cyl_z_lo_mm, p.cyl_z_hi_mm, p.cyl_dz_mm);
+    let rs = arange(p.cyl_dr_mm / 2.0, fr.r_rw + p.cyl_r_pad_mm, p.cyl_dr_mm)?;
+    let zs = arange(p.cyl_z_lo_mm, p.cyl_z_hi_mm, p.cyl_dz_mm)?;
     ensure!(
         rs.len() >= 2 && !zs.is_empty(),
         "the cylinder grid is empty"
     );
     let inv = invert(aff)?;
-    let mut data = Vec::with_capacity(360 * rs.len() * zs.len());
+    let mut data = Vec::new();
+    let samples = rs
+        .len()
+        .checked_mul(zs.len())
+        .and_then(|n| n.checked_mul(360));
+    data.try_reserve_exact(samples.context("the cylinder grid is too large")?)?;
     for phi in 0..360 {
         let ph = f64::from(phi).to_radians();
         let (cos, sin) = (ph.cos(), ph.sin());
@@ -449,8 +462,8 @@ pub(crate) fn track_wall(cyl: &CylinderGrid, r_rw: f64, p: &Params, vox_mm: f64)
     };
     let st0 = blob_stats(&best, start_val, rs, zs);
     // Wall by angle, for the lap-to-lap check.
-    let mut seen: Vec<Option<(f64, f64)>> = vec![None; p.max_deg.max(start) as usize + 1];
-    seen[start as usize] = Some((st0.r_out, st0.z_out));
+    let mut seen: HashMap<i32, (f64, f64)> = HashMap::new();
+    seen.insert(start, (st0.r_out, st0.z_out));
 
     // Backward.
     let mut bwd = Vec::new();
@@ -491,7 +504,7 @@ pub(crate) fn track_wall(cyl: &CylinderGrid, r_rw: f64, p: &Params, vox_mm: f64)
                 z: st.z_out,
                 carried: false,
             });
-            seen[theta as usize] = Some((st.r_out, st.z_out));
+            seen.insert(theta, (st.r_out, st.z_out));
             areas.push(st.area as f64);
             blob = nxt;
             prev = st;
@@ -593,8 +606,7 @@ pub(crate) fn track_wall(cyl: &CylinderGrid, r_rw: f64, p: &Params, vox_mm: f64)
                 stop_forward = Stop::WallDrop;
                 break;
             }
-            if theta >= 360
-                && let Some((lap_r, lap_z)) = seen[(theta - 360) as usize]
+            if let Some(&(lap_r, lap_z)) = seen.get(&(theta - 360))
                 && (r > lap_r - p.nest_r_mm || z < lap_z + p.nest_z_mm)
             {
                 stop_forward = Stop::NotInsideAndAbove;
@@ -611,7 +623,7 @@ pub(crate) fn track_wall(cyl: &CylinderGrid, r_rw: f64, p: &Params, vox_mm: f64)
                 z,
                 carried,
             });
-            seen[theta as usize] = Some((r, z));
+            seen.insert(theta, (r, z));
             if !carried {
                 hist.push((f64::from(theta), r, z));
             }
@@ -645,15 +657,24 @@ mod tests {
 
     #[test]
     fn arange_matches_numpy() {
-        let zs = arange(-3.0, 7.5, 0.05);
+        let zs = arange(-3.0, 7.5, 0.05).unwrap();
         assert_eq!(zs.len(), 210);
         assert_eq!(zs[2], -2.9000000000000004);
         assert_eq!(zs[209], 7.449999999999963);
-        let rs = arange(0.025, 5.200134446983003 + 1.0, 0.05);
+        let rs = arange(0.025, 5.200134446983003 + 1.0, 0.05).unwrap();
         assert_eq!(rs.len(), 124);
         assert_eq!(rs[1] - rs[0], 0.05000000000000001);
         assert_eq!(rs[2], 0.12500000000000003);
         assert_eq!(rs[123], 6.175000000000002);
+    }
+
+    #[test]
+    fn arange_refuses_what_numpy_refuses() {
+        // numpy raises ZeroDivisionError, and ValueError for an uncountable length.
+        assert!(arange(0.0, 1.0, 0.0).is_err());
+        assert!(arange(0.0, f64::INFINITY, 0.1).is_err());
+        assert!(arange(0.0, f64::NAN, 0.1).is_err());
+        assert_eq!(arange(1.0, 0.0, 0.1).unwrap(), Vec::<f64>::new());
     }
 
     #[test]

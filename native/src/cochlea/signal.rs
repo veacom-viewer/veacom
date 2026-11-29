@@ -1,5 +1,7 @@
 //! One-dimensional numpy and scipy routines the construction uses, with their exact meaning.
 
+use anyhow::{Result, ensure};
+
 use super::linalg::solve;
 
 /// scipy's `median_filter(x, size=3, mode="nearest")`.
@@ -134,8 +136,14 @@ pub(super) fn savgol_coeffs(window: usize) -> Vec<f64> {
 /// scipy's `savgol_filter(x, window, 2, mode="interp")`, `window` odd and at most `x.len()`: the centred
 /// least-squares quadratic inside; within half a window of either end, the quadratic fitted to the first or last
 /// `window` samples.
-pub(crate) fn savgol_interp(x: &[f64], window: usize) -> Vec<f64> {
+pub(crate) fn savgol_interp(x: &[f64], window: usize) -> Result<Vec<f64>> {
     let n = x.len();
+    // scipy refuses both: the quadratic needs more than 2 samples, and "interp" a window within the data.
+    ensure!(window > 2, "polyorder must be less than window_length");
+    ensure!(
+        window <= n,
+        "window_length must be less than or equal to the size of x"
+    );
     let half = window / 2;
     let w = savgol_coeffs(window);
     let mut y = vec![0.0; n];
@@ -151,7 +159,7 @@ pub(crate) fn savgol_interp(x: &[f64], window: usize) -> Vec<f64> {
     y[..half].copy_from_slice(&head);
     let tail = polyfit_eval(&t, &x[n - window..], &t[half + 1..]);
     y[n - half..].copy_from_slice(&tail);
-    y
+    Ok(y)
 }
 
 /// The slope of numpy's `polyfit(t, y, 1)`.
@@ -225,7 +233,7 @@ mod tests {
         let y: Vec<f64> = (0..70)
             .map(|i| (0.1 * f64::from(i)).sin() + 0.01 * f64::from(i).powf(1.5))
             .collect();
-        let s = savgol_interp(&y, 61);
+        let s = savgol_interp(&y, 61).unwrap();
         let want = [
             (0, 0.7023150164821486),
             (10, 0.9710881951489742),
@@ -245,6 +253,15 @@ mod tests {
             let j = k as f64 - 30.0;
             assert!((v - (8367.0 - 15.0 * j * j) / 226737.0).abs() < 1e-15);
         }
+    }
+
+    #[test]
+    fn savgol_refuses_what_scipy_refuses() {
+        let x: Vec<f64> = (0..20).map(f64::from).collect();
+        // scipy: "polyorder must be less than window_length", and the window must fit the data in "interp" mode.
+        assert!(savgol_interp(&x, 1).is_err());
+        assert!(savgol_interp(&x, 21).is_err());
+        assert!(savgol_interp(&x, 3).is_ok());
     }
 
     #[test]

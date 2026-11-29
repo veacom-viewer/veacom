@@ -88,7 +88,7 @@ fn routines_match_numpy_and_scipy() {
 
     exact_section(&doc, "arange", |c| {
         same_bits(
-            &wall::arange(float(&c["start"]), float(&c["stop"]), float(&c["step"])),
+            &wall::arange(float(&c["start"]), float(&c["stop"]), float(&c["step"])).unwrap(),
             &floats(&c["out"]),
         )
     });
@@ -226,7 +226,7 @@ fn routines_match_numpy_and_scipy() {
     for c in cases {
         let w = c["window"].as_u64().unwrap() as usize;
         largest = largest.max(worst(
-            &signal::savgol_interp(&floats(&c["x"]), w),
+            &signal::savgol_interp(&floats(&c["x"]), w).unwrap(),
             &floats(&c["out"]),
         ));
         largest = largest.max(worst(&signal::savgol_coeffs(w), &floats(&c["coeffs"])));

@@ -826,3 +826,55 @@ fn subsampled_fit_still_meets_the_phantom_criteria() {
         mb.length_to(720).unwrap() - ma.length_to(720).unwrap(),
     );
 }
+
+/// Parameter values the Python refuses are refused here too, and a limit of no practical size costs nothing: the
+/// lap-check table holds only the degrees reached, as the Python's dict does.
+#[test]
+fn unusual_parameters_fail_like_the_python() {
+    let case = load(DIR, "phantom_fine_r_cochlea");
+    let base = construct(
+        &case.mask,
+        &case.affine,
+        case.rw,
+        case.seed,
+        &Params::default(),
+    )
+    .unwrap();
+    let run = |p: Params| construct(&case.mask, &case.affine, case.rw, case.seed, &p);
+    let unlimited = run(Params {
+        max_deg: i32::MAX,
+        ..Params::default()
+    })
+    .unwrap();
+    assert_eq!(unlimited.measures, base.measures);
+    // savgol_filter raises for a window of 1; r[join] raises past the last measured degree; arange for a step of 0.
+    assert!(
+        run(Params {
+            smooth_window_deg: 0,
+            ..Params::default()
+        })
+        .is_err()
+    );
+    assert!(
+        run(Params {
+            min_join_deg: 2000,
+            ..Params::default()
+        })
+        .is_err()
+    );
+    assert!(
+        run(Params {
+            cyl_dr_mm: 0.0,
+            ..Params::default()
+        })
+        .is_err()
+    );
+    // The forward track stops at once on its limit, and the backward one still runs.
+    let short = run(Params {
+        max_deg: 10,
+        ..Params::default()
+    })
+    .unwrap();
+    assert_eq!(short.track.stop_forward, Stop::Limit);
+    assert_eq!(short.track.tracked_to_deg, 90);
+}

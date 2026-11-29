@@ -1,6 +1,6 @@
 //! The wall on whole degrees, smoothed and pinned to the round window, and the measures taken along it.
 
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 
 use super::Params;
 use super::signal::{interp, savgol_interp};
@@ -59,9 +59,14 @@ pub(crate) fn wall_curve(tr: &Track, r_rw: f64, p: &Params) -> Result<WallCurve>
     let mut z: Vec<f64> = theta.iter().map(|&t| interp(t, &th_m, &z_m)).collect();
     let w = p.smooth_window_deg | 1;
     let j = join.max(0) as usize;
+    // The Python reads r[join] here and raises IndexError.
+    ensure!(
+        j < n,
+        "the join at {join} degrees lies past the last measured degree, {t_hi}"
+    );
     if n > w + 2 && n.saturating_sub(j) > w + 2 {
-        let rs = savgol_interp(&r[j..], w);
-        let zs = savgol_interp(&z[j..], w);
+        let rs = savgol_interp(&r[j..], w)?;
+        let zs = savgol_interp(&z[j..], w)?;
         r[j..].copy_from_slice(&rs);
         z[j..].copy_from_slice(&zs);
     }
@@ -90,7 +95,7 @@ pub(crate) fn wall_curve(tr: &Track, r_rw: f64, p: &Params) -> Result<WallCurve>
 /// A, B, wall lengths, the angle reached at a length, and the wall at a few angles; None beyond the track.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Measures {
-    /// Round-window radius plus the wall radius at 180 degrees.
+    /// The wall radius at 0 degrees plus at 180. The wall is pinned to the round window at 0 unless `join_deg` is 0.
     pub a: Option<f64>,
     /// Wall radius at 90 plus at 270 degrees.
     pub b: Option<f64>,
