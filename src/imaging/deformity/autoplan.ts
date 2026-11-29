@@ -1037,33 +1037,57 @@ function runCorePlan(
       chosen = hto;
       why.push({ rule: 'tibial_single', summary: `Single tibial HTO (${hto.maxAngle.toFixed(1)}°) corrects the deformed tibia within all guardrails.` });
     } else if (dlo?.feasible) {
+      // A near miss does not add a second cut: within the near-miss margin the single HTO is favoured at the limit
+      // and the two-level plan, which meets every guardrail, is named as the alternative. Above the margin the
+      // two-level plan is favoured. Either way something is favoured: this branch never ends in a refusal.
       const htoExcess = hto ? maxViolationExcess(hto) : Infinity;
-      if (htoExcess > rules.dloSingleMissMinDeg) {
+      if (hto && htoExcess <= rules.dloSingleMissMinDeg) {
+        chosen = hto;
+        why.push({
+          rule: 'tibial_single_at_limit',
+          summary: `Single HTO misses a guardrail by only ${htoExcess.toFixed(2)}° (<= ${rules.dloSingleMissMinDeg}° near-miss margin) and is favoured at the limit rather than adding a cut to a normal femur (mLDFA ${mldfa.toFixed(1)}°); double-level DLO meets all guardrails and is the alternative.`,
+        });
+      } else {
         chosen = dlo;
         why.push({
           rule: 'tibial_to_dlo',
-          summary: `Single HTO exceeds guardrails by ${htoExcess.toFixed(1)}° (> ${rules.dloSingleMissMinDeg}° precondition); double-level DLO meets all guardrails.`,
-        });
-      } else {
-        why.push({
-          rule: 'dlo_precondition_blocked',
-          summary: `Single HTO misses a guardrail by ${htoExcess.toFixed(1)}° (<= ${rules.dloSingleMissMinDeg}°); double-level osteotomy is not favoured on a normal femur (mLDFA ${mldfa.toFixed(1)}°).`,
+          summary: `Single HTO exceeds guardrails by ${htoExcess.toFixed(1)}° (> ${rules.dloSingleMissMinDeg}° near-miss margin); double-level DLO meets all guardrails.`,
         });
       }
     }
   }
 
-  // Rule 4: Combined femoral + tibial deformity (both bones deformed -> requires DLO; never silently leave one deformed)
+  // Rule 4: Combined femoral + tibial deformity (both bones deformed -> DLO first; a single-level plan within every
+  // guardrail is favoured only when no DLO is, and the bone left outside normal is named, never left silent)
   if (!chosen && origin === 'combined') {
     if (dlo?.feasible) {
       chosen = dlo;
       why.push({ rule: 'combined_dlo', summary: 'Both femur and tibia are deformed; double-level DLO corrects both bones within all guardrails.' });
     } else {
-      why.push({ rule: 'combined_no_dlo', summary: 'Both femur and tibia are deformed, and double-level DLO cannot meet all guardrails; a single-level cut leaves one bone uncorrected.' });
+      const femurOut = correctionDirection === 'valgus' ? mldfa - rules.femoralVarusThreshold : rules.femoralValgusThreshold - mldfa;
+      const tibiaOut = correctionDirection === 'valgus' ? rules.tibialVarusThreshold - mpta : mpta - rules.tibialValgusThreshold;
+      const first = femurOut >= tibiaOut ? dfo : hto;
+      const second = femurOut >= tibiaOut ? hto : dfo;
+      const single = first?.feasible ? first : second?.feasible ? second : null;
+      if (single) {
+        chosen = single;
+        const post = single.simulation.leg.values;
+        const left = single.id === 'dfo'
+          ? `tibial MPTA ${(post.MPTA.value ?? mpta).toFixed(1)}° (normal ${rules.tibialVarusThreshold}°–${rules.tibialValgusThreshold}°)`
+          : `femoral mLDFA ${(post.mLDFA.value ?? mldfa).toFixed(1)}° (normal ${rules.femoralValgusThreshold}°–${rules.femoralVarusThreshold}°)`;
+        why.push({
+          rule: 'combined_single_within_limits',
+          summary: `Both femur and tibia are outside normal, and no double-level DLO meets all guardrails; single ${single.id.toUpperCase()} does and is favoured, leaving ${left} uncorrected.`,
+        });
+      } else {
+        why.push({ rule: 'combined_no_dlo', summary: 'Both femur and tibia are deformed, and neither double-level DLO nor a single-level cut meets all guardrails.' });
+      }
     }
   }
 
-  // Rule 5: Intra-articular or neutral-bone origin (no bony deformity; prefer matching single level, never cut normal femur for tiny guard miss)
+  // Rule 5: Intra-articular or neutral-bone origin (no bony deformity; prefer the matching single level, then the other
+  // single level, then the matching single level at the limit when it misses by no more than the near-miss margin,
+  // otherwise the double-level plan when it fits within every guardrail)
   if (!chosen && (origin === 'intra_articular' || origin === 'none' || origin === 'diaphyseal')) {
     const primary = correctionDirection === 'valgus' ? hto : dfo;
     const secondary = correctionDirection === 'valgus' ? dfo : hto;
@@ -1075,16 +1099,17 @@ function runCorePlan(
       why.push({ rule: 'single_alternate', summary: `Primary single-level option violates guardrails; single ${secondary.id.toUpperCase()} fits within all guardrails.` });
     } else if (dlo?.feasible) {
       const primaryExcess = primary ? maxViolationExcess(primary) : Infinity;
-      if (primaryExcess > rules.dloSingleMissMinDeg) {
+      if (primary && primaryExcess <= rules.dloSingleMissMinDeg) {
+        chosen = primary;
+        why.push({
+          rule: 'single_at_limit',
+          summary: `No bony deformity; single ${primary.id.toUpperCase()} misses a guardrail by only ${primaryExcess.toFixed(2)}° (<= ${rules.dloSingleMissMinDeg}° near-miss margin) and is favoured at the limit rather than cutting two normal bones; double-level DLO fits within all guardrails and is the alternative.`,
+        });
+      } else {
         chosen = dlo;
         why.push({
           rule: 'neutral_to_dlo',
-          summary: `Single-level correction exceeds guardrails by ${primaryExcess.toFixed(1)}° (> ${rules.dloSingleMissMinDeg}°); double-level DLO fits within all guardrails.`,
-        });
-      } else {
-        why.push({
-          rule: 'dlo_precondition_blocked',
-          summary: `Single-level option misses a guardrail by ${primaryExcess.toFixed(1)}° (<= ${rules.dloSingleMissMinDeg}°); double-level osteotomy is not favoured on normal bones.`,
+          summary: `Single-level correction exceeds guardrails by ${primaryExcess.toFixed(1)}° (> ${rules.dloSingleMissMinDeg}° near-miss margin); double-level DLO fits within all guardrails.`,
         });
       }
     }
@@ -1096,6 +1121,22 @@ function runCorePlan(
     const idx = originOrder.indexOf(id);
     return idx >= 0 ? idx : originOrder.length;
   };
+
+  // Invariant: a plan is refused only when no tibial, femoral or double-level strategy is within every guardrail.
+  // The rules above name the strategy preferred for each origin. When that one does not fit and another does, the
+  // one that fits is favoured and the reasons say so, rather than reporting that nothing satisfies the limits.
+  if (!chosen) {
+    const within = [hto, dfo, dlo]
+      .filter((c): c is StrategyCandidate => Boolean(c?.feasible))
+      .sort((a, b) => orderOf(a.id) - orderOf(b.id));
+    if (within.length) {
+      chosen = within[0];
+      why.push({
+        rule: 'within_limits_fallback',
+        summary: `The strategy preferred for this origin (${origin}) does not meet all guardrails; ${within[0].id.toUpperCase()} does and is favoured instead.`,
+      });
+    }
+  }
 
   const ordered = [...candidates].sort((a, b) => {
     if (chosen && a.id === chosen.id) return -1;

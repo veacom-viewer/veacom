@@ -693,6 +693,7 @@ export const en = {
   'deformity.autoplan.recommended': 'Favoured',
   'deformity.autoplan.alternative': 'Alternative',
   'deformity.autoplan.outsideLimits': 'Outside limits',
+  'deformity.autoplan.atLimit': 'At the limit',
   'deformity.autoplan.borderline': 'Borderline',
   'deformity.autoplan.outcome.aligned': 'Aligned (no cut)',
   'deformity.autoplan.outcome.atTarget': 'Already at target (no cut)',

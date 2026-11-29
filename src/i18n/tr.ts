@@ -696,6 +696,7 @@ export const tr: Record<keyof typeof en, string> = {
   'deformity.autoplan.recommended': 'Tercih edilen',
   'deformity.autoplan.alternative': 'Alternatif',
   'deformity.autoplan.outsideLimits': 'Sınır dışında',
+  'deformity.autoplan.atLimit': 'Sınır değerinde',
   'deformity.autoplan.borderline': 'Sınırda',
   'deformity.autoplan.outcome.aligned': 'Normal dizilim (kesi yok)',
   'deformity.autoplan.outcome.atTarget': 'Hedefte (kesi yok)',
