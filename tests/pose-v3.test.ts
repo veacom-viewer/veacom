@@ -64,6 +64,14 @@ describe('Pose v3 ray-to-cabin geometry (film_geometry parity)', () => {
     assert.equal(ordinaryNoSid.geometryKind, 'ordinary');
     assert.equal(ordinaryNoSid.assumedSid, true);
     assert.ok(ordinaryNoSid.bandDeg > 5.4 && ordinaryNoSid.bandDeg < 5.7);
+
+    // Ordinary film with patient-plane pixelMmX (0.16) and detector-plane detectorPixelMmX (0.20) paired with SID 2000:
+    // obliquity uses the detector-plane offset (500 px * 0.20 = 100 mm) / 2000 mm rather than mixing planes.
+    const ordinaryDetPlane = resolveKneePoseV3(
+      { yawRayDeg: 8.0, flexDeg: 0, sigmaYawDeg: 2.0, kneeXpx: 1500 },
+      { kneeXpx: 1500, imageColumns: 2000, pixelMmX: 0.16, detectorPixelMmX: 0.2, leg: 'right', manufacturer: 'Siemens', sourceDetectorMm: 2000 },
+    );
+    assertClose(ordinaryDetPlane.obliquityDeg, Math.atan2(100, 2000) * 180 / Math.PI, 9);
   });
 });
 

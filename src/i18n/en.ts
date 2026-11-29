@@ -590,6 +590,7 @@ export const en = {
   'deformity.plateauInboard': 'Plateau points from the model sit inside the rim: WBL and the target marker widen the plateau by 46% while both remain as suggested. Move them to the edges to measure directly.',
   'deformity.plateauInboardShort': 'model\'s plateau points inside the rim',
   'deformity.wblWidenedShort': 'widened plateau (+{pct}%)',
+  'deformity.plateauDirectStatus': 'Plateau is now measured edge to edge as marked.',
   'deformity.swapped': 'Medial and lateral look swapped: {names}.',
   'deformity.swappedTitle': 'Check the landmarks',
   'deformity.headFit': 'The head\'s outline is not round: check its points.',

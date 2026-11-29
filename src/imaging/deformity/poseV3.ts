@@ -64,6 +64,8 @@ export interface PoseGeometryContext {
   kneeXpx: number;
   imageColumns: number;
   pixelMmX: number;
+  /** Detector-plane pixel spacing along x when known (ImagerPixelSpacing[0]); paired with sourceDetectorMm. */
+  detectorPixelMmX?: number;
   leg: ImageLeg;
   manufacturer?: string;
   sourceDetectorMm?: number;
@@ -126,7 +128,6 @@ export function cabinFromRayDeg(yawRayDeg: number, phiDeg: number, source: Sourc
 /** Converts raw Pose v3 ray-frame output into a complete cabin- and ray-frame positioning readout. */
 export function resolveKneePoseV3(raw: RawPoseV3, context: PoseGeometryContext): KneePoseV3 {
   const centralXpx = context.imageColumns / 2;
-  const offsetMm = lateralOffsetFromImageMm(context.kneeXpx, centralXpx, context.pixelMmX, context.leg);
   const isEos = /\bEOS\b/i.test(context.manufacturer ?? '');
   const sourceSide: SourceSide = /^PA\b/i.test((context.viewPosition ?? '').trim()) ? 'posterior' : 'anterior';
 
@@ -139,16 +140,36 @@ export function resolveKneePoseV3(raw: RawPoseV3, context: PoseGeometryContext):
   if (isEos) {
     geometryKind = 'eos';
     sourceDistanceMm = POSE_V3.eosSourceToIsocentreMm;
+    const offsetMm = lateralOffsetFromImageMm(context.kneeXpx, centralXpx, context.pixelMmX, context.leg);
     phiDeg = rayObliquityDeg(offsetMm, sourceDistanceMm);
     halfSpreadDeg = 0;
     assumedSid = false;
   } else {
     geometryKind = 'ordinary';
-    const ordinary = ordinaryFilmObliquityDeg(offsetMm, context.sourceDetectorMm);
-    phiDeg = ordinary.phiDeg;
-    halfSpreadDeg = ordinary.halfSpreadDeg;
-    assumedSid = ordinary.assumedSid;
-    sourceDistanceMm = ordinary.sourceDistanceMm;
+    const hasDetectorSpacing = context.detectorPixelMmX !== undefined && Number.isFinite(context.detectorPixelMmX) && context.detectorPixelMmX > 0;
+    const hasSourcePatient = context.sourcePatientMm !== undefined && Number.isFinite(context.sourcePatientMm) && context.sourcePatientMm > 0;
+    const hasSourceDetector = context.sourceDetectorMm !== undefined && Number.isFinite(context.sourceDetectorMm) && context.sourceDetectorMm > 0;
+    if (hasDetectorSpacing) {
+      const detectorOffsetMm = lateralOffsetFromImageMm(context.kneeXpx, centralXpx, context.detectorPixelMmX!, context.leg);
+      const ordinary = ordinaryFilmObliquityDeg(detectorOffsetMm, context.sourceDetectorMm);
+      phiDeg = ordinary.phiDeg;
+      halfSpreadDeg = ordinary.halfSpreadDeg;
+      assumedSid = ordinary.assumedSid;
+      sourceDistanceMm = ordinary.sourceDistanceMm;
+    } else if (hasSourcePatient && !hasSourceDetector) {
+      const patientOffsetMm = lateralOffsetFromImageMm(context.kneeXpx, centralXpx, context.pixelMmX, context.leg);
+      phiDeg = rayObliquityDeg(patientOffsetMm, context.sourcePatientMm!);
+      halfSpreadDeg = 0;
+      assumedSid = false;
+      sourceDistanceMm = context.sourcePatientMm!;
+    } else {
+      const offsetMm = lateralOffsetFromImageMm(context.kneeXpx, centralXpx, context.pixelMmX, context.leg);
+      const ordinary = ordinaryFilmObliquityDeg(offsetMm, context.sourceDetectorMm);
+      phiDeg = ordinary.phiDeg;
+      halfSpreadDeg = ordinary.halfSpreadDeg;
+      assumedSid = ordinary.assumedSid;
+      sourceDistanceMm = ordinary.sourceDistanceMm;
+    }
   }
 
   const yawCabinDeg = cabinFromRayDeg(raw.yawRayDeg, phiDeg, sourceSide);

@@ -169,6 +169,7 @@ describe('the model in the page', () => {
       served = { stageA: a.bytes, stageB: b.bytes, poseV3: p.bytes };
       const loaded = await loadModel(() => {});
       assert.deepEqual(Buffer.from(loaded.stageA), a.bytes);
+      assert.ok(loaded.poseV3);
       assert.deepEqual(Buffer.from(loaded.poseV3), p.bytes);
       await loadModel(() => {});
       assert.equal(fetchPart.mock.callCount(), 6, 'Checked once, the graphs are not asked for again.');

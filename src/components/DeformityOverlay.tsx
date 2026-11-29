@@ -174,9 +174,8 @@ export function PlanLayers({ volume, view, size, mapping }: Props) {
   const found = state.open && state.simulate ? shown(volume, view, state.films) : null;
   const plan = found ? planView(found.film, found.frame) : null;
   const layers = plan ? fragmentViews(plan) : [];
-  // Only split into separate composited layers at cuts with non-zero local motion: an unmoved second cut shares its
-  // parent segment's exact motion without any antialiasing seam along its boundary.
-  const active = layers.filter(item => item.localMoving);
+  // Only split into separate composited layers at cuts with non-zero local motion and a non-empty clipped polygon.
+  const active = layers.filter(item => item.localMoving && item.segment.length >= 3);
   const attachCanvas = (node: HTMLCanvasElement | null) => {
     canvas.current = node;
     return () => {
@@ -688,7 +687,7 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
       {marker.points.map((p, index) => <circle key={index} cx={at(p)[0]} cy={at(p)[1]} r={4} fill={COLOUR.marker} stroke="#000" {...handleProps({ kind: 'marker', index })} />)}
     </g>}
     {/* Direct drag-to-translate hit areas on moved bone segments (under all lines and handles so handles keep priority). */}
-    {simulating && !state.editCutout && !placing && fragmentViews(plan).map(layer => {
+    {simulating && !state.editCutout && !placing && fragmentViews(plan).filter(layer => layer.segment.length >= 3).map(layer => {
       const cutSim = layer.cut;
       const movedPoly = layer.segment.map(p => at(moved(cutSim.totalMotion, p, plan.mm)));
       const isSelected = cutSim.index === selectedCut;

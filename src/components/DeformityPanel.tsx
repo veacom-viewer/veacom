@@ -23,7 +23,7 @@ import { resolveKneePoseV3, type KneePoseV3 } from '../imaging/deformity/poseV3'
 import { UNCHECKED } from '../imaging/deformity/suggest';
 import { activeCutIndex, activePlan, deformity, filmKey, newPlan, useDeformity, type FilmPlans, type Marker } from '../ui/deformityStore';
 import {
-  acceptSuggestions, addCoraCut, applyAutoPlan, clearSuggestions, fromUnchecked, imageSideOnScreen, nextLandmark, planView,
+  acceptSuggestions, addCoraCut, applyAutoPlan, clearSuggestions, fromUnchecked, hasModelPlateauPoints, imageSideOnScreen, nextLandmark, planView,
   removeOsteotomy, resetCutFragment, resetCutShifts, selectOsteotomy, uncheckedAsSuggested, updateOsteotomy,
   withSuggestions, type PlanView,
 } from '../ui/deformityPlan';
@@ -159,6 +159,17 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
     return () => window.removeEventListener('keydown', stop, true);
   }, [hasPlacing]);
   useEffect(() => { shownFilm.current = { key, frame }; }, [key, frame]);
+  const activePlanEntry = film ? activePlan(film) : null;
+  const activePlanId = activePlanEntry?.id;
+  const activePlanWidened = Boolean(activePlanEntry && hasModelPlateauPoints(activePlanEntry));
+  const prevPlateauWidened = useRef<{ planId: string | undefined; widened: boolean }>({ planId: undefined, widened: false });
+  useEffect(() => {
+    const prev = prevPlateauWidened.current;
+    prevPlateauWidened.current = { planId: activePlanId, widened: activePlanWidened };
+    if (prev.planId !== undefined && prev.planId === activePlanId && prev.widened && !activePlanWidened) {
+      setStatus(t('deformity.plateauDirectStatus'));
+    }
+  }, [activePlanId, activePlanWidened, t]);
   if (!film) return <section className="deformity-panel" data-testid="deformity-panel" aria-label={t('deformity.title')} />;
   const view = planView(film, frame), plan = view.plan, leg = view.leg, tag = calibrationTag(frame, 'auto');
   const cuts = plan.osteotomies;
@@ -273,6 +284,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
           kneeXpx: reply.pose.kneeXpx,
           imageColumns: frame.dimensions[0],
           pixelMmX: mm[0],
+          detectorPixelMmX: projection?.imagerPixelSpacing?.[0],
           leg: targetLeg,
           manufacturer: frame.manufacturer,
           sourceDetectorMm: projection?.sourceDetector,
@@ -372,11 +384,13 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
     setBusy(true);
     const wasSimulated = state.simulate;
     const wasEditCutout = state.editCutout;
+    const initialTargetWbl = state.targetWblByPlan[plan.id];
     const generation = operationGeneration.current;
     const check = (simulation: boolean) => {
       const live = deformity.get();
-      if (operationGeneration.current !== generation || live.films[key] !== film || !live.open || live.simulate !== simulation ||
-        viewport() !== element || element.querySelector('[data-testid="deformity-drawing"]')?.getAttribute('data-film') !== key) throw REPORT_CHANGED;
+      if (operationGeneration.current !== generation || live.films[key] !== film || !live.open || live.simulate !== simulation
+        || live.targetWblByPlan[plan.id] !== initialTargetWbl || viewport() !== element
+        || element.querySelector('[data-testid="deformity-drawing"]')?.getAttribute('data-film') !== key) throw REPORT_CHANGED;
     };
     try {
       deformity.setEditCutout(false);

@@ -32,6 +32,8 @@ export interface Osteotomy {
   fragment: Point[];
   /** True while cut ends come from assumed cortex spans rather than cortices marked or dragged on the film. */
   wedgeApproximate?: boolean;
+  /** In-memory tracking of which assumed cut ends ([opening/closing end, hinge end]) the reader has dragged. */
+  cortexMarked?: [boolean, boolean];
 }
 
 /** The bone's distal direction on the plane: hip to knee for the femur, knee to ankle for the tibia. */

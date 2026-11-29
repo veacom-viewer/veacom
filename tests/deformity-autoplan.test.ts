@@ -757,7 +757,7 @@ describe('AO / Paley automated osteotomy planner', () => {
       .candidates.find(c => c.id === 'dfo')!;
     assertClose(dfoValgus.simulation.cuts[0].boneWidth, Math.hypot((0.84 + 0.81) * 48 - 6, 16), 1);
 
-    // Auto-planned cuts carry wedgeApproximate: true until the reader moves a cut end or hinge handle.
+    // Auto-planned cuts stay approximate until BOTH the opening cortex end and the hinge end are dragged.
     assert.equal(htoWide.cuts[0].wedgeApproximate, true);
     assert.equal(dfoWide.cuts[0].wedgeApproximate, true);
     const plan = newPlan('R');
@@ -767,9 +767,51 @@ describe('AO / Paley automated osteotomy planner', () => {
     };
     const applied = applyAutoPlan(film, htoWide.cuts);
     assert.equal(activePlan(applied).osteotomies[0].wedgeApproximate, true);
-    const draggedEnd = moveHandle(applied, { kind: 'cut', cutIndex: 0, index: 0 }, [210, 560]);
-    assert.equal(activePlan(draggedEnd).osteotomies[0].wedgeApproximate, undefined);
-    const draggedHinge = moveHandle(applied, { kind: 'hinge', cutIndex: 0 }, [160, 540]);
-    assert.equal(activePlan(draggedHinge).osteotomies[0].wedgeApproximate, undefined);
+    const draggedEndOnly = moveHandle(applied, { kind: 'cut', cutIndex: 0, index: 0 }, [210, 560]);
+    assert.equal(activePlan(draggedEndOnly).osteotomies[0].wedgeApproximate, true);
+    const draggedHingeOnly = moveHandle(applied, { kind: 'hinge', cutIndex: 0 }, [160, 540]);
+    assert.equal(activePlan(draggedHingeOnly).osteotomies[0].wedgeApproximate, true);
+    const draggedBoth = moveHandle(draggedEndOnly, { kind: 'hinge', cutIndex: 0 }, [160, 540]);
+    assert.equal(activePlan(draggedBoth).osteotomies[0].wedgeApproximate, undefined);
+  });
+
+  it('guards non-numeric rule overrides, zero DLO steps, unplaced sigma, explicit input plateau ratio, and JLCA-zeroed cuts', () => {
+    const input = syntheticLeg({ mLDFA: 94, MPTA: 81, jlca: 5 });
+    const leg = measureLeg(input);
+    const legCora = coras(leg, input.mmPerPixel, input.lateral);
+
+    // Non-numeric override is rejected rather than silently disabling guardrails.
+    assert.throws(() => autoPlanOsteotomy(input, leg, legCora, {
+      limits: { jloMax: 'invalid' as unknown as number },
+    }), /Invalid limits override/);
+
+    // Zero DLO step overrides do not hang and still produce a finite plan.
+    const zeroStep = autoPlanOsteotomy(input, leg, legCora, {
+      targetWblPercent: 62.5,
+      rules: { dloFemoralGoalStepDeg: 0, dloGoalMinStepDeg: 0 },
+    });
+    assert.ok(zeroStep.candidates.length > 0);
+
+    // Sigma supplied only on an unplaced landmark (syntheticLeg omits tibialShaftProximal) returns null uncertainty and stability.
+    const unplacedSig = autoPlanOsteotomy(input, leg, legCora, {
+      targetWblPercent: 62.5,
+      sigmaMm: { tibialShaftProximal: [2, 2] },
+    });
+    assert.equal(unplacedSig.metricSigma, null);
+    assert.equal(unplacedSig.stability, null);
+
+    // Explicit plateauRimExtensionSpanRatio = 0 on LegInput is preserved when no rule override is passed.
+    const manualInput: LegInput = { ...input, plateauRimExtensionSpanRatio: 0 };
+    const manualPlan = autoPlanOsteotomy(manualInput, measureLeg(manualInput), legCora, { targetWblPercent: 62.5 });
+    assert.equal(manualPlan.rules.plateauRimExtensionSpanRatio, 0);
+
+    // Extreme JLCA compensation that zeroes every single-level cut does not falsely report at_target.
+    const jlcaZeroed = autoPlanOsteotomy(input, leg, legCora, {
+      targetWblPercent: 62.5,
+      compensateJlca: true,
+      rules: { jlcaCompFactor: 100 },
+    });
+    assert.notEqual(jlcaZeroed.status, 'at_target');
+    assert.ok(jlcaZeroed.why.some(step => step.rule === 'jlca_compensated_zero'));
   });
 });

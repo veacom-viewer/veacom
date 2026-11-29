@@ -349,9 +349,10 @@ function shiftLandmarkPoints(
   return { ...points, [name]: list.map(([x, y]): Point => [x + dxPx, y + dyPx]) };
 }
 
-function hasUsableSigma(sigmaMm: LandmarkSigma | undefined): sigmaMm is LandmarkSigma {
+function hasUsableSigma(sigmaMm: LandmarkSigma | undefined, points: Landmarks): sigmaMm is LandmarkSigma {
   if (!sigmaMm) return false;
   return PROPAGATED_LANDMARKS.some(name => {
+    if (!points[name]?.length) return false;
     const s = sigmaMm[name];
     return Boolean(s && ((Number.isFinite(s[0]) && s[0] > 0) || (Number.isFinite(s[1]) && s[1] > 0)));
   });
@@ -366,7 +367,7 @@ export function propagateMetricSigma(
   input: LegInput,
   sigmaMm: LandmarkSigma | undefined,
 ): MetricSigma | null {
-  if (!input.mmPerPixel || !hasUsableSigma(sigmaMm)) return null;
+  if (!input.mmPerPixel || !hasUsableSigma(sigmaMm, input.points)) return null;
   const [sx, sy] = input.mmPerPixel;
   const hMm = 0.5;
   const varSum = { HKA: 0, mLDFA: 0, MPTA: 0, JLCA: 0, WBL: 0, KJLO: 0 };
@@ -628,11 +629,12 @@ function dloFemoralGoals(correctionDir: 'valgus' | 'varus', limits: AutoPlanLimi
   const lo = limits.mldfaMin + rules.dloGuardMarginDeg;
   const hi = limits.mldfaMax - rules.dloGuardMarginDeg;
   if (lo > hi) return [Number(((limits.mldfaMin + limits.mldfaMax) / 2).toFixed(2))];
-  const step = Math.max(rules.dloGoalMinStepDeg, rules.dloFemoralGoalStepDeg);
+  const rawStep = Math.max(rules.dloGoalMinStepDeg, rules.dloFemoralGoalStepDeg);
+  const step = Number.isFinite(rawStep) && rawStep > 0 ? Math.max(0.05, rawStep) : 1;
   const ideal = Math.max(lo, Math.min(hi, rules.dloFemoralIdealDeg));
   const goals: number[] = [Number(ideal.toFixed(2))];
   const sign = correctionDir === 'valgus' ? -1 : 1;
-  for (let g = ideal + sign * step; sign < 0 ? g >= lo - 1e-6 : g <= hi + 1e-6; g += sign * step) {
+  for (let g = ideal + sign * step; (sign < 0 ? g >= lo - 1e-6 : g <= hi + 1e-6) && goals.length < 500; g += sign * step) {
     goals.push(Number(Math.max(lo, Math.min(hi, g)).toFixed(2)));
   }
   const bound = Number((sign < 0 ? lo : hi).toFixed(2));
@@ -825,6 +827,7 @@ function runCorePlan(
   const wblTarget: Target = { kind: 'wbl', percent: requestedWbl };
   const candidates: StrategyCandidate[] = [];
   const belowMinCutSolved: Array<{ id: 'hto' | 'dfo'; degrees: number }> = [];
+  let jlcaZeroedCount = 0;
 
   if (rules.plateauRimExtensionSpanRatio > 0) {
     why.push({
@@ -846,8 +849,10 @@ function runCorePlan(
         };
         const cand = evaluateCandidate('hto', [cut], input, leg, limits);
         if (cand) candidates.push(cand);
+      } else if (solved.degrees < rules.minSingleCutAngle) {
+        belowMinCutSolved.push({ id: 'hto', degrees: Number(solved.degrees.toFixed(1)) });
       } else {
-        belowMinCutSolved.push({ id: 'hto', degrees: deg });
+        jlcaZeroedCount += 1;
       }
     }
   }
@@ -864,8 +869,10 @@ function runCorePlan(
         };
         const cand = evaluateCandidate('dfo', [cut], input, leg, limits);
         if (cand) candidates.push(cand);
+      } else if (solved.degrees < rules.minSingleCutAngle) {
+        belowMinCutSolved.push({ id: 'dfo', degrees: Number(solved.degrees.toFixed(1)) });
       } else {
-        belowMinCutSolved.push({ id: 'dfo', degrees: deg });
+        jlcaZeroedCount += 1;
       }
     }
   }
@@ -920,6 +927,17 @@ function runCorePlan(
         why: [...why, {
           rule: 'at_target',
           summary: `WBL (${wbl.toFixed(1)}%) is already at target ${requestedWbl.toFixed(1)}%: solved correction (${smallest.toFixed(1)}°) is below minimum single-level cut angle (${rules.minSingleCutAngle}°).`,
+        }],
+        candidates: [], recommendedId: null,
+      };
+    }
+    if (jlcaZeroedCount > 0) {
+      return {
+        status: 'no_strategy_within_limits', deformity, correctionDirection, origin, originUncheckedLandmarks,
+        targetWblPercent: requestedWbl, targetWblPoint, jlcaReductionDeg, jlcaWarningDeg, jloBefore,
+        why: [...why, {
+          rule: 'jlca_compensated_zero',
+          summary: `JLCA angular reduction (${jlcaReductionDeg.toFixed(1)}°) reduced every candidate cut below the minimum single-level cut angle (${rules.minSingleCutAngle}°).`,
         }],
         candidates: [], recommendedId: null,
       };
@@ -1079,7 +1097,7 @@ function runStabilityMonteCarlo(
   limits: AutoPlanLimits,
   rules: AutoPlanRules,
 ): { stability: DecisionStability; postSigmaByStrategy: Partial<Record<StrategyId, CandidateSigma>> } | null {
-  if (!input.mmPerPixel || !hasUsableSigma(sigmaMm)) return null;
+  if (!input.mmPerPixel || !hasUsableSigma(sigmaMm, input.points)) return null;
   const [sx, sy] = input.mmPerPixel;
   const samples = Math.max(10, Math.round(rules.borderlineSampleCount));
   const randn = makeGaussianRng(0x56454101);
@@ -1170,6 +1188,19 @@ function runStabilityMonteCarlo(
 
 const STRATEGY_IDS = new Set<string>(['hto', 'dfo', 'dlo', 'cora_femur', 'cora_tibia']);
 
+function validatedOverrides<T extends object>(raw: Partial<T> | undefined, label: string): Partial<T> {
+  if (!raw) return {};
+  const clean: Partial<T> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined) continue;
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new Error(`Invalid ${label} override for "${key}": expected a finite number.`);
+    }
+    clean[key as keyof T] = value as T[keyof T];
+  }
+  return clean;
+}
+
 /**
  * Runs the automated coronal osteotomy analysis and returns ranked, ready-to-simulate candidate strategies
  * (Single HTO, Single DFO, Double-Level DLO, and mid-shaft CORA where indicated) together with guardrail checks,
@@ -1181,11 +1212,19 @@ export function autoPlanOsteotomy(
   cora: { femur: Cora | null; tibia: Cora | null },
   options: AutoPlanOptions = {},
 ): AutoPlanResult {
+  const ruleOverrides = validatedOverrides<AutoPlanRules>(options.rules, 'rules');
+  const limitOverrides = validatedOverrides<AutoPlanLimits>(options.limits, 'limits');
   const rules: AutoPlanRules = {
     ...DEFAULT_AUTOPLAN_RULES,
-    ...options.rules,
-    ...options.limits,
+    ...ruleOverrides,
+    ...limitOverrides,
   };
+  if (ruleOverrides.plateauRimExtensionSpanRatio === undefined && input.plateauRimExtensionSpanRatio !== undefined) {
+    if (!Number.isFinite(input.plateauRimExtensionSpanRatio) || input.plateauRimExtensionSpanRatio < 0) {
+      throw new Error('Invalid plateauRimExtensionSpanRatio on LegInput: expected a non-negative finite number.');
+    }
+    rules.plateauRimExtensionSpanRatio = input.plateauRimExtensionSpanRatio;
+  }
   const limits: AutoPlanLimits = {
     mptaMin: rules.mptaMin,
     mptaMax: rules.mptaMax,
@@ -1212,7 +1251,7 @@ export function autoPlanOsteotomy(
   let borderline = false;
   let alternativeId: StrategyId | null = null;
 
-  if (core.status !== 'unavailable' && options.sigmaMm && hasUsableSigma(options.sigmaMm) && input.mmPerPixel) {
+  if (core.status !== 'unavailable' && options.sigmaMm && hasUsableSigma(options.sigmaMm, input.points) && input.mmPerPixel) {
     const baseOutcome: DecisionOutcome = core.recommendedId
       ?? (core.status === 'aligned' ? 'aligned'
         : core.status === 'at_target' ? 'at_target'

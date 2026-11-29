@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import { registerHooks } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { AutoPlanOptions, AutoPlanRules, LandmarkSigma } from '../src/imaging/deformity/autoplan.ts';
+import type { AutoPlanLimits, AutoPlanOptions, AutoPlanRules, LandmarkSigma } from '../src/imaging/deformity/autoplan.ts';
 import type { LandmarkName } from '../src/imaging/deformity/landmarks.ts';
 import type { Landmarks, LegInput, Side } from '../src/imaging/deformity/measure.ts';
 import type { Point } from '../src/imaging/deformity/plane.ts';
@@ -156,25 +156,48 @@ function parseInput(payload: unknown, planIndexOverride?: number): { input: LegI
   return { input: { side: obj.side, points, mmPerPixel: mm, lateral }, options };
 }
 
+function parseNumericRecord<T extends Record<string, number>>(raw: unknown, label: string): Partial<T> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`Invalid ${label} JSON: expected an object of numeric overrides.`);
+  }
+  const out: Partial<T> = {};
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (typeof value !== 'number' || !Number.isFinite(value)) {
+      throw new Error(`Invalid ${label} override for "${key}": expected a finite number.`);
+    }
+    out[key as keyof T] = value as T[keyof T];
+  }
+  return out;
+}
+
 export function runAutoPlanJson(
   payload: unknown,
-  cliOverrides: { targetWblPercent?: number; compensateJlca?: boolean; planIndex?: number; rules?: Partial<AutoPlanRules> } = {},
+  cliOverrides: { targetWblPercent?: number; compensateJlca?: boolean; planIndex?: number; rules?: Partial<AutoPlanRules>; limits?: Partial<AutoPlanLimits> } = {},
 ) {
   const { input, options } = parseInput(payload, cliOverrides.planIndex);
+  const mergedRules = {
+    ...(options.rules ? parseNumericRecord<AutoPlanRules>(options.rules, 'options.rules') : {}),
+    ...(cliOverrides.rules ? parseNumericRecord<AutoPlanRules>(cliOverrides.rules, 'rules') : {}),
+  };
+  const mergedLimits = {
+    ...(options.limits ? parseNumericRecord<AutoPlanLimits>(options.limits, 'options.limits') : {}),
+    ...(cliOverrides.limits ? parseNumericRecord<AutoPlanLimits>(cliOverrides.limits, 'limits') : {}),
+  };
   const mergedOptions: AutoPlanOptions = {
     ...options,
     ...(cliOverrides.targetWblPercent !== undefined ? { targetWblPercent: cliOverrides.targetWblPercent } : {}),
     ...(cliOverrides.compensateJlca !== undefined ? { compensateJlca: cliOverrides.compensateJlca } : {}),
-    ...(cliOverrides.rules ? { rules: { ...options.rules, ...cliOverrides.rules } } : {}),
+    ...(Object.keys(mergedRules).length ? { rules: mergedRules } : {}),
+    ...(Object.keys(mergedLimits).length ? { limits: mergedLimits } : {}),
   };
-  const resolvedRules: AutoPlanRules = {
-    ...DEFAULT_AUTOPLAN_RULES,
-    ...mergedOptions.rules,
-    ...mergedOptions.limits,
-  };
+  const plateauRatio = mergedRules.plateauRimExtensionSpanRatio !== undefined
+    ? mergedRules.plateauRimExtensionSpanRatio
+    : input.plateauRimExtensionSpanRatio !== undefined
+      ? input.plateauRimExtensionSpanRatio
+      : DEFAULT_AUTOPLAN_RULES.plateauRimExtensionSpanRatio;
   const effectiveInput: LegInput = {
     ...input,
-    plateauRimExtensionSpanRatio: resolvedRules.plateauRimExtensionSpanRatio,
+    plateauRimExtensionSpanRatio: plateauRatio,
   };
   const leg = measureLeg(effectiveInput);
   const legCora = coras(leg, effectiveInput.mmPerPixel, effectiveInput.lateral);
@@ -254,13 +277,14 @@ export function runAutoPlanJson(
 function main() {
   const args = process.argv.slice(2);
   let inputPath = '-';
-  const overrides: { targetWblPercent?: number; compensateJlca?: boolean; planIndex?: number; rules?: Partial<AutoPlanRules> } = {};
+  const overrides: { targetWblPercent?: number; compensateJlca?: boolean; planIndex?: number; rules?: Partial<AutoPlanRules>; limits?: Partial<AutoPlanLimits> } = {};
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--target-wbl') overrides.targetWblPercent = Number(args[++i]);
     else if (arg === '--compensate-jlca') overrides.compensateJlca = true;
     else if (arg === '--plan-index') overrides.planIndex = Number(args[++i]);
-    else if (arg === '--rules' || arg === '--limits') overrides.rules = { ...overrides.rules, ...(JSON.parse(args[++i]) as Partial<AutoPlanRules>) };
+    else if (arg === '--rules') overrides.rules = { ...overrides.rules, ...parseNumericRecord<AutoPlanRules>(JSON.parse(args[++i]), '--rules') };
+    else if (arg === '--limits') overrides.limits = { ...overrides.limits, ...parseNumericRecord<AutoPlanLimits>(JSON.parse(args[++i]), '--limits') };
     else if (arg === '--list-rules') {
       process.stdout.write(`${JSON.stringify({
         rulesVersion: AUTOPLAN_RULES_VERSION,

@@ -48,25 +48,36 @@ export function framePixels(volume: Volume, frameIndex: number): PixelArray {
 
 const hex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
+export type LoadedModels = Pick<Record<ModelPart, ArrayBuffer>, 'stageA' | 'stageB'> & Partial<Pick<Record<ModelPart, ArrayBuffer>, 'poseV3'>>;
+
 /** The model's graphs, fetched by the app (desktop: main process, cached in userData; browser: this site, cached in
  * Cache Storage) and checked here against the SHA-256 the app was built with. Kept for the session once checked. */
-interface Loading { loading: Promise<Record<ModelPart, ArrayBuffer>>; loaded: boolean }
+interface Loading { loading: Promise<LoadedModels>; loaded: boolean }
 let models: Loading | null = null;
 /** Fails with `unavailable` (no way to fetch them), `download` (not received) or `checksum` (not the files expected). */
-export function loadModel(onProgress: (received: number) => void): Promise<Record<ModelPart, ArrayBuffer>> {
+export function loadModel(onProgress: (received: number) => void): Promise<LoadedModels> {
   const fetchPart = window.veacom?.landmarkModel;
   if (!fetchPart) return Promise.reject(new Error('unavailable'));
   if (models) return models.loading;
   const received = Object.fromEntries(MODEL_PARTS.map(part => [part, 0])) as Record<ModelPart, number>;
-  const loading = Promise.all(MODEL_PARTS.map(async part => {
+  const fetchVerified = async (part: ModelPart): Promise<ArrayBuffer> => {
     const bytes = await fetchPart(part, count => {
       received[part] = count;
       onProgress(MODEL_PARTS.reduce((sum, key) => sum + received[key], 0));
     })
       .catch((error: unknown) => { throw new Error((error as Error | null)?.message === 'checksum' ? 'checksum' : 'download', { cause: error }); });
     if (bytes.byteLength !== manifest.files[part].bytes || hex(await crypto.subtle.digest('SHA-256', bytes)) !== manifest.files[part].sha256) throw new Error('checksum');
-    return [part, bytes] as const;
-  })).then(parts => Object.fromEntries(parts) as Record<ModelPart, ArrayBuffer>);
+    return bytes;
+  };
+  const loading = Promise.all([
+    fetchVerified('stageA'),
+    fetchVerified('stageB'),
+    'poseV3' in manifest.files ? fetchVerified('poseV3').catch(() => undefined) : Promise.resolve(undefined),
+  ]).then(([stageA, stageB, poseV3]): LoadedModels => ({
+    stageA,
+    stageB,
+    ...(poseV3 ? { poseV3 } : {}),
+  }));
   const entry: Loading = { loading, loaded: false };
   models = entry;
   // A load that failed is not kept: the next press tries again. The caller gets the failure from `loading` itself.

@@ -32,7 +32,12 @@ async function suggest(request: SuggestRequest): Promise<SuggestReply> {
     sessions = Promise.all([
       ort.InferenceSession.create(new Uint8Array(stageA)),
       ort.InferenceSession.create(new Uint8Array(stageB)),
-      poseV3 ? ort.InferenceSession.create(new Uint8Array(poseV3)) : Promise.resolve(undefined),
+      poseV3
+        ? ort.InferenceSession.create(new Uint8Array(poseV3)).catch((error: unknown) => {
+          console.error('Optional Pose v3 session failed to load:', error);
+          return undefined;
+        })
+        : Promise.resolve(undefined),
     ]).then(([a, b, pose]) => ({ a, b, pose }));
   }
   if (!sessions) throw new Error('The landmark model is not loaded.');
@@ -68,12 +73,16 @@ async function suggest(request: SuggestRequest): Promise<SuggestReply> {
   if (poseSession) {
     const knee = channels.kneeCentre?.point ?? anchors.knee;
     if (knee.every(Number.isFinite)) {
-      const count = POSE_V3_SHIFTS_MM.length;
-      const kneeBatch = samplePoseKneeCrops5(film, columns, rows, knee, mm, mirror);
-      const poseOut = await poseSession.run({ knee_image: new ort.Tensor('float32', kneeBatch, [count, 1, POSE_V3.size, POSE_V3.size]) });
-      const deg = Object.hasOwn(poseOut, 'pose_deg') ? (poseOut.pose_deg.data as Float32Array) : undefined;
-      const sigma = Object.hasOwn(poseOut, 'pose_sigma') ? (poseOut.pose_sigma.data as Float32Array) : undefined;
-      if (deg) pose = averagePoseV3Outputs(deg, sigma, count, knee[0]);
+      try {
+        const count = POSE_V3_SHIFTS_MM.length;
+        const kneeBatch = samplePoseKneeCrops5(film, columns, rows, knee, mm, mirror);
+        const poseOut = await poseSession.run({ knee_image: new ort.Tensor('float32', kneeBatch, [count, 1, POSE_V3.size, POSE_V3.size]) });
+        const deg = Object.hasOwn(poseOut, 'pose_deg') ? (poseOut.pose_deg.data as Float32Array) : undefined;
+        const sigma = Object.hasOwn(poseOut, 'pose_sigma') ? (poseOut.pose_sigma.data as Float32Array) : undefined;
+        if (deg) pose = averagePoseV3Outputs(deg, sigma, count, knee[0]);
+      } catch (error) {
+        console.error('Optional Pose v3 inference failed:', error);
+      }
       poseTime = lap();
     }
   }

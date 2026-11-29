@@ -192,6 +192,15 @@ export async function parsePlanFile(text: string, film: FilmPlans, frame: Series
       // channel is one with no real-film check: a file saved again by a VEAcom that drops the mark never makes it checked.
       const unchecked = from && ((isObject(label.confidence) && label.confidence.unchecked === true) || (sameModel(from, MODEL) && (UNCHECKED as readonly string[]).includes(name)));
       // Where the points came from and whether a suggestion was shown are kept apart, each as the file says.
+      // Clear any earlier metadata for the same landmark name so duplicate entries cannot leave stale origin or sigma.
+      if (plan.origin && name in plan.origin) {
+        const { [name]: _oldOrigin, ...restOrigin } = plan.origin;
+        plan.origin = Object.keys(restOrigin).length ? restOrigin : undefined;
+      }
+      if (plan.sigmaMm && name in plan.sigmaMm) {
+        const { [name]: _oldSigma, ...restSigma } = plan.sigmaMm;
+        plan.sigmaMm = Object.keys(restSigma).length ? restSigma : undefined;
+      }
       if (shown || from) plan.origin = { ...plan.origin, [name]: { ...(shown ? { shown: true as const } : {}), ...(from ? { model: from } : {}), ...(unchecked ? { unchecked: true as const } : {}),
         ...(ring ? { construction: 'hipCentreRing' as const } : {}) } };
       if (label.sigmaMm !== undefined) {

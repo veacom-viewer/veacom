@@ -593,6 +593,7 @@ export const tr: Record<keyof typeof en, string> = {
   'deformity.plateauInboard': 'Modelin plato noktaları kenarın içinde durur: her ikisi önerildiği gibi kaldıkça WBL ve hedef işareti platoyu %46 genişletir. Doğrudan ölçüm için kenarlara taşıyın.',
   'deformity.plateauInboardShort': 'modelin plato noktaları kenarın içinde',
   'deformity.wblWidenedShort': 'genişletilmiş plato (+%{pct})',
+  'deformity.plateauDirectStatus': 'Plato artık işaretlendiği gibi kenardan kenara ölçülüyor.',
   'deformity.swapped': 'Medial ve lateral yer değiştirmiş görünüyor: {names}.',
   'deformity.swappedTitle': 'Noktaları kontrol edin',
   'deformity.headFit': 'Baş kenarı yuvarlak değil: noktalarını kontrol edin.',
