@@ -436,8 +436,9 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
         const multi = view.simulation.cuts.length > 1;
         const cutRows: ReportSection['rows'] = [];
         if (autoplan.status !== 'unavailable') {
+          const favouredAtLimit = autoplan.candidates.some(cand => cand.recommended && !cand.feasible);
           const favouredText = autoplan.recommendedId
-            ? t(`deformity.autoplan.strategy.${autoplan.recommendedId}` as MessageKey)
+            ? `${t(`deformity.autoplan.strategy.${autoplan.recommendedId}` as MessageKey)}${favouredAtLimit ? ` · ${t('deformity.autoplan.atLimit')}` : ''}`
             : autoplan.status === 'aligned'
               ? t('deformity.autoplan.outcome.aligned')
               : autoplan.status === 'at_target'
@@ -727,7 +728,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
                   <span className="deformity-badges">
                     {cand.recommended && <span className="deformity-badge is-ok">{t('deformity.autoplan.recommended')}</span>}
                     {isAlternative && <span className="deformity-badge is-alt">{t('deformity.autoplan.alternative')}</span>}
-                    {!cand.feasible && <span className="deformity-badge is-warn">{t('deformity.autoplan.outsideLimits')}</span>}
+                    {!cand.feasible && <span className="deformity-badge is-warn" data-at-limit={cand.recommended || undefined}>{t(cand.recommended ? 'deformity.autoplan.atLimit' : 'deformity.autoplan.outsideLimits')}</span>}
                   </span>
                 </span>
                 <span className="deformity-strategy-cuts">{`${cutParts.join(' + ')} · ${wedgePart}`}</span>
@@ -767,7 +768,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
                 <tr>
                   <th scope="row">{t('deformity.autoplan.compare.status')}</th>
                   {autoplan.candidates.map(cand => <td key={cand.id} className={!cand.feasible ? 'is-out' : cand.recommended ? 'is-ok' : ''}>
-                    {cand.recommended ? t('deformity.autoplan.recommended')
+                    {cand.recommended ? `${t('deformity.autoplan.recommended')}${cand.feasible ? '' : ` · ${t('deformity.autoplan.atLimit')}`}`
                       : cand.feasible ? t('deformity.autoplan.compare.pass')
                         : t('deformity.autoplan.compare.failCount', { count: cand.violations.length })}
                   </td>)}

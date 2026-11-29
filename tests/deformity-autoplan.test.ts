@@ -4,7 +4,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import { coras } from '../src/imaging/deformity/analysis';
 import {
-  AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, autoPlanOsteotomy, DEFAULT_AUTOPLAN_RULES, defaultTargetWbl,
+  AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, autoPlanOsteotomy, DEFAULT_AUTOPLAN_RULES, defaultTargetWbl, type AutoPlanLimits,
   kneeJointLineObliquity, PLATEAU_WIDTH_DEFINITION, propagateMetricSigma, simulatedKneeJointLineObliquity,
   targetWblPointOnPlateau, WBL_PRESET_SPECS, type LandmarkSigma,
 } from '../src/imaging/deformity/autoplan';
@@ -158,24 +158,96 @@ describe('AO / Paley automated osteotomy planner', () => {
     }
   });
 
-  it('does not flip to cutting a normal femur when single HTO misses a guardrail within the precondition margin', () => {
+  it('favours the single HTO at the limit, not a second cut, when HTO misses a guardrail within the near-miss margin and DLO is within limits', () => {
     const input = syntheticLeg({ mLDFA: 88, MPTA: 82, jlca: 0 });
     const leg = measureLeg(input);
     const legCora = coras(leg, input.mmPerPixel, input.lateral);
     const base = autoPlanOsteotomy(input, leg, legCora, { targetWblPercent: 62.5 });
     const baseHto = base.candidates.find(c => c.id === 'hto')!;
     const htoMpta = baseHto.simulation.leg.values.MPTA.value!;
-    // Tighten mptaMax just 0.2° below HTO's MPTA (within 0.5° dloSingleMissMinDeg) while DLO remains feasible:
-    // must NOT flip to cutting a normal femur.
+    // Tighten mptaMax just 0.2° below HTO's MPTA (within the 0.5° dloSingleMissMinDeg margin) while DLO remains
+    // within every guardrail. The planner must not add a cut to a normal femur for a miss this small, and it must
+    // not report that no strategy satisfies the limits either: the single HTO is favoured at the limit and the
+    // double-level plan is named as the alternative.
     const nearLimit = Number((htoMpta - 0.2).toFixed(2));
-    const blocked = autoPlanOsteotomy(input, leg, legCora, {
+    const near = autoPlanOsteotomy(input, leg, legCora, {
       targetWblPercent: 62.5,
       limits: { mptaMax: nearLimit },
     });
-    assert.equal(blocked.candidates.find(c => c.id === 'dlo')!.feasible, true);
-    assert.equal(blocked.status, 'no_strategy_within_limits');
-    assert.equal(blocked.recommendedId, null);
-    assert.ok(blocked.why.some(step => step.rule === 'dlo_precondition_blocked'));
+    const nearHto = near.candidates.find(c => c.id === 'hto')!;
+    assert.equal(nearHto.feasible, false);
+    assert.equal(near.candidates.find(c => c.id === 'dlo')!.feasible, true);
+    assert.equal(near.status, 'ready');
+    assert.equal(near.recommendedId, 'hto');
+    assert.equal(nearHto.recommended, true);
+    assert.ok(near.why.some(step => step.rule === 'tibial_single_at_limit' && /DLO/.test(step.summary)));
+    assert.ok(!near.why.some(step => step.rule === 'no_strategy_within_limits'));
+
+    // With the margin set to 0 only plans within every guardrail are favoured: the double-level plan.
+    const strict = autoPlanOsteotomy(input, leg, legCora, {
+      targetWblPercent: 62.5,
+      limits: { mptaMax: nearLimit },
+      rules: { dloSingleMissMinDeg: 0 },
+    });
+    assert.equal(strict.status, 'ready');
+    assert.equal(strict.recommendedId, 'dlo');
+    assert.ok(strict.why.some(step => step.rule === 'tibial_to_dlo'));
+  });
+
+  it('never reports no_strategy_within_limits while a tibial, femoral or double-level candidate is within every guardrail', () => {
+    let refused = 0, planned = 0, atLimit = 0;
+    // Default limits, a few tightened sets, and a fine sweep of the joint-line limit so that near misses occur.
+    const limitSets: Array<Partial<AutoPlanLimits>> = [{}, { jloMax: 3 }, { mptaMax: 92, mldfaMin: 86 }, { mptaMax: 93.4 }, { jloMax: 4.6 },
+      ...Array.from({ length: 14 }, (_, k) => ({ jloMax: Number((2.6 + 0.25 * k).toFixed(2)) }))];
+    for (const mLDFA of [80, 83, 85.5, 88, 90.5, 93]) {
+      for (const MPTA of [80, 83, 85.5, 88, 90.5, 93]) {
+        for (const jlca of [0, 3]) {
+          for (const limits of limitSets) {
+            const input = syntheticLeg({ mLDFA, MPTA, jlca });
+            const leg = measureLeg(input);
+            const res = autoPlanOsteotomy(input, leg, coras(leg, input.mmPerPixel, input.lateral), { limits });
+            const at = `mLDFA ${mLDFA}, MPTA ${MPTA}, JLCA ${jlca}, limits ${JSON.stringify(limits)}`;
+            const within = res.candidates.filter(c => c.feasible && (c.id === 'hto' || c.id === 'dfo' || c.id === 'dlo')).map(c => c.id);
+            if (res.status === 'no_strategy_within_limits') {
+              refused += 1;
+              assert.deepEqual(within, [], `refused although ${within.join(', ')} is within every guardrail (${at})`);
+            }
+            if (res.recommendedId) {
+              planned += 1;
+              const favoured = res.candidates.find(c => c.id === res.recommendedId)!;
+              if (!favoured.feasible) {
+                // The only favoured plan allowed outside a guardrail: one cut, within the near-miss margin, named as
+                // such, and only when a double-level plan within every guardrail is the alternative.
+                atLimit += 1;
+                const worst = Math.max(...favoured.violations.map(v => Math.abs(v.value - v.limit)));
+                assert.ok(worst <= DEFAULT_AUTOPLAN_RULES.dloSingleMissMinDeg + 1e-9, `the favoured plan is outside a guardrail by ${worst.toFixed(2)}° (${at})`);
+                assert.equal(favoured.cuts.length, 1, `a two-level plan is favoured outside a guardrail (${at})`);
+                assert.ok(res.why.some(step => step.rule === 'tibial_single_at_limit' || step.rule === 'single_at_limit'), `a favoured plan outside a guardrail has no at-the-limit reason (${at})`);
+                assert.ok(res.candidates.some(c => c.id === 'dlo' && c.feasible), `an at-the-limit plan is favoured although no double-level plan is within limits (${at})`);
+              }
+            }
+          }
+        }
+      }
+    }
+    assert.ok(refused > 0, 'the grid must include legs that no strategy can plan within limits');
+    assert.ok(planned > 0);
+    assert.ok(atLimit > 0, 'the grid must include a near miss favoured at the limit');
+  });
+
+  it('favours a single-level plan within every guardrail, naming the bone left outside normal, when both bones are outside normal and no double-level plan fits', () => {
+    // Femoral valgus with a tibia 0.3° past its normal bound: a combined origin. The minimum per-bone DLO cut is raised
+    // so that no double-level candidate exists, as happens on real limbs whose tibial share is under that minimum.
+    const input = syntheticLeg({ mLDFA: 82, MPTA: 90.3, jlca: 1.5 });
+    const leg = measureLeg(input);
+    const res = autoPlanOsteotomy(input, leg, coras(leg, input.mmPerPixel, input.lateral), { rules: { minDloCutAngle: 10 } });
+    assert.equal(res.origin, 'combined');
+    assert.equal(res.candidates.find(c => c.id === 'dlo')?.feasible ?? false, false);
+    assert.equal(res.candidates.find(c => c.id === 'dfo')!.feasible, true);
+    assert.equal(res.status, 'ready');
+    assert.equal(res.recommendedId, 'dfo');
+    const step = res.why.find(s => s.rule === 'combined_single_within_limits');
+    assert.ok(step && /MPTA/.test(step.summary), 'the reasons name the tibial angle left outside normal');
   });
 
   it('recommends single closing-wedge DFO for isolated femoral valgus and single closing-wedge HTO for tibial valgus', () => {

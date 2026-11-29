@@ -5,7 +5,7 @@
 
 import type { KneeCentreConvention } from './measure';
 
-export const AUTOPLAN_RULES_VERSION = '2026-11-29.v7';
+export const AUTOPLAN_RULES_VERSION = '2026-11-29.v8';
 
 export type RuleStatus = 'cited' | 'proposal';
 
@@ -227,7 +227,7 @@ export const AUTOPLAN_RULE_SPECS = {
   },
   dloSingleMissMinDeg: {
     value: 0.5, unit: '°', status: 'proposal',
-    source: 'Proposal for the surgeons: minimum single-level guard violation required before favouring DLO on a bone with normal pre-op orientation',
+    source: 'Proposal for the surgeons: near-miss margin. When the single-level plan misses a guardrail by no more than this and a double-level plan meets all guardrails, the single-level plan is favoured at the limit rather than adding a second cut, and the double-level plan is named as the alternative; above it the double-level plan is favoured. Set 0 to favour only plans within every guardrail',
     verifiedBy: PROPOSAL_RECORD,
   },
   coraTargetWblTolerance: {
