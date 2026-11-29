@@ -34,11 +34,14 @@ export interface Osteotomy {
   wedgeApproximate?: boolean;
   /** In-memory tracking of which assumed cut ends ([opening/closing end, hinge end]) the reader has dragged. */
   cortexMarked?: [boolean, boolean];
+  /** Per-cut record of which tibial ends actually applied film-snapped cortices during auto-planning. */
+  cortexSnapped?: { medial: boolean; lateral: boolean };
 }
 
-/** The bone's distal direction on the plane: hip to knee for the femur, knee to ankle for the tibia. */
+/** The bone's distal direction on the plane: hip to femoral knee for the femur, tibial knee to ankle for the tibia. */
 function boneAxis(bone: Osteotomy['bone'], leg: Leg, mm: LegInput['mmPerPixel']): Point | null {
-  const top = bone === 'femur' ? leg.hip?.centre : leg.knee, bottom = bone === 'femur' ? leg.knee : leg.ankle;
+  const top = bone === 'femur' ? leg.hip?.centre : (leg.tibialKnee ?? leg.knee);
+  const bottom = bone === 'femur' ? leg.knee : leg.ankle;
   return top && bottom ? unit(sub(toPlane(bottom, mm), toPlane(top, mm))) : null;
 }
 
@@ -67,11 +70,12 @@ export function fragmentFor(cut: [Point, Point], bone: Osteotomy['bone'], leg: L
   if (!across) return null;
   const ankle = toPlane(leg.ankle, mm), cutMid = midpoint(a, b);
   const cutWidth = distance(a, b);
-  const distalAxis = (bone === 'femur' && leg.knee ? unit(sub(ankle, toPlane(leg.knee, mm))) : null) ?? axis;
+  const tibialKnee = leg.tibialKnee ?? leg.knee;
+  const distalAxis = (bone === 'femur' && tibialKnee ? unit(sub(ankle, toPlane(tibialKnee, mm))) : null) ?? axis;
   const jointRef = leg.tibialLine ?? leg.femoralLine ?? leg.plafondLine;
   const latHint = jointRef ? unit(sub(toPlane(jointRef[1], mm), toPlane(jointRef[0], mm))) : null;
   // Scale physical mm constants when working on uncalibrated pixel films.
-  const k = mm ? 1 : Math.max(1, (leg.knee ? distance(toPlane(leg.knee, mm), ankle) : distance(cutMid, ankle)) / 380);
+  const k = mm ? 1 : Math.max(1, (tibialKnee ? distance(toPlane(tibialKnee, mm), ankle) : distance(cutMid, ankle)) / 380);
   let reachA = Math.max(25 * k, cutWidth * 0.4);
   let reachB = reachA;
   if (latHint) {
@@ -179,7 +183,7 @@ export function sortOsteotomies(osteotomies: readonly Osteotomy[], leg: Leg, mm:
   const rank = (osteotomy: Osteotomy): [number, number] => {
     const boneRank = osteotomy.bone === 'femur' ? 0 : 1;
     const axis = boneAxis(osteotomy.bone, leg, mm);
-    const top = osteotomy.bone === 'femur' ? leg.hip?.centre : leg.knee;
+    const top = osteotomy.bone === 'femur' ? leg.hip?.centre : (leg.tibialKnee ?? leg.knee);
     const mid = toPlane(midpoint(osteotomy.cut[0], osteotomy.cut[1]), mm);
     const along = axis && top ? dot(sub(mid, toPlane(top, mm)), axis) : mid[1];
     return [boneRank, along];
@@ -482,7 +486,8 @@ export function simplifyFragment(points: readonly Point[], tolerancePx: number, 
  */
 export function rotationHandlePoint(cut: CutSimulation, leg: Leg, mm: LegInput['mmPerPixel'], nextCut?: CutSimulation): Point {
   const cutMid = toPlane(midpoint(cut.osteotomy.cut[0], cut.osteotomy.cut[1]), mm);
-  const boneLen = leg.knee && leg.ankle ? distance(toPlane(leg.knee, mm), toPlane(leg.ankle, mm))
+  const tibialKnee = leg.tibialKnee ?? leg.knee;
+  const boneLen = tibialKnee && leg.ankle ? distance(toPlane(tibialKnee, mm), toPlane(leg.ankle, mm))
     : leg.hip && leg.knee ? distance(toPlane(leg.hip.centre, mm), toPlane(leg.knee, mm)) : 380;
   // Scale physical mm bounds when working in uncalibrated pixels on high-resolution films.
   const k = mm ? 1 : Math.max(1, boneLen / 380);

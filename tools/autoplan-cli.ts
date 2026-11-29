@@ -6,14 +6,14 @@
 // pixel spacing `mmPerPixel = [sx, sy]`, a physical unit vector `(lx, ly)` converts to image space as `[lx / sx, ly / sy]`.
 //
 // Usage:
-//   node tools/autoplan-cli.ts input.json [--target-wbl 62.5] [--compensate-jlca] [--plan-index 0] [--rules '{"jloMax":5}']
+//   node tools/autoplan-cli.ts input.json [--target-wbl 62.5] [--compensate-jlca] [--knee-centre two_point] [--film film.png] [--no-cortex-snap] [--plan-index 0] [--rules '{"jloMax":5}']
 //   cat input.json | node tools/autoplan-cli.ts -
 //   node tools/autoplan-cli.ts --list-rules
 import fs from 'node:fs';
-import { registerHooks } from 'node:module';
+import { createRequire, registerHooks } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import type { AutoPlanLimits, AutoPlanOptions, AutoPlanRules, LandmarkSigma } from '../src/imaging/deformity/autoplan.ts';
+import type { AutoPlanLimits, AutoPlanOptions, AutoPlanRules, KneeCentreConvention, LandmarkSigma, TibialCortexSnap } from '../src/imaging/deformity/autoplan.ts';
 import type { LandmarkName } from '../src/imaging/deformity/landmarks.ts';
 import type { Landmarks, LegInput, Side } from '../src/imaging/deformity/measure.ts';
 import type { Point } from '../src/imaging/deformity/plane.ts';
@@ -33,11 +33,17 @@ registerHooks({
   },
 });
 
+const require = createRequire(import.meta.url);
+const { decodePng } = require('./lib/png.cjs') as {
+  decodePng: (bytes: Buffer) => { width: number; height: number; data: Buffer };
+};
+
 const { coras, malalignmentTest } = await import('../src/imaging/deformity/analysis.ts');
 const {
-  AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, DEFAULT_AUTOPLAN_RULES, KNEE_CENTRE_CONVENTION, ORIGIN_STRATEGY_ORDER,
-  PLATEAU_WIDTH_DEFINITION, WBL_PRESET_SPECS, autoPlanOsteotomy,
+  AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, DEFAULT_AUTOPLAN_RULES, KNEE_CENTRE_CONVENTION, KNEE_CENTRE_CONVENTIONS,
+  ORIGIN_STRATEGY_ORDER, PLATEAU_WIDTH_DEFINITION, WBL_PRESET_SPECS, autoPlanOsteotomy,
 } = await import('../src/imaging/deformity/autoplan.ts');
+const { snapTibialCutCortices } = await import('../src/imaging/deformity/cortexSnap.ts');
 const { LANDMARKS } = await import('../src/imaging/deformity/landmarks.ts');
 const { lateralOnImage, measureLeg } = await import('../src/imaging/deformity/measure.ts');
 
@@ -55,6 +61,15 @@ interface DirectLegJson {
   sigmaMm?: Record<string, [number, number]>;
   uncheckedLandmarks?: string[];
   plateauRimExtensionSpanRatio?: number;
+  kneeCentreConvention?: KneeCentreConvention;
+  filmPath?: string;
+  filmInvert?: boolean;
+  tibialCortices?: {
+    medial: [number, number];
+    lateral: [number, number];
+    snappedMedial?: boolean;
+    snappedLateral?: boolean;
+  };
   options?: AutoPlanOptions;
 }
 
@@ -66,6 +81,13 @@ interface PlanFileLike {
   active?: number;
   plans?: Array<{
     side: Side;
+    kneeCentreConvention?: KneeCentreConvention;
+    tibialCortices?: {
+      medial: [number, number];
+      lateral: [number, number];
+      snappedMedial?: boolean;
+      snappedLateral?: boolean;
+    };
     landmarks: Array<{
       name: string;
       points: Array<[number, number]>;
@@ -105,7 +127,48 @@ function parseUncheckedList(raw: readonly string[] | undefined): LandmarkName[] 
   return out.length ? [...new Set(out)] : undefined;
 }
 
-function parseInput(payload: unknown, planIndexOverride?: number): { input: LegInput; options: AutoPlanOptions } {
+const VALID_KNEE_CONVENTIONS = new Set<string>(KNEE_CENTRE_CONVENTIONS);
+
+function parseKneeCentreConvention(raw: unknown, label: string): KneeCentreConvention | undefined {
+  if (raw === undefined) return undefined;
+  if (typeof raw !== 'string' || !VALID_KNEE_CONVENTIONS.has(raw)) {
+    throw new Error(`Invalid ${label}: expected one of ${KNEE_CENTRE_CONVENTIONS.join(', ')}.`);
+  }
+  return raw as KneeCentreConvention;
+}
+
+function parseTibialCortices(raw: unknown, label: string): TibialCortexSnap | undefined {
+  if (raw === undefined) return undefined;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error(`Invalid ${label}: expected { medial: [x, y], lateral: [x, y] }.`);
+  }
+  const obj = raw as Record<string, unknown>;
+  const isPt = (v: unknown): v is [number, number] => Array.isArray(v) && v.length === 2 && typeof v[0] === 'number' && typeof v[1] === 'number' && Number.isFinite(v[0]) && Number.isFinite(v[1]);
+  if (!isPt(obj.medial) || !isPt(obj.lateral)) {
+    throw new Error(`Invalid ${label}: medial and lateral must be finite [x, y] pairs.`);
+  }
+  return {
+    medial: obj.medial,
+    lateral: obj.lateral,
+    snappedMedial: obj.snappedMedial !== false,
+    snappedLateral: obj.snappedLateral !== false,
+  };
+}
+
+function loadGreyscalePng(filePath: string): { pixels: Float32Array; columns: number; rows: number } {
+  const { width, height, data } = decodePng(fs.readFileSync(filePath));
+  const pixels = new Float32Array(width * height);
+  for (let i = 0, p = 0; i < pixels.length; i++, p += 4) {
+    const r = data[p], g = data[p + 1], b = data[p + 2];
+    pixels[i] = r === g && g === b ? r : Math.round((r * 299 + g * 587 + b * 114) / 1000);
+  }
+  return { pixels, columns: width, rows: height };
+}
+
+function parseInput(
+  payload: unknown,
+  planIndexOverride?: number,
+): { input: LegInput; options: AutoPlanOptions; filmPath?: string; filmInvert?: boolean } {
   if (!payload || typeof payload !== 'object') throw new Error('Input JSON must be an object.');
   const obj = payload as PlanFileLike & DirectLegJson;
 
@@ -117,6 +180,12 @@ function parseInput(payload: unknown, planIndexOverride?: number): { input: LegI
     return value;
   };
   const inputPlateauRatio = parsePlateauRatio(obj.plateauRimExtensionSpanRatio);
+  const inputKneeCentre = parseKneeCentreConvention(obj.kneeCentreConvention, 'kneeCentreConvention');
+  const optionKneeCentre = parseKneeCentreConvention(obj.options?.kneeCentreConvention, 'options.kneeCentreConvention');
+  const inputCortices = parseTibialCortices(obj.tibialCortices, 'tibialCortices');
+  const optionCortices = parseTibialCortices(obj.options?.tibialCortices, 'options.tibialCortices');
+  const filmPath = typeof obj.filmPath === 'string' && obj.filmPath.length ? obj.filmPath : undefined;
+  const filmInvert = obj.filmInvert === true;
 
   // Format 1: saved `veacom.deformity-plan` v1 file
   if (obj.schema === 'veacom.deformity-plan' && Array.isArray(obj.plans)) {
@@ -140,10 +209,16 @@ function parseInput(payload: unknown, planIndexOverride?: number): { input: LegI
     const mm = obj.calibration?.mmPerPixel ?? null;
     const lateral = lateralOnImage(plan.side, obj.film?.patientOrientation, obj.film?.patientRight);
     const mergedUnchecked = parseUncheckedList([...uncheckedFromPlan, ...(obj.options?.uncheckedLandmarks ?? [])]);
+    const planKneeCentre = parseKneeCentreConvention(plan.kneeCentreConvention, `plans[${idx}].kneeCentreConvention`);
+    const planCortices = parseTibialCortices(plan.tibialCortices, `plans[${idx}].tibialCortices`);
+    const resolvedKneeCentre = optionKneeCentre ?? planKneeCentre ?? inputKneeCentre;
+    const resolvedCortices = optionCortices ?? planCortices ?? inputCortices;
     const opts: AutoPlanOptions = {
       ...obj.options,
       ...(Object.keys(sigmaMm).length ? { sigmaMm: { ...sigmaMm, ...obj.options?.sigmaMm } } : {}),
       ...(mergedUnchecked ? { uncheckedLandmarks: mergedUnchecked } : {}),
+      ...(optionKneeCentre ? { kneeCentreConvention: optionKneeCentre } : {}),
+      ...(resolvedCortices ? { tibialCortices: resolvedCortices } : {}),
     };
     return {
       input: {
@@ -152,8 +227,11 @@ function parseInput(payload: unknown, planIndexOverride?: number): { input: LegI
         mmPerPixel: mm,
         lateral,
         ...(inputPlateauRatio !== undefined ? { plateauRimExtensionSpanRatio: inputPlateauRatio } : {}),
+        ...(resolvedKneeCentre ? { kneeCentreConvention: resolvedKneeCentre } : {}),
       },
       options: opts,
+      ...(filmPath ? { filmPath } : {}),
+      ...(filmInvert ? { filmInvert } : {}),
     };
   }
 
@@ -171,6 +249,8 @@ function parseInput(payload: unknown, planIndexOverride?: number): { input: LegI
     ...obj.options,
     ...(sigmaMm ? { sigmaMm: { ...sigmaMm, ...obj.options?.sigmaMm } } : {}),
     ...(mergedUnchecked ? { uncheckedLandmarks: mergedUnchecked } : {}),
+    ...(optionKneeCentre ? { kneeCentreConvention: optionKneeCentre } : {}),
+    ...(optionCortices ?? inputCortices ? { tibialCortices: optionCortices ?? inputCortices } : {}),
   };
   return {
     input: {
@@ -179,8 +259,11 @@ function parseInput(payload: unknown, planIndexOverride?: number): { input: LegI
       mmPerPixel: mm,
       lateral,
       ...(inputPlateauRatio !== undefined ? { plateauRimExtensionSpanRatio: inputPlateauRatio } : {}),
+      ...(inputKneeCentre ? { kneeCentreConvention: inputKneeCentre } : {}),
     },
     options,
+    ...(filmPath ? { filmPath } : {}),
+    ...(filmInvert ? { filmInvert } : {}),
   };
 }
 
@@ -198,11 +281,22 @@ function parseNumericRecord<T extends object>(raw: unknown, label: string): Part
   return out;
 }
 
+export interface AutoPlanCliOverrides {
+  targetWblPercent?: number;
+  compensateJlca?: boolean;
+  planIndex?: number;
+  rules?: Partial<AutoPlanRules>;
+  limits?: Partial<AutoPlanLimits>;
+  kneeCentreConvention?: KneeCentreConvention;
+  filmPath?: string;
+  noCortexSnap?: boolean;
+}
+
 export function runAutoPlanJson(
   payload: unknown,
-  cliOverrides: { targetWblPercent?: number; compensateJlca?: boolean; planIndex?: number; rules?: Partial<AutoPlanRules>; limits?: Partial<AutoPlanLimits> } = {},
+  cliOverrides: AutoPlanCliOverrides = {},
 ) {
-  const { input, options } = parseInput(payload, cliOverrides.planIndex);
+  const { input, options, filmPath: jsonFilmPath, filmInvert } = parseInput(payload, cliOverrides.planIndex);
   const mergedRules = {
     ...(options.rules ? parseNumericRecord<AutoPlanRules>(options.rules, 'options.rules') : {}),
     ...(cliOverrides.rules ? parseNumericRecord<AutoPlanRules>(cliOverrides.rules, 'rules') : {}),
@@ -211,13 +305,15 @@ export function runAutoPlanJson(
     ...(options.limits ? parseNumericRecord<AutoPlanLimits>(options.limits, 'options.limits') : {}),
     ...(cliOverrides.limits ? parseNumericRecord<AutoPlanLimits>(cliOverrides.limits, 'limits') : {}),
   };
-  const mergedOptions: AutoPlanOptions = {
-    ...options,
-    ...(cliOverrides.targetWblPercent !== undefined ? { targetWblPercent: cliOverrides.targetWblPercent } : {}),
-    ...(cliOverrides.compensateJlca !== undefined ? { compensateJlca: cliOverrides.compensateJlca } : {}),
-    ...(Object.keys(mergedRules).length ? { rules: mergedRules } : {}),
-    ...(Object.keys(mergedLimits).length ? { limits: mergedLimits } : {}),
+  const effectiveRules: AutoPlanRules = {
+    ...DEFAULT_AUTOPLAN_RULES,
+    ...mergedRules,
+    ...mergedLimits,
   };
+  const convention: KneeCentreConvention = cliOverrides.kneeCentreConvention
+    ?? options.kneeCentreConvention
+    ?? input.kneeCentreConvention
+    ?? 'two_point';
   const plateauRatio = mergedRules.plateauRimExtensionSpanRatio !== undefined
     ? mergedRules.plateauRimExtensionSpanRatio
     : input.plateauRimExtensionSpanRatio !== undefined
@@ -226,6 +322,48 @@ export function runAutoPlanJson(
   const effectiveInput: LegInput = {
     ...input,
     plateauRimExtensionSpanRatio: plateauRatio,
+    kneeCentreConvention: convention,
+  };
+
+  let tibialCortices: TibialCortexSnap | undefined;
+  if (!cliOverrides.noCortexSnap) {
+    if (options.tibialCortices) {
+      tibialCortices = options.tibialCortices;
+    } else {
+      const filmPath = cliOverrides.filmPath ?? jsonFilmPath;
+      const pm = effectiveInput.points.tibialPlateauMedial?.[0];
+      const pl = effectiveInput.points.tibialPlateauLateral?.[0];
+      const ank = effectiveInput.points.ankleCentre?.[0];
+      if (filmPath && effectiveInput.mmPerPixel && effectiveInput.lateral && pm && pl && ank) {
+        const { pixels, columns, rows } = loadGreyscalePng(filmPath);
+        const snapped = snapTibialCutCortices({
+          pixels,
+          columns,
+          rows,
+          mmPerPixel: effectiveInput.mmPerPixel,
+          invert: filmInvert,
+          plateauMedial: pm,
+          plateauLateral: pl,
+          ankle: ank,
+          ...(convention === 'intercondylar_notch_top' && effectiveInput.points.kneeCentre?.[0]
+            ? { tibialKnee: effectiveInput.points.kneeCentre[0] }
+            : {}),
+          lateral: effectiveInput.lateral,
+          rules: effectiveRules,
+        });
+        if (snapped) tibialCortices = snapped;
+      }
+    }
+  }
+
+  const mergedOptions: AutoPlanOptions = {
+    ...options,
+    ...(cliOverrides.targetWblPercent !== undefined ? { targetWblPercent: cliOverrides.targetWblPercent } : {}),
+    ...(cliOverrides.compensateJlca !== undefined ? { compensateJlca: cliOverrides.compensateJlca } : {}),
+    ...(Object.keys(mergedRules).length ? { rules: mergedRules } : {}),
+    ...(Object.keys(mergedLimits).length ? { limits: mergedLimits } : {}),
+    kneeCentreConvention: convention,
+    tibialCortices,
   };
   const leg = measureLeg(effectiveInput);
   const legCora = coras(leg, effectiveInput.mmPerPixel, effectiveInput.lateral);
@@ -262,6 +400,7 @@ export function runAutoPlanJson(
       targetWblPercent: plan.targetWblPercent,
       plateauWidthDefinition: plan.plateauWidthDefinition,
       kneeCentreConvention: plan.kneeCentreConvention,
+      tibialCortexSnap: tibialCortices ?? null,
       targetWblPoint: plan.targetWblPoint,
       jlcaReductionDeg: plan.jlcaReductionDeg,
       jlcaWarningDeg: plan.jlcaWarningDeg,
@@ -295,6 +434,11 @@ export function runAutoPlanJson(
           wedgeHeightApproximate: c.wedgeApproximate,
           assumedBoneWidth: cs.boneWidth,
           boneWidth: cs.boneWidth,
+          ...(cs.osteotomy.cortexSnapped
+            ? { cortexSnapped: cs.osteotomy.cortexSnapped }
+            : cs.osteotomy.bone === 'tibia' && tibialCortices && c.id !== 'cora_tibia'
+              ? { cortexSnapped: { medial: false, lateral: false } }
+              : {}),
         })),
         postValues: valuesOf(c.simulation.leg),
       })),
@@ -305,14 +449,22 @@ export function runAutoPlanJson(
 function main() {
   const args = process.argv.slice(2);
   let inputPath = '-';
-  const overrides: { targetWblPercent?: number; compensateJlca?: boolean; planIndex?: number; rules?: Partial<AutoPlanRules>; limits?: Partial<AutoPlanLimits> } = {};
+  const overrides: AutoPlanCliOverrides = {};
+  const nextArg = (flag: string, idx: number): string => {
+    const value = args[idx + 1];
+    if (value === undefined || !value.length) throw new Error(`Missing value for ${flag}.`);
+    return value;
+  };
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
-    if (arg === '--target-wbl') overrides.targetWblPercent = Number(args[++i]);
+    if (arg === '--target-wbl') overrides.targetWblPercent = Number(nextArg(arg, i++));
     else if (arg === '--compensate-jlca') overrides.compensateJlca = true;
-    else if (arg === '--plan-index') overrides.planIndex = Number(args[++i]);
-    else if (arg === '--rules') overrides.rules = { ...overrides.rules, ...parseNumericRecord<AutoPlanRules>(JSON.parse(args[++i]), '--rules') };
-    else if (arg === '--limits') overrides.limits = { ...overrides.limits, ...parseNumericRecord<AutoPlanLimits>(JSON.parse(args[++i]), '--limits') };
+    else if (arg === '--plan-index') overrides.planIndex = Number(nextArg(arg, i++));
+    else if (arg === '--knee-centre') overrides.kneeCentreConvention = parseKneeCentreConvention(nextArg(arg, i++), '--knee-centre');
+    else if (arg === '--film') overrides.filmPath = nextArg(arg, i++);
+    else if (arg === '--no-cortex-snap') overrides.noCortexSnap = true;
+    else if (arg === '--rules') overrides.rules = { ...overrides.rules, ...parseNumericRecord<AutoPlanRules>(JSON.parse(nextArg(arg, i++)), '--rules') };
+    else if (arg === '--limits') overrides.limits = { ...overrides.limits, ...parseNumericRecord<AutoPlanLimits>(JSON.parse(nextArg(arg, i++)), '--limits') };
     else if (arg === '--list-rules') {
       process.stdout.write(`${JSON.stringify({
         rulesVersion: AUTOPLAN_RULES_VERSION,
@@ -324,7 +476,7 @@ function main() {
       }, null, 2)}\n`);
       return;
     } else if (arg === '--help' || arg === '-h') {
-      process.stdout.write('Usage: node tools/autoplan-cli.ts [input.json|-] [--target-wbl N] [--compensate-jlca] [--plan-index N] [--rules JSON] [--list-rules]\n');
+      process.stdout.write('Usage: node tools/autoplan-cli.ts [input.json|-] [--target-wbl N] [--compensate-jlca] [--knee-centre two_point|plateau_midpoint|intercondylar_notch_top] [--film path.png] [--no-cortex-snap] [--plan-index N] [--rules JSON] [--limits JSON] [--list-rules]\n');
       return;
     } else if (!arg.startsWith('-')) {
       inputPath = arg;

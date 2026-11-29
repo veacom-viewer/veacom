@@ -4,8 +4,9 @@
 // state before it, and App's Undo puts a remembered state back (App.tsx, `remember` and `undo`).
 import { useSyncExternalStore } from 'react';
 import { usage } from '../usage/tracker';
+import type { TibialCortexSnap } from '../imaging/deformity/cortexSnap';
 import type { LandmarkName } from '../imaging/deformity/landmarks';
-import type { Landmarks, Side } from '../imaging/deformity/measure';
+import type { KneeCentreConvention, Landmarks, Side } from '../imaging/deformity/measure';
 import type { Osteotomy } from '../imaging/deformity/osteotomy';
 import type { Point } from '../imaging/deformity/plane';
 import type { KneePoseV3 } from '../imaging/deformity/poseV3';
@@ -36,6 +37,10 @@ export interface LegPlan {
   sigmaMm?: Partial<Record<LandmarkName, readonly [number, number]>>;
   /** Knee axial-rotation estimate from Pose v3 (ray frame + cabin frame) for this leg, when suggested. */
   pose?: KneePoseV3;
+  /** Film-snapped tibial cut cortices from the suggestion worker; cleared if plateau or ankle landmarks are edited manually. */
+  tibialCortices?: TibialCortexSnap;
+  /** Selected knee-centre convention for this plan (defaults to `'two_point'`). */
+  kneeCentreConvention?: KneeCentreConvention;
   /** Per landmark: a suggestion of it has been on screen (`shown`), the model its points came from while the reader
    * keeps the points a suggestion gave (`model`), whether that model's channel was unchecked on real films
    * (`unchecked`), and how the model made them (`construction`: the femoral head's ring around the model's hip centre).

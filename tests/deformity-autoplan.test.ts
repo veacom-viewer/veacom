@@ -455,7 +455,7 @@ describe('AO / Paley automated osteotomy planner', () => {
     assertClose(helperPt[0], (med[0] + lat[0]) / 2, 4);
     assertClose(helperPt[1], (med[1] + lat[1]) / 2, 4);
     assert.equal(PLATEAU_WIDTH_DEFINITION.medialLandmark, 'tibialPlateauMedial');
-    assert.equal(res.kneeCentreConvention.convention, 'intercondylar_notch_top');
+    assert.equal(res.kneeCentreConvention.convention, 'two_point');
 
     // Disabling plateauRimExtensionSpanRatio = 0 measures targetWblPoint directly between raw landmarks
     // without changing tibial cut width (cut sizing always uses the raw detected span).
@@ -729,7 +729,8 @@ describe('AO / Paley automated osteotomy planner', () => {
     assert.equal(listed.rules.jloMax.doi, '10.1007/s00167-017-4680-x');
     assert.equal(listed.rules.plateauRimExtensionSpanRatio.value, 0.46);
     assert.equal(listed.plateauWidthDefinition.medialLandmark, 'tibialPlateauMedial');
-    assert.equal(listed.kneeCentreConvention.convention, 'intercondylar_notch_top');
+    assert.equal(listed.kneeCentreConvention.convention, 'two_point');
+    assert.deepEqual(listed.kneeCentreConvention.availableConventions, ['two_point', 'plateau_midpoint', 'intercondylar_notch_top']);
     assert.ok(Array.isArray(listed.originStrategyOrder?.femur) && listed.originStrategyOrder.femur[0] === 'dfo');
     assert.ok(Array.isArray(listed.wblPresets) && listed.wblPresets.length >= 4);
   });

@@ -427,10 +427,10 @@ describe('landmark suggestions', () => {
     assert.deepEqual(foreign.plans[0].origin?.femoralShaftProximal, { shown: true, model: other });
     assert.deepEqual(foreign.plans[0].origin?.kneeCentre, { shown: true, model: other, unchecked: true });
     assert.deepEqual([foreign.plans[0].origin?.ankleCentre, foreign.plans[0].provenance.ankleCentre], [{ shown: true }, ['placed']]);
-    // That model's unchecked knee centre, accepted as it was, marks every value, step and CORA measured from it, the
-    // subluxation step, which measures across the leg's axis through it, included.
-    assert.deepEqual([...fromUnchecked(foreign.plans[0])].sort(), ['AMA', 'HKA', 'LDTA', 'MAD', 'MPTA', 'coraFemur', 'coraTibia', 'femurLength',
-      'mLDFA', 'mLPFA', 'subluxation', 'tibiaLength']);
+    // Under the default two-point convention, the plateau points are checked so only femoral / combined values
+    // depending on the unchecked kneeCentre (and subluxation's leg axis) are marked unchecked.
+    assert.deepEqual([...fromUnchecked(foreign.plans[0])].sort(), ['AMA', 'HKA', 'coraFemur', 'femurLength',
+      'mLDFA', 'mLPFA', 'subluxation']);
   });
 
   it('forget a landmark\'s model once the reader places it by hand, and an unchecked suggestion once it is taken', async () => {
@@ -472,7 +472,11 @@ describe('landmark suggestions', () => {
       const { [name]: _gone, ...rest } = full, without = measured(rest);
       // The subluxation step measures across the axis any two of the hip, knee and ankle give: no one of them is needed.
       const axisOnly = (key: keyof typeof MEASURED_FROM) => key === 'subluxation' && (LEG_AXIS as readonly string[]).includes(name);
-      for (const key of keys) assert.equal(without(key), axisOnly(key) || !MEASURED_FROM[key].includes(name), `${key} without ${name}`);
+      // Under two_point, LDTA, HKA, MAD and tibiaLength use the plateau midpoint when placed and fall back to kneeCentre otherwise.
+      const plateauFallback = (key: keyof typeof MEASURED_FROM) =>
+        (key === 'LDTA' || key === 'HKA' || key === 'MAD' || key === 'tibiaLength')
+        && (name === 'tibialPlateauMedial' || name === 'tibialPlateauLateral');
+      for (const key of keys) assert.equal(without(key), axisOnly(key) || plateauFallback(key) || !MEASURED_FROM[key].includes(name), `${key} without ${name}`);
     }
   });
 
