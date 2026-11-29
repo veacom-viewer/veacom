@@ -35,7 +35,7 @@ registerHooks({
 
 const { coras, malalignmentTest } = await import('../src/imaging/deformity/analysis.ts');
 const {
-  AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, KNEE_CENTRE_CONVENTION, ORIGIN_STRATEGY_ORDER,
+  AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, DEFAULT_AUTOPLAN_RULES, KNEE_CENTRE_CONVENTION, ORIGIN_STRATEGY_ORDER,
   PLATEAU_WIDTH_DEFINITION, WBL_PRESET_SPECS, autoPlanOsteotomy,
 } = await import('../src/imaging/deformity/autoplan.ts');
 const { LANDMARKS } = await import('../src/imaging/deformity/landmarks.ts');
@@ -167,10 +167,19 @@ export function runAutoPlanJson(
     ...(cliOverrides.compensateJlca !== undefined ? { compensateJlca: cliOverrides.compensateJlca } : {}),
     ...(cliOverrides.rules ? { rules: { ...options.rules, ...cliOverrides.rules } } : {}),
   };
-  const leg = measureLeg(input);
-  const legCora = coras(leg, input.mmPerPixel, input.lateral);
+  const resolvedRules: AutoPlanRules = {
+    ...DEFAULT_AUTOPLAN_RULES,
+    ...mergedOptions.rules,
+    ...mergedOptions.limits,
+  };
+  const effectiveInput: LegInput = {
+    ...input,
+    plateauRimExtensionSpanRatio: resolvedRules.plateauRimExtensionSpanRatio,
+  };
+  const leg = measureLeg(effectiveInput);
+  const legCora = coras(leg, effectiveInput.mmPerPixel, effectiveInput.lateral);
   const steps = malalignmentTest(leg);
-  const plan = autoPlanOsteotomy(input, leg, legCora, mergedOptions);
+  const plan = autoPlanOsteotomy(effectiveInput, leg, legCora, mergedOptions);
 
   const valuesOf = (l: ReturnType<typeof measureLeg>) => Object.fromEntries(
     Object.entries(l.values).map(([k, v]) => [k, { value: v.value, unit: v.unit, ...(v.verdict ? { verdict: v.verdict } : {}), ...(v.missing ? { missing: v.missing } : {}) }]),

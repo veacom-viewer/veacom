@@ -10,7 +10,7 @@ import {
   clipFragmentProximal, coraCut, fragmentFor, insertFragmentVertex, MAX_OSTEOTOMIES, moved, paleyRule,
   removeFragmentVertex, simulateMany, type CutSimulation, type MultiSimulation, type Osteotomy,
 } from '../imaging/deformity/osteotomy';
-import { kneeJointLineObliquity, simulatedKneeJointLineObliquity } from '../imaging/deformity/autoplan';
+import { DEFAULT_AUTOPLAN_RULES, kneeJointLineObliquity, simulatedKneeJointLineObliquity } from '../imaging/deformity/autoplan';
 import { CONTOUR_MAXIMUM, CONTOUR_MINIMUM, isContour, LANDMARKS, type LandmarkName } from '../imaging/deformity/landmarks';
 import { dot, isIdentityRigid, type Point } from '../imaging/deformity/plane';
 import type { KneePoseV3 } from '../imaging/deformity/poseV3';
@@ -35,13 +35,28 @@ export interface PlanView {
   jloBefore: number | null;
   /** Simulated post-op standing knee joint-line obliquity (KJLO), degrees, or null without a simulation. */
   jloAfter: number | null;
+  /** Outward tibial plateau extension ratio applied to WBL % (0.46 while both plateau points remain accepted from the model, 0 otherwise). */
+  plateauRimExtensionSpanRatio: number;
 }
+
+/** Whether both tibial plateau landmarks remain accepted from the model (inboard of the bony rims). */
+export const hasModelPlateauPoints = (plan: LegPlan): boolean =>
+  (['tibialPlateauMedial', 'tibialPlateauLateral'] as const).every(
+    name => Boolean(plan.origin?.[name]?.model && plan.provenance[name]?.includes('accepted')),
+  );
 
 export function planView(film: FilmPlans, series: Series, plan: LegPlan = activePlan(film)): PlanView {
   const mm = millimetresPerPixel(series), orientation = projectionOf(series)?.patientOrientation;
   const askRight = !orientation;
   const lateral = lateralOnImage(plan.side, askRight ? undefined : orientation, film.patientRight);
-  const input: LegInput = { side: plan.side, points: plan.points, mmPerPixel: mm, lateral };
+  const plateauRimExtensionSpanRatio = hasModelPlateauPoints(plan) ? DEFAULT_AUTOPLAN_RULES.plateauRimExtensionSpanRatio : 0;
+  const input: LegInput = {
+    side: plan.side,
+    points: plan.points,
+    mmPerPixel: mm,
+    lateral,
+    ...(plateauRimExtensionSpanRatio > 0 ? { plateauRimExtensionSpanRatio } : {}),
+  };
   const leg = measureLeg(input);
   const cora = coras(leg, mm, lateral);
   const simulation = plan.osteotomies.length ? simulateMany(input, leg, plan.osteotomies) : null;
@@ -57,7 +72,7 @@ export function planView(film: FilmPlans, series: Series, plan: LegPlan = active
   const jloAfter = simulation ? simulatedKneeJointLineObliquity(leg, simulation.leg, mm, lateral) : null;
   return {
     film, plan, mm, lateral, askRight, input, leg, cora, steps: malalignmentTest(leg), simulation,
-    rules, rule: selected >= 0 ? rules[selected] ?? null : null, jloBefore, jloAfter,
+    rules, rule: selected >= 0 ? rules[selected] ?? null : null, jloBefore, jloAfter, plateauRimExtensionSpanRatio,
   };
 }
 

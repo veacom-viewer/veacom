@@ -243,35 +243,6 @@ export function targetWblPointOnPlateau(
   return toImage(add(medial, scale(sub(lateralEdge, medial), targetWblPercent / 100)), mmPerPixel);
 }
 
-/**
- * Returns a copy of `input` with `tibialPlateauMedial` and `tibialPlateauLateral` extended symmetrically outward
- * along the plateau line by `extensionSpanRatio / 2` of their span on each side (total span multiplied by
- * `1 + extensionSpanRatio`). Leaves the plateau line orientation, midpoint, MPTA, JLCA and CORA identical; returns
- * `input` unchanged when `extensionSpanRatio <= 0`.
- */
-function withExtendedPlateau(input: LegInput, extensionSpanRatio: number): LegInput {
-  if (!(Number.isFinite(extensionSpanRatio) && extensionSpanRatio > 0)) return input;
-  const mList = input.points.tibialPlateauMedial;
-  const lList = input.points.tibialPlateauLateral;
-  if (!mList?.length || !lList?.length) return input;
-  const mm = input.mmPerPixel;
-  const m = toPlane(mList[0], mm);
-  const l = toPlane(lList[0], mm);
-  const spanVec = sub(l, m);
-  if (distance(m, l) <= 1e-6) return input;
-  const halfExt = extensionSpanRatio / 2;
-  const mExt = toImage(sub(m, scale(spanVec, halfExt)), mm);
-  const lExt = toImage(add(l, scale(spanVec, halfExt)), mm);
-  return {
-    ...input,
-    points: {
-      ...input.points,
-      tibialPlateauMedial: [mExt, ...mList.slice(1)],
-      tibialPlateauLateral: [lExt, ...lList.slice(1)],
-    },
-  };
-}
-
 const PROPAGATED_LANDMARKS: readonly LandmarkName[] = [
   'femoralHeadContour', 'greaterTrochanterTip', 'femoralShaftProximal', 'femoralShaftDistal',
   'kneeCentre', 'ankleCentre',
@@ -711,7 +682,7 @@ function runCorePlan(
   rules: AutoPlanRules,
 ): CorePlan {
   const jloBefore = kneeJointLineObliquity(leg, input.mmPerPixel, input.lateral);
-  const targetWblPoint = targetWblPointOnPlateau(leg, input.mmPerPixel, input.lateral, requestedWbl);
+  const targetWblPoint = targetWblPointOnPlateau(leg, input.mmPerPixel, input.lateral, requestedWbl, rules.plateauRimExtensionSpanRatio);
   const jlcaVal = leg.values.JLCA.value;
   const jlcaWarningBase = jlcaVal !== null && Math.abs(jlcaVal) > rules.jlcaWarningMin ? Math.abs(jlcaVal) : null;
 
@@ -1128,7 +1099,11 @@ function runStabilityMonteCarlo(
       const dyPx = s[1] > 0 ? (randn() * s[1]) / sy : 0;
       perturbed[name] = input.points[name]!.map(([x, y]): Point => [x + dxPx, y + dyPx]);
     }
-    const pInput: LegInput = withExtendedPlateau({ ...input, points: perturbed }, rules.plateauRimExtensionSpanRatio);
+    const pInput: LegInput = {
+      ...input,
+      points: perturbed,
+      plateauRimExtensionSpanRatio: rules.plateauRimExtensionSpanRatio,
+    };
     const pLeg = measureLeg(pInput);
     const pCora = coras(pLeg, pInput.mmPerPixel, pInput.lateral);
     const pPlan = runCorePlan(pInput, pLeg, pCora, requestedWbl, compensateJlca, uncheckedSet, limits, rules);
@@ -1222,12 +1197,16 @@ export function autoPlanOsteotomy(
   const requestedWbl = options.targetWblPercent ?? defaultTargetWbl(leg, rules);
   const compensateJlca = Boolean(options.compensateJlca);
   const uncheckedSet = new Set<LandmarkName>(options.uncheckedLandmarks ?? []);
-  const effectiveInput = withExtendedPlateau(input, rules.plateauRimExtensionSpanRatio);
-  const effectiveLeg = effectiveInput === input ? leg : measureLeg(effectiveInput);
-  const effectiveCora = effectiveInput === input ? cora : coras(effectiveLeg, effectiveInput.mmPerPixel, effectiveInput.lateral);
+  const effectiveInput: LegInput = {
+    ...input,
+    plateauRimExtensionSpanRatio: rules.plateauRimExtensionSpanRatio,
+  };
+  const effectiveLeg = (input.plateauRimExtensionSpanRatio ?? 0) === rules.plateauRimExtensionSpanRatio
+    ? leg
+    : measureLeg(effectiveInput);
   const metricSigma = propagateMetricSigma(effectiveInput, options.sigmaMm);
 
-  const core = runCorePlan(effectiveInput, effectiveLeg, effectiveCora, requestedWbl, compensateJlca, uncheckedSet, limits, rules);
+  const core = runCorePlan(effectiveInput, effectiveLeg, cora, requestedWbl, compensateJlca, uncheckedSet, limits, rules);
 
   let stability: DecisionStability | null = null;
   let borderline = false;

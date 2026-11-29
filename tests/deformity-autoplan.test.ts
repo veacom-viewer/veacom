@@ -445,39 +445,51 @@ describe('AO / Paley automated osteotomy planner', () => {
 
     const med = input.points.tibialPlateauMedial![0];
     const lat = input.points.tibialPlateauLateral![0];
-    const expected: Point = [med[0] + 0.625 * (lat[0] - med[0]), med[1] + 0.625 * (lat[1] - med[1])];
-    assertClose(res.targetWblPoint[0], expected[0], 4);
-    assertClose(res.targetWblPoint[1], expected[1], 4);
+    const expectedWidened = targetWblPointOnPlateau(leg, input.mmPerPixel, input.lateral, 62.5, 0.46)!;
+    assertClose(res.targetWblPoint[0], expectedWidened[0], 4);
+    assertClose(res.targetWblPoint[1], expectedWidened[1], 4);
+    assert.equal(res.rules.plateauRimExtensionSpanRatio, 0.46);
+    assert.ok(res.why.some(step => step.rule === 'plateau_rim_extension'));
 
-    const helperPt = targetWblPointOnPlateau(leg, input.mmPerPixel, input.lateral, 50)!;
+    const helperPt = targetWblPointOnPlateau(leg, input.mmPerPixel, input.lateral, 50, 0.46)!;
     assertClose(helperPt[0], (med[0] + lat[0]) / 2, 4);
     assertClose(helperPt[1], (med[1] + lat[1]) / 2, 4);
     assert.equal(PLATEAU_WIDTH_DEFINITION.medialLandmark, 'tibialPlateauMedial');
     assert.equal(res.kneeCentreConvention.convention, 'intercondylar_notch_top');
-    assert.equal(res.rules.plateauRimExtensionSpanRatio, 0);
 
-    // Enabling plateauRimExtensionSpanRatio = 0.46 (0.23 outward per side) extends plateau span by 1.46x so
-    // targeting 62.5% on the extended plateau equals targeting ~68.25% on the unextended inboard plateau points!
-    const extendedRes = autoPlanOsteotomy(input, leg, coras(leg, input.mmPerPixel, input.lateral), {
+    // Disabling plateauRimExtensionSpanRatio = 0 measures targetWblPoint directly between raw landmarks
+    // without changing tibial cut width (cut sizing always uses the raw detected span).
+    const rawRes = autoPlanOsteotomy(input, leg, coras(leg, input.mmPerPixel, input.lateral), {
       targetWblPercent: 62.5,
-      rules: { plateauRimExtensionSpanRatio: 0.46 },
+      rules: { plateauRimExtensionSpanRatio: 0 },
     });
+    const expectedRaw: Point = [med[0] + 0.625 * (lat[0] - med[0]), med[1] + 0.625 * (lat[1] - med[1])];
+    assertClose(rawRes.targetWblPoint![0], expectedRaw[0], 4);
+    assertClose(rawRes.targetWblPoint![1], expectedRaw[1], 4);
+    assert.equal(rawRes.why.some(step => step.rule === 'plateau_rim_extension'), false);
+    assertClose(
+      res.candidates.find(c => c.id === 'hto')!.simulation.cuts[0].boneWidth,
+      rawRes.candidates.find(c => c.id === 'hto')!.simulation.cuts[0].boneWidth,
+      6,
+    );
+
+    // Targeting 62.5% on the 1.46x widened plateau matches targeting 50 + 1.46 * (62.5 - 50) on the raw plateau.
     const matchedTargetRes = autoPlanOsteotomy(input, leg, coras(leg, input.mmPerPixel, input.lateral), {
       targetWblPercent: 50 + 1.46 * (62.5 - 50),
+      rules: { plateauRimExtensionSpanRatio: 0 },
     });
     assertClose(
-      extendedRes.candidates.find(c => c.id === 'hto')!.cuts[0].degrees,
+      res.candidates.find(c => c.id === 'hto')!.cuts[0].degrees,
       matchedTargetRes.candidates.find(c => c.id === 'hto')!.cuts[0].degrees,
       1,
     );
-    assert.ok(extendedRes.why.some(step => step.rule === 'plateau_rim_extension'));
   });
 
   it('returns status at_target instead of unavailable when required correction is below minSingleCutAngle', () => {
-    // Valgus limb (mLDFA 84, MPTA 90 -> HKA -3°, WBL ~63.3%) targeting 62.5%: not aligned (abnormal mLDFA & HKA),
-    // yet already within ~0.2° of target 62.5% (< 0.5° minSingleCutAngle) -> must report at_target, never unavailable!
+    // Valgus limb (mLDFA 84, MPTA 90 -> HKA -3°) targeting just 0.5% away from its measured widened WBL:
+    // not aligned (abnormal mLDFA & HKA), yet already within < 0.5° minSingleCutAngle -> must report at_target!
     const input = syntheticLeg({ mLDFA: 84, MPTA: 90, jlca: 0 });
-    const leg = measureLeg(input);
+    const leg = measureLeg({ ...input, plateauRimExtensionSpanRatio: DEFAULT_AUTOPLAN_RULES.plateauRimExtensionSpanRatio });
     const wbl = leg.values.WBL.value!;
     const res = autoPlanOsteotomy(input, leg, coras(leg, input.mmPerPixel, input.lateral), {
       targetWblPercent: Number((wbl - 0.5).toFixed(1)),
@@ -546,10 +558,10 @@ describe('AO / Paley automated osteotomy planner', () => {
 
     const strict = autoPlanOsteotomy(input, leg, legCora, {
       targetWblPercent: 62.5,
-      limits: { mptaMax: 90, jloMax: 2.5 },
+      limits: { mptaMax: 90, jloMax: 3 },
     });
     assert.equal(strict.limits.mptaMax, 90);
-    assert.equal(strict.limits.jloMax, 2.5);
+    assert.equal(strict.limits.jloMax, 3);
     assert.equal(strict.candidates.find(c => c.id === 'hto')!.feasible, false);
     assert.equal(strict.recommendedId, 'dlo');
   });
@@ -691,13 +703,25 @@ describe('AO / Paley automated osteotomy planner', () => {
     assert.equal(out2.autoplan.limits.jloMax, 8);
     assert.equal(out2.autoplan.candidates.find((c: { id: string }) => c.id === 'hto').feasible, true);
 
+    // 2b. CLI measurements.WBL moves with plateauRimExtensionSpanRatio (default 0.46 vs forced 0) while HTO cut width stays constant.
+    const outRaw = JSON.parse(execFileSync(process.execPath, [cli, '-', '--target-wbl', '62.5', '--rules', '{"plateauRimExtensionSpanRatio":0}'], {
+      input: JSON.stringify(directPayload),
+      encoding: 'utf8',
+    }));
+    assert.ok(out1.measurements.WBL.value > outRaw.measurements.WBL.value + 5);
+    assertClose(
+      out1.autoplan.candidates.find((c: { id: string }) => c.id === 'hto').cuts[0].boneWidth,
+      outRaw.autoplan.candidates.find((c: { id: string }) => c.id === 'hto').cuts[0].boneWidth,
+      6,
+    );
+
     // 3. --list-rules
     const listed = JSON.parse(execFileSync(process.execPath, [cli, '--list-rules'], { encoding: 'utf8' }));
     assert.equal(listed.rulesVersion, AUTOPLAN_RULES_VERSION);
     assert.equal(listed.rules.mptaMax.value, 95);
     assert.equal(listed.rules.jloMax.value, 5);
     assert.equal(listed.rules.jloMax.doi, '10.1007/s00167-017-4680-x');
-    assert.equal(listed.rules.plateauRimExtensionSpanRatio.value, 0);
+    assert.equal(listed.rules.plateauRimExtensionSpanRatio.value, 0.46);
     assert.equal(listed.plateauWidthDefinition.medialLandmark, 'tibialPlateauMedial');
     assert.equal(listed.kneeCentreConvention.convention, 'intercondylar_notch_top');
     assert.ok(Array.isArray(listed.originStrategyOrder?.femur) && listed.originStrategyOrder.femur[0] === 'dfo');

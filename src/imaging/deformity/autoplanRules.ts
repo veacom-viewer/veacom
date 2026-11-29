@@ -3,7 +3,7 @@
 // with its unit, status ('cited' or 'proposal'), published citation and DOI (when cited), and honest verification
 // record. All physiological guardrails are surgeon-editable in the interface and via the headless CLI JSON.
 
-export const AUTOPLAN_RULES_VERSION = '2026-11-29.v5';
+export const AUTOPLAN_RULES_VERSION = '2026-11-29.v6';
 
 export type RuleStatus = 'cited' | 'proposal';
 
@@ -157,8 +157,8 @@ export const AUTOPLAN_RULE_SPECS = {
     verifiedBy: VERIFIED_PALEY_CH1,
   },
   plateauRimExtensionSpanRatio: {
-    value: 0, unit: 'ratio', status: 'proposal',
-    source: 'Proposal for the surgeons (default 0, disabled): total outward extension of the tibial plateau span along the plateau line to compensate for inboard detector plateau points. On the 107-limb Mendeley development benchmark, total measured extension is 0.46 of detector span (width ratio 1.46 [1.45, 1.48]); splitting evenly (0.23 per side) assumes the ankle centres agree. Not enabled by default; cortical rim landmarks in Stage B are the proper fix.',
+    value: 0.46, unit: 'ratio', status: 'proposal',
+    source: 'Proposal for the surgeons: total symmetric outward extension of the tibial plateau span for WBL % (0.23 per side) to compensate for inboard detector plateau points. Fitted on the 107 Mendeley development limbs, chosen in five of five held-out folds (tibial correction angle MAE 0.25 deg vs 0.84 deg unextended; within 1 deg on 99% of limbs), and lands about 3 mm inside the plateau corners on 24 Mendeley and 8 BMPLE limbs read by eye. Cut sizing always uses the raw detected span; manual rim landmarks use 0.',
     verifiedBy: PROPOSAL_RECORD,
   },
   deformityNeutralBandDeg: {
@@ -453,16 +453,16 @@ export const WBL_PRESET_SPECS: readonly WblPresetSpec[] = [
 export const WBL_PRESETS = WBL_PRESET_SPECS.map(spec => spec.percent);
 
 /**
- * Explicit geometric definition of which two landmarks bound tibial plateau width for target WBL %.
- * Kept as sourced data with `plateauRimExtensionSpanRatio = 0` by default so surgeons verify the target point on the film.
+ * Explicit geometric definition of which two landmarks bound tibial plateau width for target and reported WBL %.
+ * Defaults to `plateauRimExtensionSpanRatio = 0.46` for inboard detector plateau landmarks (and 0 for manual rim landmarks).
  */
 export const PLATEAU_WIDTH_DEFINITION: PlateauWidthSpec = {
   medialLandmark: 'tibialPlateauMedial',
   lateralLandmark: 'tibialPlateauLateral',
-  definition: 'Target WBL % is measured linearly from tibialPlateauMedial (0%) to tibialPlateauLateral (100%) along the tibial plateau joint line (extended symmetrically by plateauRimExtensionSpanRatio / 2 per side only when explicitly configured; default 0).',
+  definition: 'Target and reported WBL % are measured linearly along the tibial plateau joint line from tibialPlateauMedial (0%) to tibialPlateauLateral (100%), widened symmetrically outward by plateauRimExtensionSpanRatio / 2 per side (default 0.46 for inboard model plateau points; 0 when plateau rims are placed or moved manually).',
   extensionRuleKey: 'plateauRimExtensionSpanRatio',
   status: 'proposal',
-  source: 'Proposal for the surgeons: WBL % is measured between tibialPlateauMedial and tibialPlateauLateral (Fujisawa et al. Orthop Clin North Am 1979, DOI 10.1016/S0030-5898(20)30753-7; Paley 2002 Ch. 1, DOI 10.1007/978-3-642-59373-4). Detector V7 places both medial and lateral plateau points inboard of the cortical rims (spanning 1/1.46 of the Mendeley specialists plateau width on the 107-limb development benchmark); no offset is applied by default.',
+  source: 'Proposal for the surgeons: WBL % is measured across the tibial plateau (Fujisawa et al. Orthop Clin North Am 1979, DOI 10.1016/S0030-5898(20)30753-7; Paley 2002 Ch. 1, DOI 10.1007/978-3-642-59373-4). Detector plateau points sit inboard of the rims; 0.46 was fitted on the 107 Mendeley development limbs, chosen in five of five held-out folds, and lands about 3 mm inside the plateau corners on 24 Mendeley and 8 BMPLE limbs read by eye.',
   doi: '10.1016/S0030-5898(20)30753-7',
   surgeonQuestion: 'When you plan to 62.5%, between which two points do you measure plateau width?',
   verifiedBy: PROPOSAL_RECORD,

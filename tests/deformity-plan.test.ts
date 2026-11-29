@@ -747,4 +747,31 @@ describe('multi-level osteotomies, backward-compatible files and direct canvas g
     bad.plans[0].landmarks.find(l => l.name === 'kneeCentre')!.sigmaMm = [-1, 999];
     assert.deepEqual(await parsePlanFile(JSON.stringify(bad), accepted, frame), { error: 'content' });
   });
+
+  it('widens WBL plateau by 0.46 while both model plateau points remain accepted and measures directly once moved', () => {
+    const base = film();
+    const withSug = withSuggestions(
+      base,
+      {
+        femoralHeadContour: [[180, 100], [200, 80], [220, 100]],
+        kneeCentre: [[200, 500]],
+        ankleCentre: [[240, 900]],
+        tibialPlateauMedial: [[224, 510]],
+        tibialPlateauLateral: [[176, 510]],
+      },
+      MODEL,
+      UNCHECKED,
+    );
+    const accepted = acceptSuggestions(withSug);
+    const widenedView = planView(accepted, frame);
+    assert.equal(widenedView.plateauRimExtensionSpanRatio, 0.46);
+    assert.ok(widenedView.leg.values.WBL.value !== null);
+
+    // Moving a plateau point to the rim turns off widening so WBL measures directly between the marked rims.
+    const moved = moveHandle(accepted, { kind: 'landmark', name: 'tibialPlateauMedial', index: 0 }, [224, 510]);
+    const directView = planView(moved, frame);
+    assert.equal(directView.plateauRimExtensionSpanRatio, 0);
+    assert.ok(directView.leg.values.WBL.value !== null);
+    assert.ok(Math.abs(widenedView.leg.values.WBL.value - directView.leg.values.WBL.value) > 5);
+  });
 });

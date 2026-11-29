@@ -197,6 +197,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
     sigmaMm: plan.sigmaMm,
     uncheckedLandmarks,
     limits: customLimits,
+    rules: { plateauRimExtensionSpanRatio: view.plateauRimExtensionSpanRatio },
   });
   const applyStrategy = (candidate: StrategyCandidate) => {
     deformity.setPlacing(null);
@@ -320,9 +321,13 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
     }
   };
   const cancelSuggest = () => { cancelModelDownload(); suggestRun.current?.abort(); };
-  // The model's plateau points sit inboard of the rim (its training labels' convention): the plateau's width, and so
-  // WBL and the joint offset, are short while they stay where the model put them.
+  // The model's plateau points sit inboard of the rim (its training labels' convention): while both stay as suggested,
+  // WBL and the target marker widen the plateau by plateauRimExtensionSpanRatio (+46%); moving them to the rims measures directly.
   const plateauInboard = (['tibialPlateauMedial', 'tibialPlateauLateral'] as const).some(name => plan.origin?.[name]?.model && plan.provenance[name]?.includes('accepted'));
+  const wblWidenedPct = Math.round(view.plateauRimExtensionSpanRatio * 100);
+  const wblPlateauNote = wblWidenedPct > 0
+    ? t('deformity.wblWidenedShort', { pct: wblWidenedPct })
+    : plateauInboard ? t('deformity.plateauInboardShort') : '';
   // Values measured from a landmark the model suggested with no real-film check, accepted as it was: marked beside them.
   const unchecked = fromUnchecked(plan);
   // The line on what is checked shows with the suggestions, and while an unchecked one is kept as it was suggested.
@@ -395,17 +400,19 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
         deformity.setSimulate(true); await frames(3);
         pictures.push({ caption: t('deformity.report.planned'), canvas: await capture(true) });
       }
-      // The report carries the panel's cautions under the values they affect: the model's plateau points inside the rim,
+      // The report carries the panel's cautions under the values they affect: the widened plateau or inboard points,
       // and a value measured from an unchecked point accepted as it was.
-      const cautions = (inboard: boolean, isUnchecked: boolean) => [inboard && plateauInboard ? t('deformity.plateauInboardShort') : '',
-        isUnchecked ? t('deformity.uncheckedShort') : ''].filter(Boolean).join(' · ') || undefined;
+      const cautions = (plateauKind: 'none' | 'wbl' | 'subluxation', isUnchecked: boolean) => [
+        plateauKind === 'wbl' ? wblPlateauNote : plateauKind === 'subluxation' && plateauInboard ? t('deformity.plateauInboardShort') : '',
+        isUnchecked ? t('deformity.uncheckedShort') : '',
+      ].filter(Boolean).join(' · ') || undefined;
       const sections: ReportSection[] = [{ title: t('deformity.values'), rows: VALUE_ORDER.map(name => leg.values[name].value === null
         ? [NAMED[name] ? t(NAMED[name]) : name, missingText(leg.values[name].missing, t), normalText(name) || undefined]
-        : [NAMED[name] ? t(NAMED[name]) : name, valueText(leg.values[name], tag, t), normalText(name) || undefined, cautions(name === 'WBL', unchecked.has(name))]) },
+        : [NAMED[name] ? t(NAMED[name]) : name, valueText(leg.values[name], tag, t), normalText(name) || undefined, cautions(name === 'WBL' ? 'wbl' : 'none', unchecked.has(name))]) },
         { title: t('deformity.mat'), rows: view.steps.map(step => [t(`deformity.mat.${step.step}` as MessageKey), t(`deformity.result.${step.result}` as MessageKey), undefined,
-          step.result === 'unassessable' ? undefined : cautions(step.step === 'subluxation', unchecked.has(STEP_KEY[step.step]))]) },
+          step.result === 'unassessable' ? undefined : cautions(step.step === 'subluxation' ? 'subluxation' : 'none', unchecked.has(STEP_KEY[step.step]))]) },
         { title: t('deformity.cora'), rows: (['femur', 'tibia'] as const).map(boneName => [t(`deformity.bone.${boneName}` as MessageKey), coraText(view, boneName, t), undefined,
-          cautions(false, Boolean(view.cora[boneName]) && unchecked.has(CORA_KEY[boneName]))]) }];
+          cautions('none', Boolean(view.cora[boneName]) && unchecked.has(CORA_KEY[boneName]))]) }];
       if (view.simulation && cuts.length) {
         const after = view.simulation.leg.values;
         const multi = view.simulation.cuts.length > 1;
@@ -460,7 +467,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
           ...cutRows,
           ...(['mLDFA', 'MPTA', 'LDTA', 'JLCA', 'HKA', 'MAD', 'WBL', 'limbLength'] as const).map(name => {
             const given = leg.values[name].value !== null || after[name].value !== null;
-            return [NAMED[name] ? t(NAMED[name]) : name, `${valueText(leg.values[name], '', t)} → ${valueText(after[name], '', t)}`, undefined, given ? cautions(name === 'WBL', unchecked.has(name)) : undefined] as ReportSection['rows'][number];
+            return [NAMED[name] ? t(NAMED[name]) : name, `${valueText(leg.values[name], '', t)} → ${valueText(after[name], '', t)}`, undefined, given ? cautions(name === 'WBL' ? 'wbl' : 'none', unchecked.has(name)) : undefined] as ReportSection['rows'][number];
           }),
           ...(view.jloBefore !== null || view.jloAfter !== null
             ? [[t('deformity.jlo'), `${jloText(view.jloBefore, t)} → ${jloText(view.jloAfter, t)}`, `±${activeLimits.jloMax}°`] as ReportSection['rows'][number]]
@@ -613,7 +620,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
             <th scope="row" title={normal ? [normal.source, ...normal.others].join('\n') : undefined}>{NAMED[name] ? t(NAMED[name]) : name}</th>
             <td>{value.value === null ? <span className="deformity-missing">{missingText(value.missing, t)}</span> : valueText(value, tag, t)}
               {out && <span className="deformity-verdict"> · {t(value.verdict === 'high' ? 'deformity.high' : 'deformity.low')}</span>}
-              {plateauInboard && name === 'WBL' && value.value !== null && <span className="deformity-caution" data-testid="deformity-wbl-inboard"> · {t('deformity.plateauInboardShort')}</span>}
+              {wblPlateauNote && name === 'WBL' && value.value !== null && <span className="deformity-caution" data-testid="deformity-wbl-inboard"> · {wblPlateauNote}</span>}
               {unchecked.has(name) && value.value !== null && <span className="deformity-caution" data-unchecked-value> · {t('deformity.uncheckedShort')}</span>}</td>
             <td>{normalText(name)}</td></tr>;
         })}</tbody>
@@ -655,7 +662,9 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
             value={Number(targetWbl.toFixed(1))}
             onChange={event => { const v = Number(event.target.value); if (Number.isFinite(v) && v >= 30 && v <= 75) deformity.setTargetWbl(plan.id, v); }} />
         </div>
-        <p className="deformity-note deformity-research-note" title={PLATEAU_WIDTH_DEFINITION.source}>{t('deformity.autoplan.targetPlateauRule')}</p>
+        <p className="deformity-note deformity-research-note" title={PLATEAU_WIDTH_DEFINITION.source}>
+          {wblWidenedPct > 0 ? t('deformity.autoplan.targetPlateauRuleWidened', { pct: wblWidenedPct }) : t('deformity.autoplan.targetPlateauRule')}
+        </p>
         {autoplan.originUncheckedLandmarks.length > 0 && <p className="deformity-caution" role="note" data-testid="deformity-autoplan-origin-caution">
           {t('deformity.autoplan.originUnchecked', {
             names: autoplan.originUncheckedLandmarks.map(name => t(LANDMARK_TEXT[name].name)).join(', '),
@@ -926,7 +935,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
             className={after[name].verdict && after[name].verdict !== 'normal' ? 'is-out' : ''}>
             <th scope="row">{NAMED[name] ? t(NAMED[name]) : name}</th>
             {[leg.values[name], after[name]].map((value, index) => <td key={index}>{valueText(value, '', t)}
-              {plateauInboard && name === 'WBL' && value.value !== null && <span className="deformity-caution"> · {t('deformity.plateauInboardShort')}</span>}
+              {wblPlateauNote && name === 'WBL' && value.value !== null && <span className="deformity-caution"> · {wblPlateauNote}</span>}
               {unchecked.has(name) && value.value !== null && <span className="deformity-caution" data-unchecked-value> · {t('deformity.uncheckedShort')}</span>}</td>)}</tr>)}
           {(view.jloBefore !== null || view.jloAfter !== null) && <tr data-value-key="KJLO" data-value={view.jloAfter ?? undefined}
             className={view.jloAfter !== null && Math.abs(view.jloAfter) > activeLimits.jloMax ? 'is-out' : ''}>

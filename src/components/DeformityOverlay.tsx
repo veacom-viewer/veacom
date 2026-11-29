@@ -667,7 +667,7 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
   const toPixels = 1 / (plan.mm?.[0] ?? 1);
   const targetWblPercent = state.targetWblByPlan[plan.plan.id] ?? defaultTargetWbl(plan.leg);
   const targetWblPt = leg.hip && leg.knee && leg.ankle
-    ? targetWblPointOnPlateau(leg, plan.mm, plan.lateral, targetWblPercent)
+    ? targetWblPointOnPlateau(leg, plan.mm, plan.lateral, targetWblPercent, plan.plateauRimExtensionSpanRatio)
     : null;
   const targetWblTick = (() => {
     if (!targetWblPt || !leg.tibialLine) return null;
