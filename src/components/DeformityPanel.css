@@ -92,6 +92,25 @@
 .deformity-limits-grid label { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--text-secondary); font-size: var(--text-xs, 11px); }
 .deformity-limits-grid input[type=number] { width: 62px; height: var(--control-sm); }
 .deformity-research-note { font-size: var(--text-xs, 11px); }
+.deformity-pose { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-raised); font-variant-numeric: tabular-nums; }
+.deformity-pose.is-caution { border-color: var(--warning-line); }
+.deformity-pose-head { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.deformity-pose-value { display: flex; align-items: baseline; gap: 6px; color: var(--text-strong); font-size: var(--text-md); font-weight: 600; }
+.deformity-pose-band { color: var(--text-secondary); font-size: var(--text-sm); font-weight: 500; }
+.deformity-pose-gauge { display: flex; flex-direction: column; gap: 3px; }
+.deformity-pose-track { position: relative; height: 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-input); overflow: hidden; }
+.deformity-pose-zone { position: absolute; top: 0; bottom: 0; left: 30%; width: 40%; background: var(--bg-hover); opacity: .55; }
+.deformity-pose-zero { position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: var(--line-strong); }
+.deformity-pose-range { position: absolute; top: 2px; bottom: 2px; border-radius: 2px; background: var(--accent-bg-hover); }
+.deformity-pose.is-caution .deformity-pose-range { background: var(--warning-bg); border: 1px solid var(--warning-line); }
+.deformity-pose-pin { position: absolute; top: 1px; bottom: 1px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--accent); }
+.deformity-pose.is-caution .deformity-pose-pin { background: var(--warning); }
+.deformity-pose-scale { display: flex; justify-content: space-between; color: var(--text-tertiary); font-size: var(--text-xs, 11px); }
+.deformity-pose-meta { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 10px; margin: 0; padding-top: 4px; border-top: 1px solid var(--line-subtle); }
+.deformity-pose-meta > div { display: flex; flex-direction: column; gap: 1px; }
+.deformity-pose-meta dt { color: var(--text-tertiary); font-size: var(--text-xs, 11px); }
+.deformity-pose-meta dd { margin: 0; color: var(--text); font-size: var(--text-xs, 11px); font-weight: 500; }
+.deformity-pose-sub { color: var(--text-tertiary); font-weight: 400; }
 .deformity-strategy-cuts { color: var(--text-strong); }
 .deformity-strategy-metrics { color: var(--text-secondary); }
 .deformity-strategy-guards { color: var(--warning); }

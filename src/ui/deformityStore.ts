@@ -8,6 +8,7 @@ import type { LandmarkName } from '../imaging/deformity/landmarks';
 import type { Landmarks, Side } from '../imaging/deformity/measure';
 import type { Osteotomy } from '../imaging/deformity/osteotomy';
 import type { Point } from '../imaging/deformity/plane';
+import type { KneePoseV3 } from '../imaging/deformity/poseV3';
 import type { Series } from '../model';
 import { filmKey } from '../imaging/radiograph';
 
@@ -33,6 +34,8 @@ export interface LegPlan {
   suggested?: { model: ModelRef; points: Landmarks; unchecked?: LandmarkName[]; sigmaMm?: Partial<Record<LandmarkName, readonly [number, number]>> };
   /** Accepted model per-landmark 1-sigma uncertainty (σ_x, σ_y) in mm (Stage B v3 RLE); cleared when manually placed/moved. */
   sigmaMm?: Partial<Record<LandmarkName, readonly [number, number]>>;
+  /** Knee axial-rotation estimate from Pose v3 (ray frame + cabin frame) for this leg, when suggested. */
+  pose?: KneePoseV3;
   /** Per landmark: a suggestion of it has been on screen (`shown`), the model its points came from while the reader
    * keeps the points a suggestion gave (`model`), whether that model's channel was unchecked on real films
    * (`unchecked`), and how the model made them (`construction`: the femoral head's ring around the model's hip centre).

@@ -13,6 +13,7 @@ import {
 import { kneeJointLineObliquity, simulatedKneeJointLineObliquity } from '../imaging/deformity/autoplan';
 import { CONTOUR_MAXIMUM, CONTOUR_MINIMUM, isContour, LANDMARKS, type LandmarkName } from '../imaging/deformity/landmarks';
 import { dot, isIdentityRigid, type Point } from '../imaging/deformity/plane';
+import type { KneePoseV3 } from '../imaging/deformity/poseV3';
 import { activeCutIndex, activePlan, newCutId, withPlan, type FilmPlans, type LegPlan, type ModelRef, type Placing } from './deformityStore';
 
 export interface PlanView {
@@ -158,10 +159,11 @@ export function withSuggestions(
   model: ModelRef,
   unchecked: readonly LandmarkName[],
   sigmaMm?: Partial<Record<LandmarkName, readonly [number, number]>>,
+  pose?: KneePoseV3,
 ): FilmPlans {
   const plan = activePlan(film);
   const names = LANDMARKS.filter(name => points[name]?.length && !isPlaced(plan, name));
-  if (!names.length) return film;
+  if (!names.length) return pose ? withPlan(film, { ...plan, pose }) : film;
   const origin = { ...plan.origin };
   for (const name of names) origin[name] = { ...origin[name], shown: true };
   const marked = names.filter(name => unchecked.includes(name));
@@ -174,6 +176,7 @@ export function withSuggestions(
       ...(marked.length ? { unchecked: marked } : {}),
       ...(keptSigma && Object.keys(keptSigma).length ? { sigmaMm: keptSigma } : {}),
     },
+    ...(pose ? { pose } : {}),
     origin,
   });
 }

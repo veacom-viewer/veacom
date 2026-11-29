@@ -453,7 +453,7 @@ export interface DesktopBridge {
   saveFile: (suggestedName: string, data: ArrayBuffer | string) => Promise<string | null>;
   /** One of the landmark model's graphs for the deformity kit's suggestions (docs/landmark-model.md), fetched the first
    * time and kept: the desktop's main process downloads it from the release, the browser from its own site. */
-  landmarkModel?: (part: 'stageA' | 'stageB', onProgress?: (received: number) => void) => Promise<ArrayBuffer>;
+  landmarkModel?: (part: 'stageA' | 'stageB' | 'poseV3', onProgress?: (received: number) => void) => Promise<ArrayBuffer>;
   /** Stops the model's download under way. */
   cancelLandmarkModel?: () => Promise<void>;
   /** A folder of films to label one after another (docs/deformity-planning.md, "Labelling a folder"): chosen in the

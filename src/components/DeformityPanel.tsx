@@ -19,6 +19,7 @@ import {
   type StrategyCandidate,
 } from '../imaging/deformity/autoplan';
 import { coraNeeds } from '../imaging/deformity/analysis';
+import { resolveKneePoseV3, type KneePoseV3 } from '../imaging/deformity/poseV3';
 import { UNCHECKED } from '../imaging/deformity/suggest';
 import { activeCutIndex, activePlan, deformity, filmKey, newPlan, useDeformity, type FilmPlans, type Marker } from '../ui/deformityStore';
 import {
@@ -266,9 +267,22 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
       const reply = await runModel({ pixels: framePixels(volume, frameIndex), columns: frame.dimensions[0], rows: frame.dimensions[1], mm: [mm[0], mm[1]],
         invert: frame.photometricInterpretation.toUpperCase() === 'MONOCHROME1' }, targetLeg, graphs, controller.signal);
       const total = reply.total, anchor = reply.anchors[targetLeg];
+      const resolvedPose = reply.pose
+        ? resolveKneePoseV3(reply.pose, {
+          kneeXpx: reply.pose.kneeXpx,
+          imageColumns: frame.dimensions[0],
+          pixelMmX: mm[0],
+          leg: targetLeg,
+          manufacturer: frame.manufacturer,
+          sourceDetectorMm: projection?.sourceDetector,
+          sourcePatientMm: projection?.sourcePatient,
+          viewPosition: projection?.viewPosition,
+        })
+        : undefined;
       setSuggestRunInfo({
         total, ...reply.timings, threads: reply.threads, peak: anchor.peak,
         ...(anchor.presence !== undefined ? { presence: anchor.presence } : {}),
+        ...(resolvedPose ? { poseYawCabinDeg: Number(resolvedPose.yawCabinDeg.toFixed(2)), poseYawRayDeg: Number(resolvedPose.yawRayDeg.toFixed(2)) } : {}),
       });
       // The suggestions belong to the film, plan, leg and scale the model ran with: paged, switched or calibrated since,
       // they are not put on.
@@ -291,6 +305,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
         MODEL,
         UNCHECKED,
         sigmaMap,
+        resolvedPose,
       ));
       const count = Object.keys(activePlan(deformity.get().films[key]!).suggested?.points ?? {}).length;
       setStatus(t('deformity.suggestDone', { count, seconds: (total / 1000).toFixed(1) }));
@@ -581,6 +596,8 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
       {leg.headFitPoor && <p className="deformity-caution">{t('deformity.headFit')}</p>}
       {plateauInboard && <p className="deformity-caution" role="note" data-testid="deformity-plateau-inboard">{t('deformity.plateauInboard')}</p>}
 
+      {plan.pose && <PoseV3Card pose={plan.pose} t={t} />}
+
       <h3>{t('deformity.values')}</h3>
       <table className="deformity-values">
         <thead><tr><th scope="col">{t('deformity.value')}</th><th scope="col" /><th scope="col">{t('deformity.normal')}</th></tr></thead>
@@ -644,6 +661,8 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
         </p>}
         {autoplan.jlcaWarningDeg !== null && <p className="deformity-caution" role="note" data-testid="deformity-autoplan-jlca-warn">
           {t('deformity.autoplan.jlcaWarn', { angle: autoplan.jlcaWarningDeg.toFixed(1) })}</p>}
+        {plan.pose?.caution && <p className="deformity-caution" role="note" data-testid="deformity-autoplan-pose-warn">
+          {t('deformity.pose.autoplanCaution', { angle: Math.abs(plan.pose.yawCabinDeg).toFixed(1) })}</p>}
         {leg.values.JLCA.value !== null && Math.abs(leg.values.JLCA.value) > autoplan.rules.jlcaNormalMax && <label className="deformity-check">
           <input type="checkbox" data-action="deformity-autoplan-jlca" checked={compensateJlca} onChange={event => setCompensateJlca(event.target.checked)} />
           {t('deformity.autoplan.jlcaComp', {
@@ -979,6 +998,77 @@ function coraText(view: PlanView, bone: 'femur' | 'tibia', t: Translator): strin
   if (length === null) return t('deformity.needsLandmarks');
   if (!(cora.level >= 0 && cora.level <= 1)) return t('deformity.cora.outside', { angle: cora.magnitude.toFixed(1) });
   return t(bone === 'femur' ? 'deformity.cora.belowHip' : 'deformity.cora.belowKnee', { angle: cora.magnitude.toFixed(1), distance: (cora.level * length).toFixed(0), unit: leg.unit });
+}
+
+function poseAngleText(degrees: number, t: Translator): string {
+  if (Math.abs(degrees) < 0.05) return t('deformity.pose.neutral');
+  return t(degrees >= 0 ? 'deformity.pose.external' : 'deformity.pose.internal', { angle: Math.abs(degrees).toFixed(1) });
+}
+
+function poseGaugePct(degrees: number): number {
+  const clamped = Math.max(-25, Math.min(25, degrees));
+  return ((clamped + 25) / 50) * 100;
+}
+
+function PoseV3Card({ pose, t }: { pose: KneePoseV3; t: Translator }) {
+  const pinPct = poseGaugePct(pose.yawCabinDeg);
+  const lowPct = poseGaugePct(pose.yawCabinDeg - pose.bandDeg);
+  const highPct = poseGaugePct(pose.yawCabinDeg + pose.bandDeg);
+  const geometryLabel = pose.geometryKind === 'eos'
+    ? t('deformity.pose.geometryEos', { distance: Math.round(pose.sourceDistanceMm) })
+    : pose.assumedSid
+      ? t('deformity.pose.geometryAssumed', { distance: Math.round(pose.sourceDistanceMm), spread: pose.halfSpreadDeg.toFixed(1) })
+      : t('deformity.pose.geometrySid', { distance: Math.round(pose.sourceDistanceMm) });
+  return <>
+    <h3>{t('deformity.pose.title')}</h3>
+    <div className={`deformity-pose${pose.caution ? ' is-caution' : ''}`} data-testid="deformity-pose"
+      data-yaw-cabin={pose.yawCabinDeg.toFixed(2)} data-yaw-ray={pose.yawRayDeg.toFixed(2)} data-caution={pose.caution || undefined}>
+      <div className="deformity-pose-head">
+        <div>
+          <div className="deformity-pose-value">
+            <span>{poseAngleText(pose.yawCabinDeg, t)}</span>
+            <span className="deformity-pose-band">{t('deformity.pose.band', { band: pose.bandDeg.toFixed(1) })}</span>
+          </div>
+          <span className="deformity-pose-sub">{t('deformity.pose.cabin')}</span>
+        </div>
+        <span className={`deformity-badge ${pose.caution ? 'is-warn' : 'is-ok'}`}>
+          {t(pose.caution ? 'deformity.pose.cautionBadge' : 'deformity.pose.okBadge')}
+        </span>
+      </div>
+      <div className="deformity-pose-gauge" aria-hidden="true">
+        <div className="deformity-pose-track">
+          <div className="deformity-pose-zone" />
+          <div className="deformity-pose-zero" />
+          <div className="deformity-pose-range" style={{ left: `${lowPct}%`, width: `${Math.max(1, highPct - lowPct)}%` }} />
+          <div className="deformity-pose-pin" style={{ left: `${pinPct}%` }} />
+        </div>
+        <div className="deformity-pose-scale">
+          <span>{t('deformity.pose.gaugeLeft')}</span>
+          <span>{t('deformity.pose.gaugeZero')}</span>
+          <span>{t('deformity.pose.gaugeRight')}</span>
+        </div>
+      </div>
+      <dl className="deformity-pose-meta">
+        <div>
+          <dt>{t('deformity.pose.ray')}</dt>
+          <dd>{poseAngleText(pose.yawRayDeg, t)}</dd>
+        </div>
+        <div>
+          <dt>{t('deformity.pose.obliquity')}</dt>
+          <dd>{`${pose.obliquityDeg >= 0 ? '+' : '−'}${Math.abs(pose.obliquityDeg).toFixed(1)}°`} <span className="deformity-pose-sub">· {geometryLabel}</span></dd>
+        </div>
+      </dl>
+      {pose.caution && <p className="deformity-caution" role="note" data-testid="deformity-pose-caution">
+        {t('deformity.pose.cautionText', { angle: Math.abs(pose.yawCabinDeg).toFixed(1) })}
+      </p>}
+      <p className="deformity-note deformity-research-note" role="note" data-testid="deformity-pose-disclosure">
+        {t('deformity.pose.disclosure')}
+      </p>
+      {pose.geometryKind === 'ordinary' && <p className="deformity-note deformity-research-note">
+        {t('deformity.pose.stitchedNote')}
+      </p>}
+    </div>
+  </>;
 }
 
 export default DeformityPanel;

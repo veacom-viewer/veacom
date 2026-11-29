@@ -57,9 +57,12 @@ export function loadModel(onProgress: (received: number) => void): Promise<Recor
   const fetchPart = window.veacom?.landmarkModel;
   if (!fetchPart) return Promise.reject(new Error('unavailable'));
   if (models) return models.loading;
-  const received: Record<ModelPart, number> = { stageA: 0, stageB: 0 };
+  const received = Object.fromEntries(MODEL_PARTS.map(part => [part, 0])) as Record<ModelPart, number>;
   const loading = Promise.all(MODEL_PARTS.map(async part => {
-    const bytes = await fetchPart(part, count => { received[part] = count; onProgress(received.stageA + received.stageB); })
+    const bytes = await fetchPart(part, count => {
+      received[part] = count;
+      onProgress(MODEL_PARTS.reduce((sum, key) => sum + received[key], 0));
+    })
       .catch((error: unknown) => { throw new Error((error as Error | null)?.message === 'checksum' ? 'checksum' : 'download', { cause: error }); });
     if (bytes.byteLength !== manifest.files[part].bytes || hex(await crypto.subtle.digest('SHA-256', bytes)) !== manifest.files[part].sha256) throw new Error('checksum');
     return [part, bytes] as const;
@@ -84,13 +87,18 @@ let requestId = 0;
 
 /** The model run on one leg of one frame, in its Worker. Aborted or failed, the Worker is stopped, so a failure while
  * the runtime or the graphs load is not kept: the next run starts another. */
-export async function runModel(film: SuggestRequest['film'], leg: ImageLeg, graphs: Record<ModelPart, ArrayBuffer>, signal: AbortSignal): Promise<Extract<SuggestReply, { ok: true }> & { total: number }> {
+export async function runModel(film: SuggestRequest['film'], leg: ImageLeg, graphs: Pick<Record<ModelPart, ArrayBuffer>, 'stageA' | 'stageB'> & Partial<Pick<Record<ModelPart, ArrayBuffer>, 'poseV3'>>, signal: AbortSignal): Promise<Extract<SuggestReply, { ok: true }> & { total: number }> {
   if (signal.aborted) throw signal.reason;
   const started = performance.now();
   const current = worker ??= { worker: new Worker(new URL('../imaging/deformity/suggest.worker.ts', import.meta.url), { type: 'module' }), loaded: false };
   const id = ++requestId;
   // The graphs go once to each Worker, as copies: the checked buffers stay here for a Worker started later.
-  const request: SuggestRequest = { id, film, leg, ...(current.loaded ? {} : { models: { stageA: graphs.stageA.slice(0), stageB: graphs.stageB.slice(0) } }) };
+  const models = current.loaded ? undefined : {
+    stageA: graphs.stageA.slice(0),
+    stageB: graphs.stageB.slice(0),
+    ...(graphs.poseV3 ? { poseV3: graphs.poseV3.slice(0) } : {}),
+  };
+  const request: SuggestRequest = { id, film, leg, ...(models ? { models } : {}) };
   current.loaded = true;
   return new Promise((resolve, reject) => {
     const end = () => { current.worker.terminate(); if (worker === current) worker = null; };
@@ -105,7 +113,10 @@ export async function runModel(film: SuggestRequest['film'], leg: ImageLeg, grap
       if (data.ok) resolve({ ...data, total: performance.now() - started });
       else { end(); console.error('The landmark model failed:', data.error); reject(new Error('run')); }
     };
-    const transfer = [film.pixels.buffer as ArrayBuffer, ...(request.models ? [request.models.stageA, request.models.stageB] : [])];
+    const transfer = [
+      film.pixels.buffer as ArrayBuffer,
+      ...(models ? [models.stageA, models.stageB, ...(models.poseV3 ? [models.poseV3] : [])] : []),
+    ];
     current.worker.postMessage(request, transfer);
   });
 }
