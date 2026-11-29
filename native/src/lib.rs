@@ -21,6 +21,8 @@ pub mod archive_temp;
 pub mod catalog;
 pub mod cine;
 pub mod clock;
+// Not validated for clinical use: no engine operation reaches it yet.
+pub mod cochlea;
 pub mod codec_guard;
 pub mod color;
 pub mod confidentiality;
