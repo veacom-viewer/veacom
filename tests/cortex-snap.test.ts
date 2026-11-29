@@ -8,7 +8,7 @@ import { describe, it } from 'node:test';
 import { assertClose } from './support';
 import { coras } from '../src/imaging/deformity/analysis';
 import { autoPlanOsteotomy } from '../src/imaging/deformity/autoplan';
-import { CORTEX_SNAP, snapEdge, snapTibialCutCortices } from '../src/imaging/deformity/cortexSnap';
+import { CORTEX_SNAP, snapEdge, snapLateralTibialCortex, snapTibialCutCortices } from '../src/imaging/deformity/cortexSnap';
 import { measureLeg, type LegInput } from '../src/imaging/deformity/measure';
 import type { Point } from '../src/imaging/deformity/plane';
 import { acceptSuggestions, clearSuggestions, fromUnchecked, place, setKneeCentreConvention, withSuggestions } from '../src/ui/deformityPlan';
@@ -108,11 +108,11 @@ describe('tibial cortex snap', () => {
     assert.ok(Math.abs((snapped.medial[0] - mid[0]) * mm[0] - 25) < 0.35);
     assert.ok(Math.abs((mid[0] - snapped.lateral[0]) * mm[0] - 39) < 0.35);
 
-    // Faint bone with only a distant skin edge 11 mm outside the lateral ratio default (> 8 mm guard):
+    // Distant lateral edge 16.8 mm outside the lateral ratio default (> 14 mm guard):
     // hinge-side snap must be refused so the ratio default (35.2 mm) stands.
     const distantEdge = makeSyntheticTibiaFilm({
       columns: 600, rows: 600, mm, midImg: mid,
-      medialCortexMm: 25, lateralCortexMm: 46, // 46 - 35.2 = 10.8 mm > 8 mm guard
+      medialCortexMm: 25, lateralCortexMm: 52, // 52 - 35.2 = 16.8 mm > 14 mm guard
       boneLevel: 200, softLevel: 60,
     });
     const guarded = snapTibialCutCortices({
@@ -123,8 +123,106 @@ describe('tibial cortex snap', () => {
     assert.equal(guarded.snappedMedial, true);
     assert.equal(guarded.snappedLateral, false);
     assertClose((mid[0] - guarded.lateral[0]) * mm[0], 44 * 0.8, 4);
-    assert.equal(CORTEX_SNAP.hingeGuardMm, 8);
+    assert.equal(CORTEX_SNAP.hingeGuardMm, 14);
     assert.equal(CORTEX_SNAP.openGuardMm, 10);
+  });
+
+  it('tracks the lateral tibial cortex past a fibular head, internal bone ridge and skin cliff, invariant to MONOCHROME1 and anisotropic spacing', () => {
+    const columns = 600;
+    const rows = 360;
+    const mm: [number, number] = [0.25, 0.5];
+    const mid: Point = [300, 60];
+    const pm: Point = [mid[0] + 22 / mm[0], mid[1]];
+    const pl: Point = [mid[0] - 22 / mm[0], mid[1]];
+    const ankle: Point = [mid[0], mid[1] + 380 / mm[1]];
+
+    const pixels = new Float32Array(columns * rows);
+    const invPixels = new Float32Array(columns * rows);
+    for (let y = 0; y < rows; y++) {
+      const yMm = (y - mid[1]) * mm[1];
+      const latEdge = Math.max(20, 39 - Math.max(0, yMm - 12) * 0.55);
+      for (let x = 0; x < columns; x++) {
+        const xLatMm = -(x - mid[0]) * mm[0];
+        let val = 65; // soft tissue
+        if (xLatMm >= -25 && xLatMm <= latEdge) {
+          // Bright tibial core with an internal trabecular step at xLatMm = 23 mm.
+          val = xLatMm <= 23 ? 235 : 205;
+        } else if (yMm >= 14 && yMm <= 48 && xLatMm >= latEdge + 2.5 && xLatMm <= 48) {
+          // Lateral fibular head protruding ~11 mm outside the tapering tibia.
+          val = 210;
+        } else if (xLatMm > 54 || xLatMm < -42) {
+          // Air outside the lateral skin edge.
+          val = 10;
+        }
+        pixels[y * columns + x] = val;
+        invPixels[y * columns + x] = 4095 - 12 * val;
+      }
+    }
+
+    const snapped = snapTibialCutCortices({
+      pixels, columns, rows, mmPerPixel: mm,
+      plateauMedial: pm, plateauLateral: pl, ankle, lateral: [-1, 0],
+    });
+    assert.ok(snapped);
+    assert.equal(snapped.snappedMedial, true);
+    assert.equal(snapped.snappedLateral, true);
+    // True lateral tibia at yH = 15 mm is 39 - 3 * 0.55 = 37.35 mm (not internal ridge 23 mm, fibula 48 mm, or skin 54 mm).
+    const latMm = (mid[0] - snapped.lateral[0]) * mm[0];
+    assert.ok(Math.abs(latMm - 37.35) < 0.5, `Expected lateral tibia near 37.35 mm, got ${latMm}`);
+
+    // Affine + MONOCHROME1 brightness inversion must match bit-for-bit to float tolerance.
+    const snappedInv = snapTibialCutCortices({
+      pixels: invPixels, columns, rows, mmPerPixel: mm, invert: true,
+      plateauMedial: pm, plateauLateral: pl, ankle, lateral: [-1, 0],
+    });
+    assert.ok(snappedInv);
+    assert.equal(snappedInv.snappedLateral, true);
+    assertClose(snappedInv.lateral[0], snapped.lateral[0], 9);
+    assertClose(snappedInv.lateral[1], snapped.lateral[1], 9);
+
+    // Flat image, sub-floor contrast, overflowed/oversized grids, and out-of-bounds anchors abstain cleanly without throwing.
+    const flat = new Float32Array(columns * rows).fill(120);
+    assert.equal(snapLateralTibialCortex(flat, columns, rows, mid, [0, 1], [-1, 0], mm, 0, 15, 44, 380, 35.2), null);
+    assert.equal(snapLateralTibialCortex(pixels, columns, rows, [10_000, 10_000], [0, 1], [-1, 0], mm, 0, 15, 44, 380, 35.2), null);
+    assert.equal(snapLateralTibialCortex(pixels, columns, rows, mid, [0, 1], [-1, 0], mm, 0, 15, Number.MAX_VALUE, 380, 35.2), null);
+    assert.equal(snapLateralTibialCortex(pixels, columns, rows, mid, [0, 1], [-1, 0], mm, 0, 15, 50_000, 380, 35.2), null);
+    assert.equal(snapLateralTibialCortex(pixels, columns, rows, mid, [0, 1], [-1, 0], mm, -5000, 15, 44, 380, 35.2), null);
+    const tinyContrast = Float32Array.from(pixels, v => v * 2 ** -30);
+    assert.equal(snapLateralTibialCortex(tinyContrast, columns, rows, mid, [0, 1], [-1, 0], mm, 0, 15, 44, 380, 35.2), null);
+
+    // Film cropped vertically at y = 14.5 mm (just above yHinge = 15 mm): band sample at 14.25 mm still touches the
+    // film, but the reconstructed hinge pixel sits off-image and must abstain so the ratio default applies.
+    const croppedRows = mid[1] + Math.floor(14.5 / mm[1]) + 1;
+    const croppedPixels = pixels.subarray(0, columns * croppedRows);
+    assert.equal(snapLateralTibialCortex(croppedPixels, columns, croppedRows, mid, [0, 1], [-1, 0], mm, 0, 15, 44, 380, 35.2), null);
+    const croppedSnap = snapTibialCutCortices({
+      pixels: croppedPixels, columns, rows: croppedRows, mmPerPixel: mm,
+      plateauMedial: pm, plateauLateral: pl, ankle, lateral: [-1, 0],
+    });
+    assert.ok(croppedSnap);
+    assert.equal(croppedSnap.snappedLateral, false);
+
+    // Localised inward skin-to-air cliff right on the hinge band: masked skin cells are unreachable in the DP,
+    // so the contour cannot bridge across the masked region at y = 15 mm.
+    const pinched = new Float32Array(pixels);
+    for (let y = 0; y < rows; y++) {
+      const yMm = (y - mid[1]) * mm[1];
+      if (yMm < 13.5 || yMm > 16.5) continue;
+      for (let x = 0; x < columns; x++) {
+        const xLatMm = -(x - mid[0]) * mm[0];
+        if (xLatMm > 32) pinched[y * columns + x] = 10;
+        else if (xLatMm > 26) pinched[y * columns + x] = 65;
+      }
+    }
+    const pinchedLat = snapLateralTibialCortex(pinched, columns, rows, mid, [0, 1], [-1, 0], mm, 0, 15, 44, 380, 35.2);
+    assert.ok(pinchedLat === null || pinchedLat <= 29, `Expected hinge not to land behind the masked skin cliff at 32 mm, got ${pinchedLat}`);
+
+    const flatSnap = snapTibialCutCortices({
+      pixels: flat, columns, rows, mmPerPixel: mm,
+      plateauMedial: pm, plateauLateral: pl, ankle, lateral: [-1, 0],
+    });
+    assert.ok(flatSnap);
+    assert.equal(flatSnap.snappedLateral, false);
   });
 
   it('wires snapped cortices into autoPlanOsteotomy (keeping wedgeApproximate true) and CLI --film / --no-cortex-snap', () => {
