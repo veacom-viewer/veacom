@@ -1,4 +1,4 @@
-import type { Annotation, FrameMetadata, Series, Vec3 } from '../model';
+import { CALIPER_KINDS, type Annotation, type FrameMetadata, type Series, type Vec3 } from '../model';
 import { annotationSourceIndex, shownOnView } from '../imaging/annotations';
 import { sliceCount } from '../imaging/geometry';
 import { sphereOf } from '../imaging/voi';
@@ -119,7 +119,8 @@ function validDrawing(value: unknown): value is Annotation {
     || (d.color !== undefined && (typeof d.color !== 'string' || !/^#[a-f0-9]{6}$/i.test(d.color)))
     || (d.label !== undefined && typeof d.label !== 'string') || (d.labelShift !== undefined && !point(d.labelShift))
     || (d.oblique !== undefined && !tilt(d.oblique))) return false;
-  return !d.caliper || (['keros', 'aea', 'sella', 'septum'].includes(d.caliper.kind) && ['right', 'left', 'both'].includes(d.caliper.side)
+  // Every kind is kept, research ones too: the research flag gates where a caliper starts, never what was stored.
+  return !d.caliper || ((CALIPER_KINDS as readonly string[]).includes(d.caliper.kind) && ['right', 'left', 'both'].includes(d.caliper.side)
     && typeof d.caliper.item === 'string' && point(d.caliper.up) && point(d.caliper.normal));
 }
 

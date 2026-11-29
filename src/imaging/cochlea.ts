@@ -7,6 +7,9 @@
 // paper's. A is the basal turn's largest diameter, from the centre of the round window through the modiolar axis to the
 // opposite outer wall; B is its width at right angles to A, through the axis (Verbist 2010, PMID 20147866).
 
+import type { Vec3 } from '../model';
+import { cross, dot, length, scale, sub } from './geometry';
+
 /** The angles the length polynomial was fitted over: 0° to 900° from the round window (pBTL derivation, 1° steps). */
 export const FIT_MAX_DEGREES = 900;
 /** Equations 3 to 5: an electrode runs 0.35 mm off the lateral wall (the mean radius of a MED-EL FLEX array), so its
@@ -88,4 +91,43 @@ export function cochleaEstimate(a: number, b: number): CochleaEstimate | { unava
     reach: ARRAY_LENGTHS_MM.map(length => ({ length, reach: angleAtLength(electrodeTurn, length) })),
     spread: { firstTurn: spreadFirst, twoTurns: spreadFirst * percentOfBasalTurn(720) / 100 },
   };
+}
+
+// A and B together. Both lie in the cochlear view and cross at the modiolar axis, B at right angles to A. These limits
+// are VEAcom's own, not published ones: they catch a B drawn on another plane or past A, not a reader's spread.
+/** B lies on A's plane when the planes they were drawn on are within this angle of each other... */
+export const SAME_PLANE_DEGREES = 2;
+/** ...and B's points lie within this distance of A's plane (half the 1 mm slab of the cochlear view), mm. */
+export const SAME_PLANE_MM = 0.5;
+/** B more than this far from right angles to A is said beside the numbers, degrees. */
+export const SQUARE_DEGREES = 10;
+/** How far past either end of a line the two may cross and still count as crossing, mm. */
+export const CROSS_MM = 0.25;
+
+/** A drawn line: its two points (patient mm) and the normal of the plane it was drawn on. */
+export interface CochleaLine { points: readonly Vec3[]; normal: Vec3 }
+export type CochleaCaution = 'square' | 'cross';
+/** A and B as a pair: the angle between them (0° to 90°) and what limits the estimate, or why they are no pair. */
+export type CochleaPair = { angle: number; cautions: CochleaCaution[] } | { unavailable: 'plane' };
+
+/** Whether B lies on A's plane, how square it is to A, and whether the two cross. */
+export function pairCochlea(a: CochleaLine, b: CochleaLine): CochleaPair {
+  const unit = (vector: Vec3) => { const size = length(vector); return size > 1e-12 ? scale(vector, 1 / size) : null; };
+  const normal = unit(a.normal), other = unit(b.normal), alongA = unit(sub(a.points[1], a.points[0])), alongB = unit(sub(b.points[1], b.points[0]));
+  if (!normal || !other || !alongA || !alongB) return { unavailable: 'plane' };
+  const tilt = Math.acos(Math.min(1, Math.abs(dot(normal, other)))) * 180 / Math.PI;
+  const off = Math.max(...b.points.map(point => Math.abs(dot(sub(point, a.points[0]), normal))));
+  if (tilt > SAME_PLANE_DEGREES || off > SAME_PLANE_MM) return { unavailable: 'plane' };
+  const angle = Math.acos(Math.min(1, Math.abs(dot(alongA, alongB)))) * 180 / Math.PI;
+  const cautions: CochleaCaution[] = [];
+  if (Math.abs(90 - angle) > SQUARE_DEGREES) cautions.push('square');
+  // Where the two lines meet in A's plane, as distances along each from its first point.
+  const across = cross(normal, alongA), lengthA = length(sub(a.points[1], a.points[0])), lengthB = length(sub(b.points[1], b.points[0]));
+  const start = sub(b.points[0], a.points[0]), step = dot(alongB, across);
+  const crosses = Math.abs(step) > 1e-9 && (() => {
+    const onB = -dot(start, across) / step, onA = dot(start, alongA) + onB * dot(alongB, alongA);
+    return onA >= -CROSS_MM && onA <= lengthA + CROSS_MM && onB >= -CROSS_MM && onB <= lengthB + CROSS_MM;
+  })();
+  if (!crosses) cautions.push('cross');
+  return { angle, cautions };
 }

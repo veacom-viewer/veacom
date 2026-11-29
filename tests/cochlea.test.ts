@@ -44,7 +44,9 @@ describe('Schurzig 2018 cochlear lengths', () => {
   }
 
   it('marks an angle past the fitted 900° and still gives where it would be', () => {
-    const last = degrees(cochleaEstimate(7.91, 6.16).reach.at(-1)?.reach ?? { unavailable: 'beforeStart' });
+    const estimate = cochleaEstimate(7.91, 6.16);
+    assert.ok(!('unavailable' in estimate));
+    const last = degrees(estimate.reach.at(-1)?.reach ?? { unavailable: 'beforeStart' });
     assert.ok(last.beyond);
     close(last.degrees, 904.1, 0.05, 'angle at 31.5 mm');
     assert.equal(degrees(angleAtLength(20, 20 * percentOfBasalTurn(900) / 100 - 1e-6)).beyond, false);

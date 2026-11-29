@@ -25,7 +25,7 @@ import { joinedWith, referenceImages } from './ui/referenceImages';
 import { measuredSlice, openingSlice, pageStep, pagesBackwards, placeInSequence, shownSlice, stackSliceAt } from './imaging/paging';
 import { advanceCine, cineCycle, recordedFps } from './imaging/cine';
 import { acquiredPlane, autoWindow, fullRangeWindow, getPlaneFrame, indexToWorld, isProjection, planeAxes, reconstructedWindow, scale, sliceAtWorld, sliceCount, sourceFrameSeries, stepSlice } from './imaging/geometry';
-import { CALIPERS, caliperMmScale, caliperName, caliperRefusal, caliperResult, onCaliperPlane, planeView, showsPlane, snapCaliper } from './imaging/calipers';
+import { CALIPERS, caliperMmScale, caliperName, caliperRefusal, caliperResult, onCaliperPlane, planeView, sectionView, showsPlane, snapCaliper } from './imaging/calipers';
 import { caliperRecorded, keepCaliper, keepChecklist, keptChecklist } from './ui/checklistStore';
 import { caliperNote, remeasureRecords, type SliceNote } from './ui/preopChecklist';
 import { filmKey, isLongLegFilm, pixelSpacingText, type FilmCalibration, type FilmCalibrations } from './imaging/radiograph';
@@ -90,7 +90,8 @@ function dataIdentity(data: Volume['data']): number {
   return id;
 }
 import { fusionScaleMaxKey, petHasSuv } from './imaging/fusion';
-import { DEFAULT_SLAB_THICKNESS, SLAB_MODES, SLAB_THICKNESSES, type SlabMode } from './imaging/slab';
+import { DEFAULT_SLAB_THICKNESS, SLAB_MODES, slabThicknesses, type SlabMode } from './imaging/slab';
+import { researchOn } from './ui/research';
 import { nextIndex } from './ui/navigation';
 import { sequenceGuess, seriesName, shownGuess, sortStudySeries } from './ui/seriesNames';
 import { dicomDate } from './ui/overlayCorners';
@@ -686,7 +687,11 @@ export default function App() {
     if (refused) return { blocked: refused };
     if (caliperMmScale(activeImageSeries) === null) return { blocked: 'caliper.needsSpacing' };
     if (activeSeries && loadingIds.has(activeSeries.id)) return { blocked: 'caliper.loading' };
-    return panePlan(CALIPERS[kind].plane, activeImageSeries);
+    const plane = CALIPERS[kind].plane;
+    if (plane !== null) return panePlan(plane, activeImageSeries);
+    // Read on the plane the reader set (the cochlear view): the active pane keeps it, in the bone window.
+    const section = sectionView(activeImageSeries, activeDisplayView);
+    return section && 'blocked' in section ? section : { slotId: activeSlot.id, setUp: section };
   };
   /** Why a caliper cannot measure from the active pane now (the checklist disables its button and says why), or null. */
   const caliperBlocked = (kind: CaliperKind): MessageKey | null => { const plan = caliperPlan(kind); return 'blocked' in plan ? plan.blocked : null; };
@@ -2166,7 +2171,7 @@ export default function App() {
     const setUp = caliper.setUp?.slotId === slotId ? { text: caliper.setUp.text, onUndo: undoCaliperSetUp } : undefined;
     const refused = caliperRefusal(volume.series);
     if (refused) return { key, setUp, prompts: [t(refused)] };
-    if (isProjection(volume.series, shown) || !onCaliperPlane(caliper.kind, scale(axes.v, -1), axes.normal)) return { key, setUp, prompts: [t(spec.plane === 'coronal' ? 'caliper.needsCoronal' : 'caliper.needsSagittal')] };
+    if (isProjection(volume.series, shown) || !onCaliperPlane(caliper.kind, scale(axes.v, -1), axes.normal)) return { key, setUp, prompts: [t(spec.plane === null ? 'caliper.needsSection' : spec.plane === 'coronal' ? 'caliper.needsCoronal' : 'caliper.needsSagittal')] };
     const name = caliperName(caliper.kind, locale), side = caliper.side === 'both' ? '' : t(caliper.side === 'right' ? 'caliper.right' : 'caliper.left');
     // Without HU the points are not moved onto bone; the hint says so.
     const noSnap = volume.series.valueUnit === 'HU' ? '' : ` · ${t('caliper.noSnap')}`;
@@ -3114,7 +3119,7 @@ export default function App() {
     <MenuDivider /><MenuHeading>{t('slab.title')}</MenuHeading>
     <MenuItem action="menu-option" kind="radio" checked={!activeDisplayView.slab} disabled={!canReconstruct} onClick={() => close(() => chooseSlab(null))}>{t('slab.off')}</MenuItem>
     {SLAB_MODES.map(mode => <MenuItem action="menu-option" key={mode} kind="radio" checked={activeDisplayView.slab?.mode === mode} disabled={!canReconstruct} onClick={() => close(() => chooseSlab(mode))}>{t(`slab.${mode}` as const)}</MenuItem>)}
-    {SLAB_THICKNESSES.map(mm => <MenuItem action="menu-option" key={mm} kind="radio" checked={(activeDisplayView.slab?.thickness ?? slabThickness) === mm} disabled={!canReconstruct} onClick={() => close(() => chooseSlab(activeDisplayView.slab?.mode ?? null, mm))}>{t('slab.thickness', { thickness: mm })}</MenuItem>)}
+    {slabThicknesses(researchOn('cochlea')).map(mm => <MenuItem action="menu-option" key={mm} kind="radio" checked={(activeDisplayView.slab?.thickness ?? slabThickness) === mm} disabled={!canReconstruct} onClick={() => close(() => chooseSlab(activeDisplayView.slab?.mode ?? null, mm))}>{t('slab.thickness', { thickness: mm })}</MenuItem>)}
   </>;
   /** The mouse as it came: the left button with the chosen tool, middle pans, right zooms, the wheel pages slices. */
   const resetMouse = () => setSettings(current => ({ ...current, mouseBindings: { middle: 'pan', right: 'zoom' }, wheelAction: 'scroll' }));
