@@ -407,6 +407,71 @@ mod tests {
         }
     }
 
+    /// A lumen touching two faces of the array, on an oblique affine: erosion counts the faces as outside, the gradient
+    /// is one-sided there. Values from `surface_points` in `prepare/reference.py` on the same input.
+    #[test]
+    fn surface_at_the_array_faces_matches_the_python() {
+        let bits = "000000000011110001111000111100011110000000000000000011110001111000111100011110000000000000000001110001\
+                    111000111100001110000000000000000000000000010000001000000000000000000000000000000000000000000000000000\
+                    000000";
+        let mask = Mask {
+            shape: [5, 6, 7],
+            data: bits.bytes().map(|b| b == b'1').collect(),
+        };
+        assert_eq!(mask.data.len(), 210);
+        let aff: Affine = [
+            [
+                0.14368551506445007,
+                -0.0580359861029925,
+                0.023016197799353735,
+                1.5,
+            ],
+            [
+                0.06074926140014948,
+                0.1372680154998761,
+                -0.05443842705908628,
+                -2.0,
+            ],
+            [0.0, 0.04610115223916897, 0.19106729782512122, 0.25],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let s = surface_points(&mask, &aff, 1.0).unwrap();
+        assert_eq!(s.points.len(), 42);
+        let want = [
+            (
+                0,
+                [1.5110126072950687, -2.026047265677383, 0.8693030457145327],
+                [0.32628449195844267, -0.2449444183938596, -0.912984480812853],
+            ),
+            (
+                21,
+                [1.6657107296545874, -1.991345269954616, 1.4886060914290653],
+                [0.947468477471335, -0.23481728304436988, -0.2171734969599438],
+            ),
+            (
+                41,
+                [1.8720295758811414, -1.6781403045953547, 1.343639945843113],
+                [0.7957967961748509, 0.6053116572454834, -0.0174715998285587],
+            ),
+        ];
+        let close = |a: V3, b: V3| (0..3).all(|i| (a[i] - b[i]).abs() < 1e-12);
+        for (i, p, n) in want {
+            assert!(close(s.points[i], p) && close(s.normals[i], n), "point {i}");
+        }
+        let total = |v: &[V3]| {
+            v.iter()
+                .fold([0.0; 3], |acc, x| super::super::linalg::add(acc, *x))
+        };
+        assert!(close(
+            total(&s.points),
+            [67.36012306936863, -77.48756738905129, 52.02554216753601]
+        ));
+        assert!(close(
+            total(&s.normals),
+            [17.93513968638491, 12.09961622785091, -13.44883501168006]
+        ));
+    }
+
     #[test]
     fn components_keep_the_largest_and_the_first_of_a_tie() {
         let mut m = Mask {

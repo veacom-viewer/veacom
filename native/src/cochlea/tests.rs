@@ -685,3 +685,144 @@ fn fixtures_elsewhere() {
         run(&dir, &name);
     }
 }
+
+fn rotation(axis: V3, angle: f64) -> [[f64; 3]; 3] {
+    let u = scale(axis, 1.0 / norm(axis));
+    let (s, c) = angle.sin_cos();
+    let k = [[0.0, -u[2], u[1]], [u[2], 0.0, -u[0]], [-u[1], u[0], 0.0]];
+    std::array::from_fn(|r| {
+        std::array::from_fn(|col| {
+            let kk: f64 = (0..3).map(|m| k[r][m] * k[m][col]).sum();
+            f64::from(u8::from(r == col)) + s * k[r][col] + (1.0 - c) * kk
+        })
+    })
+}
+
+fn apply(m: &[[f64; 3]; 3], p: V3) -> V3 {
+    std::array::from_fn(|r| dot(m[r], p))
+}
+
+/// Two runs of one geometry agree; `moved` maps the first run's world to the second's.
+fn same_wall(
+    what: &str,
+    a: &Summary,
+    b: &Summary,
+    moved: impl Fn(V3) -> V3,
+    turned: impl Fn(V3) -> V3,
+) {
+    let close = |x: f64, y: f64, tol: f64, part: &str| {
+        assert!((x - y).abs() <= tol, "{what}: {part} {x} vs {y}");
+    };
+    assert_eq!(a.frame.ccw, b.frame.ccw, "{what}: coil direction");
+    assert!(
+        norm(sub(turned(a.frame.z), b.frame.z)) < 1e-6,
+        "{what}: axis direction"
+    );
+    assert!(
+        norm(sub(moved(a.frame.origin), b.frame.origin)) < 1e-6,
+        "{what}: origin"
+    );
+    close(a.frame.r_rw, b.frame.r_rw, 1e-6, "r_rw");
+    let (ma, mb) = (&a.measures, &b.measures);
+    assert_eq!(ma.end_deg, mb.end_deg, "{what}: end of track");
+    assert_eq!(
+        a.track.carried_runs, b.track.carried_runs,
+        "{what}: carried runs"
+    );
+    close(ma.a.unwrap(), mb.a.unwrap(), 1e-6, "A");
+    close(ma.b.unwrap(), mb.b.unwrap(), 1e-6, "B");
+    close(ma.l_end, mb.l_end, 1e-5, "length to the end");
+    for mm in [20.0, 24.0, 28.0] {
+        close(
+            ma.deg_at(mm).unwrap(),
+            mb.deg_at(mm).unwrap(),
+            1e-4,
+            "angle at a length",
+        );
+    }
+}
+
+/// Nothing depends on where the volume sits in the world or on the order its axes are stored in. Every fixture has
+/// a diagonal affine; the app's volumes are stored z, y, x with oblique directions.
+#[test]
+fn moved_and_reordered_volumes_give_the_same_wall() {
+    let case = load(DIR, "phantom_fine_r_cochlea");
+    let p = Params::default();
+    let base = construct(&case.mask, &case.affine, case.rw, case.seed, &p).unwrap();
+
+    // The world turned about an oblique axis and shifted.
+    let rot = rotation([0.3, -0.5, 0.8], 0.7);
+    let shift = [12.0, -40.0, 7.5];
+    let a = case.affine;
+    let cols: [V3; 4] = std::array::from_fn(|c| apply(&rot, [a[0][c], a[1][c], a[2][c]]));
+    let aff: Affine = std::array::from_fn(|r| {
+        std::array::from_fn(|c| match (r, c) {
+            (3, _) => a[3][c],
+            (_, 3) => cols[3][r] + shift[r],
+            _ => cols[c][r],
+        })
+    });
+    let mv = |q: V3| linalg::add(apply(&rot, q), shift);
+    let moved = construct(&case.mask, &aff, mv(case.rw), mv(case.seed), &p).unwrap();
+    same_wall("moved", &base, &moved, mv, |v| apply(&rot, v));
+
+    // The same voxels stored (k, j, i), the new first axis reversed.
+    let [n0, n1, n2] = case.mask.shape;
+    let mut data = vec![false; n0 * n1 * n2];
+    for i in 0..n0 {
+        for j in 0..n1 {
+            for k in 0..n2 {
+                data[((n2 - 1 - k) * n1 + j) * n0 + i] = case.mask.data[(i * n1 + j) * n2 + k];
+            }
+        }
+    }
+    let a = case.affine;
+    let mut aff = [[0.0; 4]; 4];
+    aff[3][3] = 1.0;
+    for r in 0..3 {
+        aff[r] = [
+            -a[r][2],
+            a[r][1],
+            a[r][0],
+            a[r][3] + a[r][2] * (n2 - 1) as f64,
+        ];
+    }
+    let mask = Mask::new([n2, n1, n0], data).unwrap();
+    let reordered = construct(&mask, &aff, case.rw, case.seed, &p).unwrap();
+    same_wall("reordered", &base, &reordered, |v| v, |v| v);
+}
+
+/// Above `max_points` the Python draws a random subset and this port evenly spaced points; no fixture reaches it.
+/// With the limit lowered the construction still meets the phantom criteria.
+#[test]
+fn subsampled_fit_still_meets_the_phantom_criteria() {
+    let case = load(DIR, "phantom_fine_r_cochlea");
+    let p = Params {
+        max_points: 4000,
+        ..Params::default()
+    };
+    let t = trace(&case.mask, &case.affine, case.rw, case.seed, &p).unwrap();
+    let s = summarize(&t, &p);
+    assert!(t.fit.gates.iter().all(|g| g.n == 4000));
+    check_truth("phantom_fine_r_cochlea", &case, &t, &s);
+    let full = summarize(
+        &trace(
+            &case.mask,
+            &case.affine,
+            case.rw,
+            case.seed,
+            &Params::default(),
+        )
+        .unwrap(),
+        &p,
+    );
+    let (deg, mm) = axis_difference(&full.frame, &s.frame);
+    let (ma, mb) = (&full.measures, &s.measures);
+    eprintln!(
+        "4000 points against all: axis {deg:.3} deg {mm:.4} mm, A {:+.4} B {:+.4} L360 {:+.4} L720 {:+.4} mm",
+        mb.a.unwrap() - ma.a.unwrap(),
+        mb.b.unwrap() - ma.b.unwrap(),
+        mb.length_to(360).unwrap() - ma.length_to(360).unwrap(),
+        mb.length_to(720).unwrap() - ma.length_to(720).unwrap(),
+    );
+}

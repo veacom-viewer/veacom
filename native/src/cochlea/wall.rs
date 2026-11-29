@@ -30,7 +30,10 @@ impl CylinderGrid {
 }
 
 /// numpy's `arange` for floats: `ceil((stop - start) / step)` values, the third on from `start + i * delta` with
-/// `delta` the difference of the first two.
+/// `delta` the difference of the first two. numpy's compiled fill fuses that into one rounding where the platform has
+/// a fused multiply-add, as on the arm64 Mac that wrote the fixtures; `mul_add` does so everywhere. The last bit
+/// matters: where the lumen touches the array's face the samples are exactly 0 and 1, outer edges fall on the radius
+/// grid, and `blob_stats` compares them for equality within two steps.
 pub(crate) fn arange(start: f64, stop: f64, step: f64) -> Vec<f64> {
     let len = ((stop - start) / step).ceil();
     let len = if len > 0.0 { len as usize } else { 0 };
@@ -42,7 +45,7 @@ pub(crate) fn arange(start: f64, stop: f64, step: f64) -> Vec<f64> {
         let second = start + step;
         let delta = second - start;
         out.push(second);
-        out.extend((2..len).map(|i| start + i as f64 * delta));
+        out.extend((2..len).map(|i| (i as f64).mul_add(delta, start)));
     }
     out
 }
@@ -647,8 +650,7 @@ mod tests {
         let zs = arange(-3.0, 7.5, 0.05);
         assert_eq!(zs.len(), 210);
         assert_eq!(zs[2], -2.9000000000000004);
-        // numpy on arm64 fuses start + i * delta into one rounding: 7.449999999999963.
-        assert!((zs[209] - 7.449999999999963).abs() < 1e-14);
+        assert_eq!(zs[209], 7.449999999999963);
         let rs = arange(0.025, 5.200134446983003 + 1.0, 0.05);
         assert_eq!(rs.len(), 124);
         assert_eq!(rs[1] - rs[0], 0.05000000000000001);
