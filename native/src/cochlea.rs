@@ -7,7 +7,10 @@
 //! tangent to the lumen surface, after Wimmer et al. 2019 (arXiv:1907.01870), fitted with robust reweighting.
 //!
 //! Each step keeps the Python's order of operations and its numpy and scipy defaults, so the two agree to rounding;
-//! where they differ, the function says so. `tests/fixtures/cochlea` holds what the Python returns on six phantoms.
+//! where they differ, the function says so. Two of numpy's compiled loops (`arange`'s fill and `interp`) fuse a
+//! multiply and an add into one rounding on the arm64 Mac that wrote the fixtures; the port fuses them everywhere.
+//! `tests/fixtures/cochlea` holds what the Python returns on six phantoms; `against_numpy.rs` checks each numpy and
+//! scipy routine against the libraries on random inputs written outside this repository.
 //!
 //! Not validated for clinical use. Nothing in the app calls it yet: no engine message reaches it.
 
@@ -18,6 +21,8 @@ mod signal;
 mod volume;
 mod wall;
 
+#[cfg(test)]
+mod against_numpy;
 #[cfg(test)]
 mod tests;
 

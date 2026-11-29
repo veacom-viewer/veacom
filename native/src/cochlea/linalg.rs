@@ -77,8 +77,8 @@ pub(crate) fn median(values: &[f64]) -> f64 {
     (lo + hi) / 2.0
 }
 
-/// Solves `a x = b` by Gaussian elimination with partial pivoting, as LAPACK's `dgesv` does; an exactly zero pivot
-/// is a singular matrix, as there.
+/// Solves `a x = b` by Gaussian elimination with partial pivoting, the method of LAPACK's `dgesv`, which numpy's
+/// `solve` calls. An exactly zero pivot is a singular matrix, on which numpy raises; a non-finite one is refused too.
 pub(crate) fn solve<const N: usize, const M: usize>(
     a: [[f64; N]; N],
     b: [[f64; M]; N],

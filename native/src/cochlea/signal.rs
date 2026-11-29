@@ -58,7 +58,8 @@ pub(crate) fn find_peaks(x: &[f64], minimum: f64) -> Vec<usize> {
     peaks
 }
 
-/// numpy's `interp(x, xp, fp)` for increasing `xp`: the end values beyond the ends.
+/// numpy's `interp(x, xp, fp)` for increasing `xp`: the end values beyond the ends, and in between
+/// `slope * (x - xp[j]) + fp[j]` with the multiply-add fused, as numpy's compiled loop is on arm64.
 pub(crate) fn interp(x: f64, xp: &[f64], fp: &[f64]) -> f64 {
     let n = xp.len();
     if x.is_nan() {
@@ -76,7 +77,7 @@ pub(crate) fn interp(x: f64, xp: &[f64], fp: &[f64]) -> f64 {
         return fp[j];
     }
     let slope = (fp[j + 1] - fp[j]) / (xp[j + 1] - xp[j]);
-    slope * (x - xp[j]) + fp[j]
+    slope.mul_add(x - xp[j], fp[j])
 }
 
 /// Least-squares polynomial of degree `order` through (t, y), evaluated at `at`. Solved on centred abscissae by the
@@ -108,7 +109,7 @@ fn polyfit_eval(t: &[f64], y: &[f64], at: &[f64]) -> Vec<f64> {
 }
 
 /// scipy's `savgol_coeffs(window, 2)`: weights of the least-squares quadratic at the window's centre.
-fn savgol_coeffs(window: usize) -> Vec<f64> {
+pub(super) fn savgol_coeffs(window: usize) -> Vec<f64> {
     let half = (window / 2) as f64;
     let offsets: Vec<f64> = (0..window).map(|i| i as f64 - half).collect();
     // The fit at the centre is linear in the samples: the weight of sample k is the fit of the unit impulse at k.

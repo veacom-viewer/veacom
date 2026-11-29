@@ -181,7 +181,11 @@ fn envelope(f: &[f64], w: f64, out: &mut [f64], v: &mut [usize], z: &mut [f64]) 
 
 /// Squared Euclidean distance in mm² from each voxel to the nearest voxel where `feature` holds, exact, one axis
 /// at a time. Axis 0 goes first, so the per-axis squares add in the order scipy's `distance_transform_edt` adds them.
-fn squared_distance(feature: impl Fn(usize) -> bool, shape: [usize; 3], sp: V3) -> Vec<f64> {
+pub(super) fn squared_distance(
+    feature: impl Fn(usize) -> bool,
+    shape: [usize; 3],
+    sp: V3,
+) -> Vec<f64> {
     let total: usize = shape.iter().product();
     let mut d: Vec<f64> = (0..total)
         .map(|v| if feature(v) { 0.0 } else { f64::INFINITY })
@@ -238,7 +242,7 @@ fn reflect(mut i: i64, n: i64) -> usize {
 
 /// scipy's `gaussian_filter` on float32 data: one axis after another, each line correlated in float64 and stored
 /// back as float32, the symmetric kernel summed from its ends inward as scipy's `correlate1d` does.
-fn gaussian_filter(data: &mut [f32], shape: [usize; 3], sigma: f64) {
+pub(super) fn gaussian_filter(data: &mut [f32], shape: [usize; 3], sigma: f64) {
     if sigma <= 1e-15 {
         return;
     }

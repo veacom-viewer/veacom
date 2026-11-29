@@ -52,7 +52,7 @@ pub(crate) fn arange(start: f64, stop: f64, step: f64) -> Vec<f64> {
 
 /// scipy's `map_coordinates(mask, c, order=1, mode="constant", cval=0)`: 0 where any coordinate lies outside
 /// [0, n - 1], otherwise trilinear, the weights multiplied in axis order.
-fn trilinear(mask: &Mask, c: V3) -> f64 {
+pub(super) fn trilinear(mask: &Mask, c: V3) -> f64 {
     let n = mask.shape;
     let mut i0 = [0usize; 3];
     let mut w = [[0.0; 2]; 3];
@@ -81,7 +81,7 @@ fn trilinear(mask: &Mask, c: V3) -> f64 {
     acc
 }
 
-/// The inverse of the affine, by the same elimination as `solve`, as numpy's `inv` (LAPACK `dgesv` on the identity).
+/// The inverse of the affine: `solve` against the identity.
 fn invert(aff: &Affine) -> Result<Affine> {
     let ident: Affine =
         std::array::from_fn(|r| std::array::from_fn(|c| f64::from(u8::from(r == c))));
@@ -123,7 +123,7 @@ pub(crate) fn cyl_sample(
 }
 
 /// Face-connected components (scipy's default `label` in 2D), numbered by their first pixel in C order.
-fn label(on: impl Fn(usize) -> bool, nr: usize, nz: usize) -> (Vec<u32>, u32) {
+pub(super) fn label(on: impl Fn(usize) -> bool, nr: usize, nz: usize) -> (Vec<u32>, u32) {
     let mut lab = vec![0u32; nr * nz];
     let mut next = 0u32;
     let mut stack = Vec::new();
@@ -223,14 +223,14 @@ fn outer_edge(
 }
 
 #[derive(Clone, Copy, Debug)]
-struct BlobStats {
-    r_out: f64,
-    z_out: f64,
-    area: usize,
+pub(super) struct BlobStats {
+    pub(super) r_out: f64,
+    pub(super) z_out: f64,
+    pub(super) area: usize,
 }
 
 /// Outer wall of a cross-section that stands on its own: its outermost point, and the height of that point.
-fn blob_stats(blob: &[usize], val: &[f32], rs: &[f64], zs: &[f64]) -> BlobStats {
+pub(super) fn blob_stats(blob: &[usize], val: &[f32], rs: &[f64], zs: &[f64]) -> BlobStats {
     let dr = rs[1] - rs[0];
     let (rows, mut r_o, _) = outer_edge(blob, val, rs, zs.len());
     if rows.len() >= 3 {
@@ -259,7 +259,7 @@ fn blob_stats(blob: &[usize], val: &[f32], rs: &[f64], zs: &[f64]) -> BlobStats 
 /// (radius, height) of each bulge in the outer edge of a cross-section that was cut at a radius. A bulge is a local
 /// maximum that stands out by `prominence` on both sides. Rows where the lumen continues past the cut are higher
 /// ground, so an edge that only falls away from the cut has no bulge. The section's own floor and roof are low ground.
-fn edge_bulges(
+pub(super) fn edge_bulges(
     piece: &[usize],
     val: &[f32],
     rs: &[f64],
@@ -333,16 +333,16 @@ pub struct Track {
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Row {
-    theta: i32,
-    r: f64,
-    z: f64,
-    carried: bool,
+pub(super) struct Row {
+    pub(super) theta: i32,
+    pub(super) r: f64,
+    pub(super) z: f64,
+    pub(super) carried: bool,
 }
 
 /// A few measured degrees between carried ones are not trusted: runs shorter than `min_run_deg` count as carried.
 /// The track then ends before the first carried run longer than `max_carried_deg`, and on a measured degree.
-fn settle(rows: Vec<Row>, p: &Params) -> Vec<Row> {
+pub(super) fn settle(rows: Vec<Row>, p: &Params) -> Vec<Row> {
     if rows.is_empty() {
         return rows;
     }
