@@ -1,9 +1,10 @@
 // Desktop check of the cochlear view (research) on the synthetic temporal-bone CT of
-// tools/fixtures/make-temporal-study.mjs. With the research feature off, the temporal-bone checklist has no cochlea rows
-// and the slab menu no 1 mm. With it on: the three-plane MPR opens on the cochlea's axis; two Shift-snapped handle
-// drags turn the coronal plane into the plane of the basal turn; the slab menu gives it a 1 mm MinIP; A and B are
-// measured from the checklist by clicking the outer wall where the fixture's manifest puts it; and the readout under
-// them gives the estimates the manifest computed independently. Screenshots in English and Turkish.
+// tools/fixtures/make-temporal-study.mjs. The display panel's Research switch is off by default, and while it is off the
+// temporal-bone checklist has no cochlea rows and the slab menu no 1 mm. Ticked, it says once that the feature is not for
+// clinical use, shows the rows at once, and stays on after a restart. Then the three-plane MPR opens on the cochlea's
+// axis; two Shift-snapped handle drags turn the coronal plane into the plane of the basal turn; the slab menu gives it a
+// 1 mm MinIP; A and B are measured from the checklist by clicking the outer wall where the fixture's manifest puts it;
+// and the readout under them gives the estimates the manifest computed independently. Screenshots in English and Turkish.
 // usage: node tools/check-cochlear-view.cjs TEMPORAL_STUDY [OUTPUT_DIR]
 const { _electron: electron } = require('playwright');
 const fs = require('node:fs/promises');
@@ -32,17 +33,21 @@ async function main() {
   const { cochlea, expected } = manifest;
   await fs.mkdir(output, { recursive: true });
   const userData = await fs.mkdtemp(path.join(os.tmpdir(), 'veacom-cochlear-view-'));
-  const desktop = await electron.launch({ args: [path.resolve(__dirname, '..')], timeout: 90_000,
-    env: { ...process.env, VEACOM_USER_DATA: userData, VEACOM_LOCALE: 'en', VEACOM_TELEMETRY_CONSENT: 'denied', VEACOM_USAGE_CHECK_LOCAL: '1', VEACOM_TEST_MODE: '1' } });
   const errors = [], checks = [];
-  let page;
+  let desktop, page;
   const check = (name, detail) => { checks.push({ name, detail }); console.log(`PASS ${name}`); };
-  try {
+  /** Starts VEAcom on this check's own profile, which keeps its settings from one start to the next. */
+  const launch = async () => {
+    desktop = await electron.launch({ args: [path.resolve(__dirname, '..')], timeout: 90_000,
+      env: { ...process.env, VEACOM_USER_DATA: userData, VEACOM_LOCALE: 'en', VEACOM_TELEMETRY_CONSENT: 'denied', VEACOM_USAGE_CHECK_LOCAL: '1', VEACOM_TEST_MODE: '1' } });
     page = await desktop.firstWindow();
     await ignoreOutsideInput(desktop);
     await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1680, 1000));
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  };
+  try {
+    await launch();
     const settled = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const state = () => page.evaluate(() => window.__VEACOM_TEST__.state());
     const open = async () => {
@@ -51,31 +56,70 @@ async function main() {
       await page.waitForFunction(() => window.__VEACOM_TEST__?.state().fullVolumeLoaded && window.__VEACOM_TEST__.state().pendingLoads === 0, undefined, { timeout: 120_000 });
       await settled();
     };
-    const checklist = page.getByTestId('preop-checklist');
+    const checklist = () => page.getByTestId('preop-checklist');
+    const cochleaRows = () => checklist().locator('[data-item="cochlea-a"], [data-item="cochlea-b"]');
     const slabItems = async () => {
       await page.getByTestId('tool-slab').click();
       const items = await page.locator('[role="menu"] [role="menuitemradio"]').allTextContents();
       await page.keyboard.press('Escape');
       return items.map(text => text.trim());
     };
+    /** The display panel, where the Research section's switch is. */
+    const displayPanel = async () => {
+      if (!await page.getByTestId('inspector-tab-display').count()) await page.getByTestId('tool-inspector').click();
+      await page.getByTestId('inspector-tab-display').click();
+      await page.locator('#inspector-panel-display').waitFor();
+    };
+    const researchSwitch = label => page.locator('#inspector-panel-display').getByLabel(label);
+    const notice = () => page.getByTestId('notice');
 
-    // Off: the temporal-bone checklist and the slab menu are as they were.
+    // Off by default: no cochlea rows in the temporal-bone checklist, no 1 mm slab, the switch unticked.
     await open();
     await page.getByTestId('tool-assessment').click();
-    await checklist.waitFor();
-    assert.equal(await checklist.locator('.preop-kind-name').textContent(), 'Temporal bone CT · before surgery');
-    assert.equal(await checklist.locator('[data-item="cochlea-a"], [data-item="cochlea-b"]').count(), 0);
+    await checklist().waitFor();
+    assert.equal(await checklist().locator('.preop-kind-name').textContent(), 'Temporal bone CT · before surgery');
+    assert.equal(await cochleaRows().count(), 0);
     assert.equal(await page.locator('.cochlea-readout').count(), 0);
-    await page.getByTestId('tool-assessment').click();
     await toggleMpr(page);
     await page.waitForFunction(() => window.__VEACOM_TEST__.state().panes.length === 3);
     assert.ok(!(await slabItems()).includes('1 mm'), 'No 1 mm slab with the feature off.');
-    check('With the research feature off: no cochlea rows, no readout and no 1 mm slab');
+    await toggleMpr(page);
+    await page.waitForFunction(() => window.__VEACOM_TEST__.state().panes.length === 1);
+    await displayPanel();
+    const cochleaSwitch = researchSwitch('Cochlea measurement');
+    assert.equal(await cochleaSwitch.isChecked(), false);
+    assert.match(await page.locator('#inspector-panel-display').textContent(), /RESEARCH.*Research feature, not for clinical use\./s);
+    await cochleaSwitch.scrollIntoViewIfNeeded();
+    await settled();
+    await page.screenshot({ path: path.join(output, 'research-switch-off-en.png') });
+    check('Off by default: the Research switch unticked, no cochlea rows, no readout and no 1 mm slab');
 
-    // On: set for this user, then the window reloads.
-    await page.evaluate(() => localStorage.setItem('veacom:research', 'cochlea'));
-    await page.reload();
+    // Ticked, the rows join the open checklist at once, and VEAcom says once that it is not for clinical use.
+    await cochleaSwitch.check();
+    await cochleaRows().first().waitFor();
+    assert.equal(await cochleaRows().count(), 2);
+    assert.equal(await notice().textContent(), 'Cochlea measurement is on: a research feature, not for clinical use.');
+    await cochleaRows().first().scrollIntoViewIfNeeded();
+    await settled();
+    await page.screenshot({ path: path.join(output, 'research-switch-on-en.png') });
+    await cochleaSwitch.uncheck();
+    await cochleaRows().first().waitFor({ state: 'detached' });
+    assert.equal(await cochleaRows().count(), 0, 'Unticked, the rows go.');
+    await page.getByTestId('notice-dismiss').click();
+    await cochleaSwitch.check();
+    await cochleaRows().first().waitFor();
+    assert.equal(await notice().count(), 1, 'Ticked again, it says so again.');
+    check('The switch shows and hides the cochlea rows without a restart, and turning it on says it is not for clinical use');
+
+    // It survives a restart, as the other workspace settings do.
+    await closeDesktop(desktop);
+    await launch();
     await open();
+    await displayPanel();
+    assert.equal(await researchSwitch('Cochlea measurement').isChecked(), true);
+    assert.equal(await notice().count(), 0, 'Kept on, it does not say so again at the next start.');
+    await page.getByTestId('tool-inspector').click();
+    check('The switch is kept on from one start to the next');
 
     // The three-plane MPR opens through the grid's centre, which is on the cochlea's axis.
     await toggleMpr(page);
@@ -154,14 +198,14 @@ async function main() {
     check('The slab menu gives the cochlear view a 1 mm MinIP, named in its corner');
 
     // The checklist: the temporal-bone list with A and B, measured per side from their rows.
-    await page.getByTestId('tool-assessment').click();
-    await checklist.waitFor();
-    assert.equal(await checklist.locator('[data-item="cochlea-a"] .preop-choice').count(), 2, 'A has a side each, and no answers.');
-    assert.equal(await checklist.locator('[data-item="cochlea-a"] [data-action="checklist-answer"]').count(), 0);
-    const bar = checklist.getByTestId('checklist-detail');
+    if (!await checklist().count()) await page.getByTestId('tool-assessment').click();
+    await checklist().waitFor();
+    assert.equal(await checklist().locator('[data-item="cochlea-a"] .preop-choice').count(), 2, 'A has a side each, and no answers.');
+    assert.equal(await checklist().locator('[data-item="cochlea-a"] [data-action="checklist-answer"]').count(), 0);
+    const bar = checklist().getByTestId('checklist-detail');
     const measure = async (item, which, points) => {
-      await checklist.locator(`[data-item="${item}"] [data-action="checklist-select"]`).click();
-      await checklist.locator(`[data-testid="checklist-detail"][data-detail-item="${item}"]`).waitFor();
+      await checklist().locator(`[data-item="${item}"] [data-action="checklist-select"]`).click();
+      await checklist().locator(`[data-testid="checklist-detail"][data-detail-item="${item}"]`).waitFor();
       await bar.locator(`[data-detail-side="${which}"] [data-action="checklist-caliper"]`).click();
       const hint = page.getByTestId('caliper-hint');
       await hint.waitFor();
@@ -172,7 +216,7 @@ async function main() {
         await page.waitForTimeout(150);
       }
       await hint.waitFor({ state: 'detached' });
-      const value = checklist.locator(`[data-item="${item}"] [data-side="${which}"] .preop-measured span`);
+      const value = checklist().locator(`[data-item="${item}"] [data-side="${which}"] .preop-measured span`);
       await page.waitForFunction(element => element && element.textContent !== '–', await value.elementHandle());
       return Number.parseFloat(await value.textContent());
     };
@@ -219,24 +263,36 @@ async function main() {
     check('Past the fitted 900°, the readout says so in words, without the estimate mark', { left: await value('reach-24', 'left') });
 
     // Nothing covers the image: the checklist sits beside the panes.
-    const panel = await checklist.boundingBox(), panes = await page.locator('.viewport-grid, .imaging-workspace').first().boundingBox();
+    const panel = await checklist().boundingBox(), panes = await page.locator('.viewport-grid, .imaging-workspace').first().boundingBox();
     assert.ok(panel.x >= panes.x + panes.width - 1 || panel.x + panel.width <= panes.x + 1, 'The checklist lies beside the panes.');
-    await checklist.locator('[data-item="cochlea-b"] [data-action="checklist-select"]').click();
+    await checklist().locator('[data-item="cochlea-b"] [data-action="checklist-select"]').click();
     await readout.scrollIntoViewIfNeeded();
     await settled();
     await page.screenshot({ path: path.join(output, 'cochlear-view-en.png') });
 
     await page.getByTestId('tool-language').press('Enter');
     await page.getByTestId('language-tr').press('Enter');
-    await checklist.getByText('Ameliyat öncesi kontrol').waitFor();
+    await checklist().getByText('Ameliyat öncesi kontrol').waitFor();
     assert.match(await readout.locator('[data-row="first-turn"] th small').textContent(), /^ort\. mutlak hata 0\.12 mm$/);
     await readout.scrollIntoViewIfNeeded();
     await settled();
     await page.screenshot({ path: path.join(output, 'cochlear-view-tr.png') });
-    check('In Turkish: the rows, the readout and its caution box');
+    await displayPanel();
+    const turkishSwitch = researchSwitch('Koklea ölçümü');
+    assert.match(await page.locator('#inspector-panel-display').textContent(), /ARAŞTIRMA.*Araştırma özelliğidir, klinik kullanım için değildir\./s);
+    await turkishSwitch.uncheck();
+    await turkishSwitch.check();
+    assert.equal(await notice().textContent(), 'Koklea ölçümü açık: araştırma özelliğidir, klinik kullanım için değildir.');
+    await turkishSwitch.scrollIntoViewIfNeeded();
+    await settled();
+    await page.screenshot({ path: path.join(output, 'research-switch-on-tr.png') });
+    await page.getByTestId('notice-dismiss').click();
+    await page.getByTestId('tool-inspector').click();
+    await readout.waitFor();
+    check('In Turkish: the rows, the readout and its caution box, the Research switch and its notice');
     await page.getByTestId('tool-language').press('Enter');
     await page.getByTestId('language-en').press('Enter');
-    await checklist.getByText('Pre-operative check').waitFor();
+    await checklist().getByText('Pre-operative check').waitFor();
 
     // A B slanted 25° from right angles to A is said beside the angle and in the box.
     await measure('cochlea-b', 'left', moved(cochlea.b, 0.68, 70));

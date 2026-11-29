@@ -3,14 +3,13 @@
 A first view for cochlear implant planning on a temporal-bone CT. The reader measures the cochlea's basal turn and VEAcom
 computes from it. Nothing is placed automatically, and no model runs.
 
-It is a research feature, off unless turned on for one user on one computer. With it off, VEAcom is unchanged.
-
-```js
-localStorage.setItem('veacom:research', 'cochlea') // then reload the window
-```
+It is a research feature, off by default. To turn it on, open the display panel (the side panel button at the top right)
+and tick **Cochlea measurement** under **Research**. VEAcom then says once that it is a research feature, not for
+clinical use, and the rows appear at once. The choice is kept with the other workspace settings, for this user on this
+computer, from one start to the next. With it off, VEAcom is unchanged.
 
 Code: `src/imaging/cochlea.ts` (formulas), `src/ui/cochleaReading.ts` and `src/components/CochleaReadout.tsx` (the
-readout), the `cochleaA` and `cochleaB` calipers in `src/imaging/calipers.ts`, `src/ui/research.ts` (the flag). Check:
+readout), the `cochleaA` and `cochleaB` calipers in `src/imaging/calipers.ts`, `src/ui/research.ts` (the switch, a workspace setting). Check:
 `tools/check-cochlear-view.cjs` on the synthetic temporal-bone CT of `tools/fixtures/make-temporal-study.mjs`.
 
 ## The view

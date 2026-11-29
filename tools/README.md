@@ -221,12 +221,14 @@ window niche into an air-filled middle ear and the internal auditory canal. Its 
 and the outer wall's points in it, with A, B and the [estimates](../docs/cochlear-view.md) computed by the generator
 itself. The check:
 
-- with the research feature off, finds no cochlea rows, no readout and no 1 mm slab;
-- turns it on, opens the three-plane MPR on the axis and turns the coronal plane into the basal turn with two
+- with the display panel's Research switch off, as it starts, finds no cochlea rows, no readout and no 1 mm slab;
+- ticks the switch: the rows appear at once, and a notice says it is not for clinical use; unticked, they go;
+- starts VEAcom again on the same profile and finds the switch still on;
+- opens the three-plane MPR on the axis and turns the coronal plane into the basal turn with two
   Shift-snapped handle drags, then checks that the two sections stay square to it through the axis;
 - gives it a 1 mm MinIP from the slab menu;
 - measures A and B from the checklist by clicking the manifest's points, and compares the readout with the manifest;
-- takes screenshots in English and Turkish.
+- takes screenshots in English and Turkish, the switch's among them.
 
 CI's desktop job (screens shard) and `tools/verify.sh` run it.
 

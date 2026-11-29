@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { afterEach, describe, it } from 'node:test';
+import { restoreGlobals, stubGlobal } from './support';
+import { readSettings } from '../src/ui/workspaceHelpers';
 import { caliperLabel, caliperReport, caliperResult, caliperShort, caliperView, onCaliperPlane, sectionView } from '../src/imaging/calipers';
 import { cochleaEstimate, pairCochlea, SAME_PLANE_MM } from '../src/imaging/cochlea';
 import { slabSampling, slabThicknesses, SLAB_THICKNESSES } from '../src/imaging/slab';
 import { cochleaReading } from '../src/ui/cochleaReading';
 import { answerByKey, caliperNote, checklistGroups, checklistRows, checklistSummary, CHECKLISTS, recordCaliper, unmarkedItems, type ChecklistState, type Notes, type SliceNote } from '../src/ui/preopChecklist';
-import { researchFeatures } from '../src/ui/research';
+import { researchFeatures, withResearch } from '../src/ui/research';
+import { translate } from '../src/i18n';
 import type { CaliperTag, Series, Vec3, ViewState } from '../src/model';
 
 const close = (actual: number, expected: number, tolerance: number, what: string) =>
@@ -29,12 +32,33 @@ function noted(kind: 'cochleaA' | 'cochleaB', points: Vec3[], side: 'right' | 'l
 const A_POINTS = [at(-5.2, 0), at(3.88, 0)], B_POINTS = [at(-0.6, -3.9), at(-0.6, 3.38)];
 
 describe('research flag', () => {
-  it('turns on only the features it names', () => {
-    assert.deepEqual([...researchFeatures(null)], []);
-    assert.deepEqual([...researchFeatures('')], []);
-    assert.deepEqual([...researchFeatures('cochlea')], ['cochlea']);
-    assert.deepEqual([...researchFeatures(' other, cochlea ')], ['cochlea']);
-    assert.deepEqual([...researchFeatures('cochlear')], []);
+  afterEach(restoreGlobals);
+
+  it('is off by default and kept with the workspace settings', () => {
+    assert.deepEqual(readSettings().research, [], 'Off where nothing is stored, or storage is unavailable.');
+    const stored = (value: unknown) => stubGlobal('localStorage', { getItem: (key: string) => key === 'veacom:workspace:v2' ? JSON.stringify(value) : null });
+    stored({ linked: false });
+    assert.deepEqual(readSettings().research, [], 'Settings saved before the feature existed leave it off.');
+    stored({ research: ['cochlea', 'unknown'] });
+    assert.deepEqual(readSettings().research, ['cochlea'], 'Turned on, it is read back after a restart.');
+    stored({ research: 'cochlea' });
+    assert.deepEqual(readSettings().research, []);
+  });
+
+  it('turns on only the features a stored setting names', () => {
+    for (const stored of [undefined, null, '', 'cochlea', true, {}, [], ['cochlear'], [1]]) assert.deepEqual(researchFeatures(stored), [], JSON.stringify(stored));
+    assert.deepEqual(researchFeatures(['other', 'cochlea', 'cochlea']), ['cochlea']);
+    assert.deepEqual(withResearch([], 'cochlea', true), ['cochlea']);
+    assert.deepEqual(withResearch(['cochlea'], 'cochlea', true), ['cochlea']);
+    assert.deepEqual(withResearch(['cochlea'], 'cochlea', false), []);
+  });
+
+  it('says in both languages that it is a research feature, not for clinical use', () => {
+    assert.equal(translate('en', 'research.cochleaOn'), 'Cochlea measurement is on: a research feature, not for clinical use.');
+    assert.equal(translate('tr', 'research.cochleaOn'), 'Koklea ölçümü açık: araştırma özelliğidir, klinik kullanım için değildir.');
+    assert.match(translate('en', 'research.cochleaHelp'), /Research feature, not for clinical use\.$/);
+    assert.match(translate('tr', 'research.cochleaHelp'), /Araştırma özelliğidir, klinik kullanım için değildir\.$/);
+    assert.equal(translate('tr', 'research.cochlea'), 'Koklea ölçümü');
   });
 
   it('leaves the checklists and the slab menu as they are while off', () => {

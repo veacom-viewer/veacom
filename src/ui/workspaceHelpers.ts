@@ -1,3 +1,4 @@
+import { researchFeatures, type ResearchFeature } from './research';
 import { measurementTools } from '../domain/measurementRecovery';
 import { add, cross, dot, getPlaneFrame, isProjection, scale, sliceAtWorld, sliceCount, sub } from '../imaging/geometry';
 import { nearestTouchpadSpeed, TOUCHPAD_SPEED } from '../imaging/interaction';
@@ -52,6 +53,8 @@ export type Settings = {
   singleKeys: boolean;
   /** Cine speed, frames a second: a whole number from 1; while a series plays, at most its slice count. */
   cineFps: number;
+  /** Research features the reader turned on (ui/research.ts): none unless asked for. */
+  research: ResearchFeature[];
 };
 
 const SUV_NORMALIZATIONS: readonly SuvNormalization[] = ['bw', 'lbm', 'bsa'];
@@ -173,7 +176,7 @@ export function readSettings(): Settings {
     linked: true, panel: null, showCrosshair: true, showReferences: true,
     showOverlay: true, hidePatientData: false, hideMeasurements: false, showScale: false, showPointerValue: false,
     mouseBindings: { middle: 'pan', right: 'zoom' }, wheelAction: 'scroll', touchpadSpeed: TOUCHPAD_SPEED.default,
-    reverseWheel: false, measurementUnits: 'auto', suvNormalization: 'bw', singleKeys: true, cineFps: 10,
+    reverseWheel: false, measurementUnits: 'auto', suvNormalization: 'bw', singleKeys: true, cineFps: 10, research: [],
   };
   try {
     const stored = JSON.parse(localStorage.getItem('veacom:workspace:v2') ?? 'null');
@@ -200,6 +203,7 @@ export function readSettings(): Settings {
       suvNormalization: SUV_NORMALIZATIONS.includes(stored.suvNormalization) ? stored.suvNormalization : defaults.suvNormalization,
       singleKeys: stored.singleKeys !== false,
       cineFps: Number.isInteger(stored.cineFps) && stored.cineFps >= 1 && stored.cineFps <= 100_000 ? stored.cineFps : defaults.cineFps,
+      research: researchFeatures(stored.research),
     };
   } catch { return defaults; }
 }

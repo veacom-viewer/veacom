@@ -13,15 +13,16 @@ import { keepChecklist, keptChecklist, subscribeChecklists } from '../ui/checkli
 import { rememberView, rememberedView } from '../ui/checklistViews';
 import { modifierKey } from '../ui/presets';
 import { CHECKLISTS, answerByKey, answersOf, checklistGroups, checklistKey, checklistKind, checklistSummary, moveCell, nextPlane, noteAnswered, unmarkedItems, type ChecklistCell, type ChecklistItem, type ChecklistState, type ChecklistKind, type Side, type SliceNote } from '../ui/preopChecklist';
-import { researchOn } from '../ui/research';
 import { usage } from '../usage/tracker';
 import { CochleaReadout } from './CochleaReadout';
 import './PreopChecklist.css';
 
 /** The pre-operative checklist beside the images: each finding marked per side, one line an item, and under the list the
  * selected item with the slice each side was seen on, its caliper, and Show, which turns the pane to the item's plane. */
-export function PreopChecklist({ series, hidePatient, onClose, onNote, onGoTo, onMeasure, measuring, measureBlocked, paneShows, onShow, showBlocked, onRestored, headingRef }: {
+export function PreopChecklist({ series, research, hidePatient, onClose, onNote, onGoTo, onMeasure, measuring, measureBlocked, paneShows, onShow, showBlocked, onRestored, headingRef }: {
   series: Series; onClose: () => void;
+  /** The cochlea research feature is on (the display panel's Research section): the temporal-bone list shows A and B. */
+  research: boolean;
   /** The reader hid the patient's data: the theatre card leaves it out too. */
   hidePatient: boolean;
   /** The slice on screen now (null without one). */
@@ -58,9 +59,8 @@ export function PreopChecklist({ series, hidePatient, onClose, onNote, onGoTo, o
   // The side column the keys last used, for ↑ and ↓ out of a one-answer row.
   const column = useRef<'right' | 'left'>('right');
   const list = CHECKLISTS[state.kind];
-  // The research rows (the cochlea's A and B) join the temporal-bone list only where the feature is on; every view of
+  // The research rows (the cochlea's A and B) join the temporal-bone list only while the feature is on; every view of
   // the list below reads these groups.
-  const research = researchOn('cochlea');
   const groups = checklistGroups(state.kind, research);
   const items = groups.flatMap(group => group.items);
   // The row the bar under the list shows: the one last clicked or reached by the keys.
