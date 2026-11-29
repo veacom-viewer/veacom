@@ -547,28 +547,24 @@ export function Viewport(props: ViewportProps) {
       if (message !== errorLive.current) { errorLive.current = message; setError(message); }
     }
   };
-  const flushQueued = () => {
-    if (raf.current !== null) {
-      cancelAnimationFrame(raf.current);
-      raf.current = null;
-    }
-    const current = latest.current;
-    syncInteractionContext(current.volume, liveView.current);
-    const displayed = renderedView(current.volume, liveView.current);
-    draw(current, displayed);
-    syncOverlay(displayed);
-    updateReadout();
-    setDraft(draftLive.current);
-    setDraftHint(twoClick.current ? 'viewport.clickEnd' : construction.current.length ? (constructionTool.current === 'polygon' ? 'viewport.traceRegion' : 'viewport.clickPoints') : null);
-    setCaliperStep(twoClick.current || (drag.current && annotationTools.has(drag.current.mode)) ? 1 : construction.current.length);
-    setEdited(editLive.current);
-    if (pendingPatch.current) { const patch = pendingPatch.current; pendingPatch.current = null; current.onViewChange(patch); }
-    if (pendingCrosshair.current) { const point = pendingCrosshair.current; pendingCrosshair.current = null; current.onCrosshairChange(point); }
-  };
   const queue = (render = true) => {
     if (render) renderNeeded.current = true;
     if (raf.current !== null) return;
-    raf.current = requestAnimationFrame(flushQueued);
+    raf.current = requestAnimationFrame(() => {
+      raf.current = null;
+      const current = latest.current;
+      syncInteractionContext(current.volume, liveView.current);
+      const displayed = renderedView(current.volume, liveView.current);
+      draw(current, displayed);
+      syncOverlay(displayed);
+      updateReadout();
+      setDraft(draftLive.current);
+      setDraftHint(twoClick.current ? 'viewport.clickEnd' : construction.current.length ? (constructionTool.current === 'polygon' ? 'viewport.traceRegion' : 'viewport.clickPoints') : null);
+      setCaliperStep(twoClick.current || (drag.current && annotationTools.has(drag.current.mode)) ? 1 : construction.current.length);
+      setEdited(editLive.current);
+      if (pendingPatch.current) { const patch = pendingPatch.current; pendingPatch.current = null; current.onViewChange(patch); }
+      if (pendingCrosshair.current) { const point = pendingCrosshair.current; pendingCrosshair.current = null; current.onCrosshairChange(point); }
+    });
   };
 
   /** The pane's place in the sequence it pages, and that sequence's length: the series' slices in paging order, with
@@ -1153,8 +1149,6 @@ export function Viewport(props: ViewportProps) {
     gesture.current?.end(active.moved ? {} : { id: `click-${active.mode}`, input: event.pointerType === 'touch' ? 'touch' : 'mouse' }); gesture.current = null;
     drag.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    // Paint the final queued window drag frame immediately on pointer release instead of waiting for the next vsync.
-    if (active.mode === 'window' && raf.current !== null) flushQueued();
     // A still left click on a MIP goes there whatever the tool: the linked panes go to the hottest voxel along that ray.
     if (!active.moved && !active.edge && event.button === 0 && active.mode !== 'crosshair' && projectedNow()) { latest.current.onCrosshairChange(pickAt(...active.start)); return; }
     // With 3D open, a still left click marks the point there too (the toolbar waits while 3D is open).
