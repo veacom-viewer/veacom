@@ -37,8 +37,9 @@ export function malalignmentTest(leg: Leg): Step[] {
 /** What a bone's CORA needs that the plan does not have: its landmarks (placed apart), then the patient's right. */
 export function coraNeeds(leg: Leg, lateral: Point | null, bone: 'femur' | 'tibia'): Missing | undefined {
   const absent: LandmarkName[] = [], together: LandmarkName[] = [];
+  const knee = bone === 'femur' ? leg.knee : (leg.tibialKnee ?? leg.knee);
   if (!leg.hip) absent.push('femoralHeadContour');
-  if (!leg.knee) absent.push('kneeCentre');
+  if (!knee) absent.push('kneeCentre');
   if (!leg.ankle) absent.push('ankleCentre');
   if (bone === 'femur' && !leg.trochanter) absent.push('greaterTrochanterTip');
   const lines: Array<[unknown, LandmarkName, LandmarkName]> = bone === 'femur'
@@ -75,11 +76,13 @@ function turnedTowards(line: Point, degrees: number, towards: Point): Point {
 /** The CORA of the femur and of the tibia, where their landmarks allow; null where they do not, or where the axes are
  * parallel (no angular deformity). Constructed in millimetres, so the angles hold on non-square pixels. */
 export function coras(leg: Leg, mmPerPixel: readonly [number, number] | null, lateral: Point | null): { femur: Cora | null; tibia: Cora | null } {
-  if (!lateral || !leg.hip || !leg.knee || !leg.ankle) return { femur: null, tibia: null };
+  const tibialKnee = leg.tibialKnee ?? leg.knee;
+  if (!lateral || !leg.hip || !leg.ankle || (!leg.knee && !tibialKnee)) return { femur: null, tibia: null };
   const plane = (p: Point) => toPlane(p, mmPerPixel), image = (p: Point) => toImage(p, mmPerPixel);
   // A direction found in mm, given back on the image.
   const onImage = (d: Point): Point => unit(image(d)) ?? d;
-  const H = plane(leg.hip.centre), K = plane(leg.knee), A = plane(leg.ankle), distal = unit(sub(A, H)), L = unit(toPlane(lateral, mmPerPixel));
+  const H = plane(leg.hip.centre), Kf = leg.knee ? plane(leg.knee) : null, Kt = tibialKnee ? plane(tibialKnee) : null;
+  const A = plane(leg.ankle), distal = unit(sub(A, H)), L = unit(toPlane(lateral, mmPerPixel));
   // A hip centre on the ankle, or a joint line of no length, has no direction: no CORA.
   if (!distal || !L) return { femur: null, tibia: null };
   const lateralLine = (line: [Point, Point]) => { const d = unit(sub(plane(line[1]), plane(line[0]))); return d && (dot(d, L) >= 0 ? d : scale(d, -1)); };
@@ -87,7 +90,8 @@ export function coras(leg: Leg, mmPerPixel: readonly [number, number] | null, la
     const point = intersect(top, topDirection, bottom, bottomDirection);
     const magnitude = angleBetween(topDirection, scale(bottomDirection, -1));
     if (!point || magnitude === null || magnitude < 0.05) return null;
-    const down = unit(scale(bottomDirection, -1))!, up = unit(topDirection)!;
+    const down = unit(scale(bottomDirection, -1)), up = unit(topDirection);
+    if (!down || !up) return null;
     // Both axes point distally, so their sum runs along the bone; their difference is the transverse bisector, across the
     // bone through the CORA, where a hinge corrects without translation (Paley's ACA).
     const bisector = unit(sub(up, down)) ?? ([-up[1], up[0]] as Point);
@@ -95,15 +99,15 @@ export function coras(leg: Leg, mmPerPixel: readonly [number, number] | null, la
       bisector: onImage(bisector), level: along(point, top, bottom) ?? NaN };
   };
   const femoralLine = leg.femoralLine, tibialLine = leg.tibialLine, plafondLine = leg.plafondLine;
-  // Femur: from the hip centre at the normal mLPFA to the trochanter line, from the knee at the normal mLDFA.
+  // Femur: from the hip centre at the normal mLPFA to the trochanter line, from the femoral knee at the normal mLDFA.
   const trochanter = leg.trochanter ? unit(sub(plane(leg.trochanter), H)) : null;
   const condyles = femoralLine && lateralLine(femoralLine), plateau = tibialLine && lateralLine(tibialLine), plafond = plafondLine && lateralLine(plafondLine);
-  const femur = trochanter && condyles
-    ? build('femur', H, turnedTowards(trochanter, CORA_ANGLES.mLPFA, distal), K, turnedTowards(condyles, CORA_ANGLES.mLDFA, scale(distal, -1)))
+  const femur = Kf && trochanter && condyles
+    ? build('femur', H, turnedTowards(trochanter, CORA_ANGLES.mLPFA, distal), Kf, turnedTowards(condyles, CORA_ANGLES.mLDFA, scale(distal, -1)))
     : null;
-  // Tibia: from the knee centre at the normal MPTA to the plateau, from the ankle at the normal LDTA to the plafond.
-  const tibia = plateau && plafond
-    ? build('tibia', K, turnedTowards(scale(plateau, -1), CORA_ANGLES.MPTA, distal), A, turnedTowards(plafond, CORA_ANGLES.LDTA, scale(distal, -1)))
+  // Tibia: from the tibial knee centre at the normal MPTA to the plateau, from the ankle at the normal LDTA to the plafond.
+  const tibia = Kt && plateau && plafond
+    ? build('tibia', Kt, turnedTowards(scale(plateau, -1), CORA_ANGLES.MPTA, distal), A, turnedTowards(plafond, CORA_ANGLES.LDTA, scale(distal, -1)))
     : null;
   return { femur, tibia };
 }

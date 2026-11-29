@@ -8,10 +8,11 @@
 // is in pixels: angles then assume square pixels, which is said beside them, and lengths are in px.
 import { CONTOUR_MINIMUM, type LandmarkName, PAIRS } from './landmarks';
 import { NORMALS, type ValueKey, verdict, type Verdict } from './normals';
-import { acrossAxis, add, angleBetween, along, dot, fitCircle, intersect, length, midpoint, offsetFrom, type Point, scale, signedAngle, sub, unit } from './plane';
+import { acrossAxis, add, angleBetween, along, cross, dot, fitCircle, intersect, length, midpoint, offsetFrom, type Point, scale, signedAngle, sub, unit } from './plane';
 
 export type Side = 'R' | 'L';
 export type Landmarks = Partial<Record<LandmarkName, readonly Point[]>>;
+export type KneeCentreConvention = 'two_point' | 'plateau_midpoint' | 'intercondylar_notch_top';
 
 export interface LegInput {
   side: Side;
@@ -23,6 +24,8 @@ export interface LegInput {
   lateral: Point | null;
   /** Optional symmetric outward extension of the tibial plateau span for WBL % only (fraction of detected span, default 0). */
   plateauRimExtensionSpanRatio?: number;
+  /** Knee-centre convention for mechanical axes and HKA (default `'two_point'`: femoral axis to notch top, tibial axis from plateau midpoint). */
+  kneeCentreConvention?: KneeCentreConvention;
 }
 
 /** Why a value is not given: landmarks not placed, a pair placed on one point (no line), or a reason. */
@@ -39,10 +42,13 @@ export interface Value {
 /** What one leg's landmarks construct, in image pixels for drawing, and its values. */
 export interface Leg {
   hip: { centre: Point; radius: number; residual: number } | null;
-  knee: Point | null; ankle: Point | null; trochanter: Point | null;
+  knee: Point | null;
+  /** Proximal tibial mechanical-axis origin in image pixels (plateau midpoint under two-point / plateau-midpoint, falling back to `knee` without plateau points). */
+  tibialKnee: Point | null;
+  ankle: Point | null; trochanter: Point | null;
   femoralLine: [Point, Point] | null; tibialLine: [Point, Point] | null; plafondLine: [Point, Point] | null;
   femoralShaft: [Point, Point] | null; tibialShaft: [Point, Point] | null;
-  /** Where the hip–ankle line passes the knee: the foot of the perpendicular from the knee centre. */
+  /** Where the hip–ankle line passes the knee: the foot of the perpendicular from the tibial knee centre. */
   madFoot: Point | null;
   /** Where the hip–ankle line crosses the plateau line. */
   wblPoint: Point | null;
@@ -93,8 +99,12 @@ export function measureLeg(input: LegInput): Leg {
   const condyles = pair('femoralCondyleMedial', 'femoralCondyleLateral'), plateau = pair('tibialPlateauMedial', 'tibialPlateauLateral');
   const plafond = pair('plafondMedial', 'plafondLateral');
   const femoralShaft = pair('femoralShaftProximal', 'femoralShaftDistal'), tibialShaft = pair('tibialShaftProximal', 'tibialShaftDistal');
+  const convention: KneeCentreConvention = input.kneeCentreConvention ?? 'two_point';
+  const plateauMid = plateau ? midpoint(plateau[0], plateau[1]) : null;
+  const Kf = convention === 'plateau_midpoint' ? (plateauMid ?? K) : K;
+  const Kt = convention === 'intercondylar_notch_top' ? K : (plateauMid ?? K);
   // The leg runs distally from the hip to the ankle; its lateral side is the film's, kept square to that.
-  const distal = H && A ? unit(sub(A, H)) : K && A ? unit(sub(A, K)) : H && K ? unit(sub(K, H)) : null;
+  const distal = H && A ? unit(sub(A, H)) : Kt && A ? unit(sub(A, Kt)) : H && Kf ? unit(sub(Kf, H)) : null;
   const imageLateral = input.lateral ? unit(toPlane(input.lateral)) : null;
   const lateral = imageLateral && distal ? acrossAxis(distal, imageLateral) : null;
   const lateralMissing: Missing = !imageLateral ? { reason: 'side' } : !distal ? { reason: 'axis' } : { reason: 'parallel' };
@@ -116,33 +126,61 @@ export function measureLeg(input: LegInput): Leg {
     values[key] = { key, value, unit: '°', ...(missing ? { missing } : value === null ? { missing: { reason: 'parallel' } } : {}),
       ...(value !== null ? { verdict: verdict(key, value) } : {}) };
   };
-  const femurAxis = H && K ? sub(H, K) : null; // pointing proximally
-  const tibiaAxis = K && A ? sub(A, K) : null; // pointing distally
+  const femurAxis = H && Kf ? sub(H, Kf) : null; // pointing proximally
+  const femDistal = H && Kf ? sub(Kf, H) : null; // pointing distally
+  const tibiaAxis = Kt && A ? sub(A, Kt) : null; // pointing distally
   const shaftAxis = femoralShaft && unit(sub(femoralShaft[0], femoralShaft[1]));
   const shaftLateral = shaftAxis && imageLateral ? acrossAxis(shaftAxis, imageLateral) : null;
-  angle('mLPFA', needs(['femoralHeadContour', H], ['kneeCentre', K], ['greaterTrochanterTip', GT]), () => angleBetween(sub(K!, H!), sub(GT!, H!)), null);
-  angle('mLDFA', needs(['femoralHeadContour', H], ['kneeCentre', K], ['femoralCondyleMedial', condyles], ['femoralCondyleLateral', condyles]), () => angleBetween(femurAxis!, lateralWards(condyles)!));
+  angle('mLPFA', needs(['femoralHeadContour', H], ['kneeCentre', Kf], ['greaterTrochanterTip', GT]), () => femDistal && GT && H ? angleBetween(femDistal, sub(GT, H)) : null, null);
+  angle('mLDFA', needs(['femoralHeadContour', H], ['kneeCentre', Kf], ['femoralCondyleMedial', condyles], ['femoralCondyleLateral', condyles]), () => {
+    const dir = lateralWards(condyles);
+    return femurAxis && dir ? angleBetween(femurAxis, dir) : null;
+  });
   angle('aLDFA', needs(['femoralShaftProximal', femoralShaft], ['femoralShaftDistal', femoralShaft], ['femoralCondyleMedial', condyles], ['femoralCondyleLateral', condyles]),
-    () => angleBetween(shaftAxis!, lateralWards(condyles, shaftLateral)!), shaftLateral ? null : { reason: imageLateral ? 'parallel' : 'side' });
-  angle('MPTA', needs(['kneeCentre', K], ['ankleCentre', A], ['tibialPlateauMedial', plateau], ['tibialPlateauLateral', plateau]), () => angleBetween(tibiaAxis!, scale(lateralWards(plateau)!, -1)));
-  angle('LDTA', needs(['kneeCentre', K], ['ankleCentre', A], ['plafondMedial', plafond], ['plafondLateral', plafond]), () => angleBetween(scale(tibiaAxis!, -1), lateralWards(plafond)!));
+    () => {
+      const dir = lateralWards(condyles, shaftLateral);
+      return shaftAxis && dir ? angleBetween(shaftAxis, dir) : null;
+    }, shaftLateral ? null : { reason: imageLateral ? 'parallel' : 'side' });
+  const mptaMissing = needs(
+    ...(convention === 'intercondylar_notch_top' ? [['kneeCentre', K] as [LandmarkName, unknown]] : []),
+    ['ankleCentre', A], ['tibialPlateauMedial', plateau], ['tibialPlateauLateral', plateau],
+  );
+  angle('MPTA', mptaMissing, () => {
+    const dir = lateralWards(plateau);
+    return tibiaAxis && dir ? angleBetween(tibiaAxis, scale(dir, -1)) : null;
+  });
+  angle('LDTA', needs(['kneeCentre', Kt], ['ankleCentre', A], ['plafondMedial', plafond], ['plafondLateral', plafond]), () => {
+    const dir = lateralWards(plafond);
+    return tibiaAxis && dir ? angleBetween(scale(tibiaAxis, -1), dir) : null;
+  });
   // Positive when the joint lines converge medially: the tibial line turned from the femoral one so that its lateral
   // end lies further from it (Paley).
   const jointLandmarks = ['femoralCondyleMedial', 'femoralCondyleLateral', 'tibialPlateauMedial', 'tibialPlateauLateral'] as const;
   const jointMissing = needs(...jointLandmarks.map((name): [LandmarkName, Point | null] => [name, together.has(name) ? null : one(input.points, name)]));
-  angle('JLCA', jointMissing,
-    () => signedAngle(lateralWards(condyles)!, lateralWards(plateau)!) * Math.sign(-signedAngle(distal!, lateral!)));
+  angle('JLCA', jointMissing, () => {
+    const cDir = lateralWards(condyles), pDir = lateralWards(plateau);
+    return cDir && pDir && distal && lateral ? signedAngle(cDir, pDir) * Math.sign(-signedAngle(distal, lateral)) + 0 : null;
+  });
   const jointOffsetMm: number | Missing = condyles && plateau && lateral && input.mmPerPixel
     ? Math.abs(dot(sub(midpoint(...plateau), midpoint(...condyles)), lateral))
     : jointMissing ?? (input.mmPerPixel ? lateralMissing : { reason: 'calibration' });
-  angle('AMA', needs(['femoralHeadContour', H], ['kneeCentre', K], ['femoralShaftProximal', femoralShaft], ['femoralShaftDistal', femoralShaft]),
-    () => { const a = angleBetween(femurAxis!, sub(femoralShaft![0], femoralShaft![1])); return a === null ? null : Math.min(a, 180 - a); }, null);
-  // The knee centre's distance from the hip–ankle line, positive when the line passes medial to it (varus).
-  const madMissing = needs(['femoralHeadContour', H], ['kneeCentre', K], ['ankleCentre', A]);
-  const mad = !madMissing && lateral ? offsetFrom(K!, H!, sub(A!, H!), lateral) : null;
+  angle('AMA', needs(['femoralHeadContour', H], ['kneeCentre', Kf], ['femoralShaftProximal', femoralShaft], ['femoralShaftDistal', femoralShaft]),
+    () => {
+      const a = femurAxis && femoralShaft ? angleBetween(femurAxis, sub(femoralShaft[0], femoralShaft[1])) : null;
+      return a === null ? null : Math.min(a, 180 - a);
+    }, null);
+  // The tibial knee centre's distance from the hip–ankle line, positive when the line passes medial to it (varus).
+  const madMissing = needs(['femoralHeadContour', H], ['kneeCentre', Kt], ['ankleCentre', A]);
+  const mad = !madMissing && H && Kt && A && lateral ? offsetFrom(Kt, H, sub(A, H), lateral) : null;
   values.MAD = { key: 'MAD', value: mad, unit: unitName, ...(madMissing ? { missing: madMissing } : !lateral ? { missing: lateralMissing } : {}),
     ...(mad !== null && unitName === 'mm' ? { verdict: verdict('MAD', mad) } : {}) };
-  angle('HKA', madMissing, () => { const size = angleBetween(sub(K!, H!), tibiaAxis!); return size === null || mad === null ? null : size * (mad < 0 ? -1 : 1); });
+  // HKA: exact signed angle between the femoral (H -> Kf) and tibial (Kt -> A) mechanical axes, positive for varus.
+  const hkaMissing = needs(['femoralHeadContour', H], ['kneeCentre', Kf && Kt ? Kf : null], ['ankleCentre', A]);
+  angle('HKA', hkaMissing, () => {
+    if (!femDistal || !tibiaAxis || !lateral || !unit(femDistal) || !unit(tibiaAxis)) return null;
+    const sign = Math.sign(cross(lateral, femDistal));
+    return sign === 0 ? null : signedAngle(femDistal, tibiaAxis) * sign + 0;
+  });
   // The weight-bearing line's crossing of the plateau, as a share of its width from the medial edge (Fujisawa).
   // `tibialLine` stays on the input landmarks so cut sizing and drawing never depend on the WBL rim-extension rule.
   const wbl = H && A && plateau && lateral ? intersect(H, sub(A, H), plateau[0], sub(plateau[1], plateau[0])) : null;
@@ -154,14 +192,15 @@ export function measureLeg(input: LegInput): Leg {
   const wblMedial = plateauMedial && plateauLateral && rimExt > 0 ? sub(plateauMedial, scale(sub(plateauLateral, plateauMedial), rimExt)) : plateauMedial;
   const wblLateral = plateauMedial && plateauLateral && rimExt > 0 ? add(plateauLateral, scale(sub(plateauLateral, plateauMedial), rimExt)) : plateauLateral;
   const share = wbl && wblMedial && wblLateral ? along(wbl, wblMedial, wblLateral) : null;
-  values.WBL = { key: 'WBL', value: share === null ? null : share * 100, unit: '%', ...(needs(['femoralHeadContour', H], ['ankleCentre', A], ['tibialPlateauMedial', plateau], ['tibialPlateauLateral', plateau]) ? { missing: needs(['femoralHeadContour', H], ['ankleCentre', A], ['tibialPlateauMedial', plateau], ['tibialPlateauLateral', plateau])! } : !lateral ? { missing: lateralMissing } : {}) };
+  const wblMissing = needs(['femoralHeadContour', H], ['ankleCentre', A], ['tibialPlateauMedial', plateau], ['tibialPlateauLateral', plateau]);
+  values.WBL = { key: 'WBL', value: share === null ? null : share * 100, unit: '%', ...(wblMissing ? { missing: wblMissing } : !lateral ? { missing: lateralMissing } : {}) };
   const span = (key: 'femurLength' | 'tibiaLength' | 'limbLength', a: Point | null, b: Point | null, missing: Missing | undefined) => {
     values[key] = { key, value: a && b ? length(sub(b, a)) : null, unit: unitName, ...(missing ? { missing } : {}) };
   };
-  span('femurLength', H, K, needs(['femoralHeadContour', H], ['kneeCentre', K]));
-  span('tibiaLength', K, A, needs(['kneeCentre', K], ['ankleCentre', A]));
+  span('femurLength', H, Kf, needs(['femoralHeadContour', H], ['kneeCentre', Kf]));
+  span('tibiaLength', Kt, A, needs(['kneeCentre', Kt], ['ankleCentre', A]));
   span('limbLength', H, A, needs(['femoralHeadContour', H], ['ankleCentre', A]));
-  const foot = H && K && A ? (() => { const d = unit(sub(A, H)); return d ? add(H, scale(d, dot(sub(K, H), d))) : null; })() : null;
+  const foot = H && Kt && A ? (() => { const d = unit(sub(A, H)); return d ? add(H, scale(d, dot(sub(Kt, H), d))) : null; })() : null;
   const swapped = lateral ? PAIRS.flatMap(([medial, lateralName]) => {
     const m = at(medial), l = at(lateralName);
     return m && l && dot(sub(l, m), lateral) < 0 ? [medial, lateralName] : [];
@@ -170,7 +209,7 @@ export function measureLeg(input: LegInput): Leg {
   const line = (l: [Point, Point] | null): [Point, Point] | null => l ? [toImage(l[0]), toImage(l[1])] : null;
   return {
     hip: head ? { centre: toImage(head.centre), radius: head.radius, residual: head.residual } : null,
-    knee: image(K), ankle: image(A), trochanter: image(GT), femoralLine: line(condyles), tibialLine: line(plateau), plafondLine: line(plafond),
+    knee: image(Kf), tibialKnee: image(Kt), ankle: image(A), trochanter: image(GT), femoralLine: line(condyles), tibialLine: line(plateau), plafondLine: line(plafond),
     femoralShaft: line(femoralShaft), tibialShaft: line(tibialShaft), madFoot: image(foot), wblPoint: image(wbl), jointOffsetMm, values, swapped, together: [...together],
     headFitPoor: Boolean(head && head.residual > 0.02 * head.radius), unit: unitName,
   };

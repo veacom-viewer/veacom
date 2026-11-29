@@ -8,16 +8,18 @@
 // `no_strategy_within_limits` with `recommendedId: null` when nothing meets the guardrails, and runs deterministic
 // Monte Carlo landmark perturbation when `sigmaMm` is supplied to quantify strategy stability and post-op uncertainty.
 import { coras, type Cora } from './analysis';
+import type { TibialCortexSnap } from './cortexSnap';
 import type { LandmarkName } from './landmarks';
-import { type Landmarks, type Leg, type LegInput, measureLeg, toImage, toPlane } from './measure';
+import { type KneeCentreConvention, type Landmarks, type Leg, type LegInput, measureLeg, toImage, toPlane } from './measure';
 import { NORMALS } from './normals';
 import {
   coraCut, fragmentFor, type MultiSimulation, type Osteotomy, simulateMany, solveAngleMany, type Target,
 } from './osteotomy';
 import {
   AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, type AutoPlanLimits, type AutoPlanRules, DEFAULT_AUTOPLAN_LIMITS,
-  DEFAULT_AUTOPLAN_RULES, KNEE_CENTRE_CONVENTION, type KneeCentreConventionSpec, ORIGIN_STRATEGY_ORDER,
-  PLATEAU_WIDTH_DEFINITION, type PlateauWidthSpec, WBL_PRESETS, WBL_PRESET_SPECS,
+  DEFAULT_AUTOPLAN_RULES, KNEE_CENTRE_CONVENTION, KNEE_CENTRE_CONVENTIONS, kneeCentreConventionSpec,
+  type KneeCentreConventionSpec, ORIGIN_STRATEGY_ORDER, PLATEAU_WIDTH_DEFINITION, type PlateauWidthSpec, WBL_PRESETS,
+  WBL_PRESET_SPECS,
 } from './autoplanRules';
 import {
   acrossAxis, add, distance, dot, midpoint, type Point, pointToSegment, rotate, scale, signedAngle, sub, unit,
@@ -25,8 +27,10 @@ import {
 
 export {
   AUTOPLAN_RULE_SPECS, AUTOPLAN_RULES_VERSION, DEFAULT_AUTOPLAN_LIMITS, DEFAULT_AUTOPLAN_RULES,
-  KNEE_CENTRE_CONVENTION, ORIGIN_STRATEGY_ORDER, PLATEAU_WIDTH_DEFINITION, WBL_PRESETS, WBL_PRESET_SPECS,
-  type AutoPlanLimits, type AutoPlanRules, type KneeCentreConventionSpec, type PlateauWidthSpec,
+  KNEE_CENTRE_CONVENTION, KNEE_CENTRE_CONVENTIONS, kneeCentreConventionSpec, ORIGIN_STRATEGY_ORDER,
+  PLATEAU_WIDTH_DEFINITION, WBL_PRESETS, WBL_PRESET_SPECS,
+  type AutoPlanLimits, type AutoPlanRules, type KneeCentreConvention, type KneeCentreConventionSpec,
+  type PlateauWidthSpec, type TibialCortexSnap,
 };
 
 export type StrategyId = 'hto' | 'dfo' | 'dlo' | 'cora_femur' | 'cora_tibia';
@@ -92,6 +96,10 @@ export interface AutoPlanOptions {
   limits?: Partial<AutoPlanLimits>;
   /** Full rule overrides (takes precedence over defaults, overridden by `limits` when both are passed). */
   rules?: Partial<AutoPlanRules>;
+  /** Knee-centre convention for mechanical axes and HKA (default `'two_point'`). */
+  kneeCentreConvention?: KneeCentreConvention;
+  /** Optional film-snapped medial and outer lateral tibial cortices for HTO cut width (`wedgeApproximate` stays true). */
+  tibialCortices?: TibialCortexSnap;
 }
 
 export interface StrategyCandidate {
@@ -291,8 +299,9 @@ function shaftBendEvidence(
   if (coraTurnSign === 0) return 'straight';
 
   if (bone === 'tibia') {
-    if (!leg.tibialShaft || !leg.knee || !leg.ankle) return 'absent';
-    const K = toPlane(leg.knee, mm);
+    const kneeImg = leg.tibialKnee ?? leg.knee;
+    if (!leg.tibialShaft || !kneeImg || !leg.ankle) return 'absent';
+    const K = toPlane(kneeImg, mm);
     const A = toPlane(leg.ankle, mm);
     const C = toPlane(cora.point, mm);
     const s0 = toPlane(leg.tibialShaft[0], mm);
@@ -454,7 +463,7 @@ function metaphysealFrame(
   rules: AutoPlanRules,
 ): { top: Point; bottom: Point; axis: Point; lateral: Point; boneLen: number; jointWidth: number; k: number } | null {
   const mm = input.mmPerPixel;
-  const topImg = bone === 'femur' ? leg.hip?.centre : leg.knee;
+  const topImg = bone === 'femur' ? leg.hip?.centre : (leg.tibialKnee ?? leg.knee);
   const bottomImg = bone === 'femur' ? leg.knee : leg.ankle;
   const jointLine = bone === 'femur' ? leg.femoralLine : leg.tibialLine;
   if (!topImg || !bottomImg || !jointLine || !input.lateral) return null;
@@ -476,6 +485,7 @@ function buildTibialCut(
   input: LegInput,
   direction: 'valgus' | 'varus',
   rules: AutoPlanRules,
+  tibialCortices?: TibialCortexSnap,
 ): Osteotomy | null {
   const frame = metaphysealFrame('tibia', leg, input, rules);
   if (!frame || !leg.tibialLine) return null;
@@ -486,12 +496,23 @@ function buildTibialCut(
   const plateauMid = midpoint(medialEdge, lateralEdge);
   const openSpan = frame.jointWidth * rules.tibiaOpenSpanRatio;
   const hingeOuterSpan = frame.jointWidth * rules.tibiaHingeSpanRatio;
-  const hingeInset = Math.min(rules.hingeInsetMm * frame.k, hingeOuterSpan * rules.hingeInsetMaxRatio);
+  const hingeInsetDefault = Math.min(rules.hingeInsetMm * frame.k, hingeOuterSpan * rules.hingeInsetMaxRatio);
   const medialDrop = Math.min(rules.tibiaMedialDropMm * frame.k, frame.boneLen * rules.cortexDropMaxBoneRatio);
   const lateralDrop = Math.min(rules.tibiaLateralDropMm * frame.k, frame.boneLen * rules.tibiaHingeDropMaxBoneRatio);
 
-  const medialCortex = add(add(plateauMid, scale(frame.lateral, -openSpan)), scale(frame.axis, medialDrop));
-  const lateralHinge = add(add(plateauMid, scale(frame.lateral, hingeOuterSpan - hingeInset)), scale(frame.axis, lateralDrop));
+  let medialCortex = add(add(plateauMid, scale(frame.lateral, -openSpan)), scale(frame.axis, medialDrop));
+  let lateralHinge = add(add(plateauMid, scale(frame.lateral, hingeOuterSpan - hingeInsetDefault)), scale(frame.axis, lateralDrop));
+
+  if (tibialCortices && tibialCortices.medial.every(Number.isFinite) && tibialCortices.lateral.every(Number.isFinite)) {
+    const snappedMed = toPlane(tibialCortices.medial, mm);
+    const snappedLatOuter = toPlane(tibialCortices.lateral, mm);
+    const spanAcross = dot(sub(snappedLatOuter, snappedMed), frame.lateral);
+    if (spanAcross > 10 * frame.k) {
+      const hingeInset = Math.min(rules.hingeInsetMm * frame.k, spanAcross * rules.hingeInsetMaxRatio);
+      medialCortex = snappedMed;
+      lateralHinge = sub(snappedLatOuter, scale(frame.lateral, hingeInset));
+    }
+  }
   const cut: [Point, Point] = [toImage(medialCortex, mm), toImage(lateralHinge, mm)];
   const hinge = cut[1];
   const fragment = fragmentFor(cut, 'tibia', leg, mm);
@@ -682,6 +703,7 @@ function runCorePlan(
   uncheckedSet: ReadonlySet<LandmarkName>,
   limits: AutoPlanLimits,
   rules: AutoPlanRules,
+  tibialCortices?: TibialCortexSnap,
 ): CorePlan {
   const jloBefore = kneeJointLineObliquity(leg, input.mmPerPixel, input.lateral);
   const targetWblPoint = targetWblPointOnPlateau(leg, input.mmPerPixel, input.lateral, requestedWbl, rules.plateauRimExtensionSpanRatio);
@@ -836,8 +858,16 @@ function runCorePlan(
     });
   }
 
+  if (tibialCortices && (tibialCortices.snappedMedial || tibialCortices.snappedLateral)) {
+    const sides = [tibialCortices.snappedMedial ? 'medial wedge end' : '', tibialCortices.snappedLateral ? 'lateral hinge side' : ''].filter(Boolean).join(' and ');
+    why.push({
+      rule: 'tibial_cortex_snap',
+      summary: `Tibial cut snapped to film cortex on ${sides}; wedge height remains marked approximate until cortices are verified.`,
+    });
+  }
+
   // 1. Single Tibial Osteotomy (HTO)
-  const htoBase = buildTibialCut(leg, input, correctionDirection, rules);
+  const htoBase = buildTibialCut(leg, input, correctionDirection, rules, tibialCortices);
   if (htoBase) {
     const solved = solveAngleMany(input, leg, [htoBase], 0, wblTarget);
     if (solved) {
@@ -1096,6 +1126,7 @@ function runStabilityMonteCarlo(
   uncheckedSet: ReadonlySet<LandmarkName>,
   limits: AutoPlanLimits,
   rules: AutoPlanRules,
+  tibialCortices?: TibialCortexSnap,
 ): { stability: DecisionStability; postSigmaByStrategy: Partial<Record<StrategyId, CandidateSigma>> } | null {
   if (!input.mmPerPixel || !hasUsableSigma(sigmaMm, input.points)) return null;
   const [sx, sy] = input.mmPerPixel;
@@ -1124,7 +1155,7 @@ function runStabilityMonteCarlo(
     };
     const pLeg = measureLeg(pInput);
     const pCora = coras(pLeg, pInput.mmPerPixel, pInput.lateral);
-    const pPlan = runCorePlan(pInput, pLeg, pCora, requestedWbl, compensateJlca, uncheckedSet, limits, rules);
+    const pPlan = runCorePlan(pInput, pLeg, pCora, requestedWbl, compensateJlca, uncheckedSet, limits, rules, tibialCortices);
     const outcome: DecisionOutcome = pPlan.recommendedId
       ?? (pPlan.status === 'aligned' ? 'aligned'
         : pPlan.status === 'at_target' ? 'at_target'
@@ -1233,19 +1264,22 @@ export function autoPlanOsteotomy(
     jloMax: rules.jloMax,
     maxSingleAngle: rules.maxSingleAngle,
   };
-  const requestedWbl = options.targetWblPercent ?? defaultTargetWbl(leg, rules);
-  const compensateJlca = Boolean(options.compensateJlca);
-  const uncheckedSet = new Set<LandmarkName>(options.uncheckedLandmarks ?? []);
+  const convention: KneeCentreConvention = options.kneeCentreConvention ?? input.kneeCentreConvention ?? 'two_point';
   const effectiveInput: LegInput = {
     ...input,
     plateauRimExtensionSpanRatio: rules.plateauRimExtensionSpanRatio,
+    kneeCentreConvention: convention,
   };
-  const effectiveLeg = (input.plateauRimExtensionSpanRatio ?? 0) === rules.plateauRimExtensionSpanRatio
-    ? leg
-    : measureLeg(effectiveInput);
+  const needsRemeasure = (input.plateauRimExtensionSpanRatio ?? 0) !== rules.plateauRimExtensionSpanRatio
+    || (input.kneeCentreConvention ?? 'two_point') !== convention;
+  const effectiveLeg = needsRemeasure ? measureLeg(effectiveInput) : leg;
+  const effectiveCora = needsRemeasure ? coras(effectiveLeg, effectiveInput.mmPerPixel, effectiveInput.lateral) : cora;
+  const requestedWbl = options.targetWblPercent ?? defaultTargetWbl(effectiveLeg, rules);
+  const compensateJlca = Boolean(options.compensateJlca);
+  const uncheckedSet = new Set<LandmarkName>(options.uncheckedLandmarks ?? []);
   const metricSigma = propagateMetricSigma(effectiveInput, options.sigmaMm);
 
-  const core = runCorePlan(effectiveInput, effectiveLeg, cora, requestedWbl, compensateJlca, uncheckedSet, limits, rules);
+  const core = runCorePlan(effectiveInput, effectiveLeg, effectiveCora, requestedWbl, compensateJlca, uncheckedSet, limits, rules, options.tibialCortices);
 
   let stability: DecisionStability | null = null;
   let borderline = false;
@@ -1256,7 +1290,7 @@ export function autoPlanOsteotomy(
       ?? (core.status === 'aligned' ? 'aligned'
         : core.status === 'at_target' ? 'at_target'
           : 'no_strategy_within_limits');
-    const mc = runStabilityMonteCarlo(input, options.sigmaMm, baseOutcome, requestedWbl, compensateJlca, uncheckedSet, limits, rules);
+    const mc = runStabilityMonteCarlo(effectiveInput, options.sigmaMm, baseOutcome, requestedWbl, compensateJlca, uncheckedSet, limits, rules, options.tibialCortices);
     if (mc) {
       stability = mc.stability;
       for (const cand of core.candidates) {
@@ -1285,7 +1319,7 @@ export function autoPlanOsteotomy(
     originUncheckedLandmarks: core.originUncheckedLandmarks,
     targetWblPercent: core.targetWblPercent,
     plateauWidthDefinition: PLATEAU_WIDTH_DEFINITION,
-    kneeCentreConvention: KNEE_CENTRE_CONVENTION,
+    kneeCentreConvention: kneeCentreConventionSpec(convention),
     targetWblPoint: core.targetWblPoint,
     jlcaReductionDeg: core.jlcaReductionDeg,
     jlcaWarningDeg: core.jlcaWarningDeg,

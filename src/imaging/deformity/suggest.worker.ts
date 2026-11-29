@@ -7,6 +7,7 @@ import runtimeBinary from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 import type { PixelArray } from '../../model';
 import { ownScript } from '../../web/trusted-types';
 import { CROP_KINDS, CROP_TYPE_ID, STAGE_A, STAGE_B, cropCentre, decodeStageA, readStageB, sampleCrop, stageACanvas, windowed, type Anchors, type ChannelPoint, type Channel, type ImageLeg } from './suggest';
+import { snapTibialCutCortices, type TibialCortexSnap } from './cortexSnap';
 import { POSE_V3, POSE_V3_SHIFTS_MM, averagePoseV3Outputs, samplePoseKneeCrops5, type RawPoseV3 } from './poseV3';
 
 export interface SuggestRequest {
@@ -17,7 +18,7 @@ export interface SuggestRequest {
   film: { pixels: PixelArray; columns: number; rows: number; mm: [number, number]; invert: boolean };
   leg: ImageLeg;
 }
-export type SuggestReply = { id: number; ok: true; anchors: Record<ImageLeg, Anchors>; channels: Partial<Record<Channel, ChannelPoint>>; pose?: RawPoseV3; threads: number;
+export type SuggestReply = { id: number; ok: true; anchors: Record<ImageLeg, Anchors>; channels: Partial<Record<Channel, ChannelPoint>>; pose?: RawPoseV3; tibialCortices?: TibialCortexSnap; threads: number;
   timings: { window: number; stageA: number; crops: number; stageB: number; poseV3?: number } } | { id: number; ok: false; error: string };
 
 // The browser build requires Trusted Types in Workers too: onnxruntime starts its threads from its own script, on this site.
@@ -86,12 +87,31 @@ async function suggest(request: SuggestRequest): Promise<SuggestReply> {
       poseTime = lap();
     }
   }
+  let tibialCortices: TibialCortexSnap | undefined;
+  const plateauMed = channels.tibialPlateauMedial?.point;
+  const plateauLat = channels.tibialPlateauLateral?.point;
+  const anklePt = channels.ankleCentre?.point;
+  if (plateauMed && plateauLat && anklePt) {
+    const snapped = snapTibialCutCortices({
+      pixels,
+      columns,
+      rows,
+      mmPerPixel: mm,
+      invert,
+      plateauMedial: plateauMed,
+      plateauLateral: plateauLat,
+      ankle: anklePt,
+      lateral: mirror ? [1, 0] : [-1, 0],
+    });
+    if (snapped) tibialCortices = snapped;
+  }
   return {
     id: request.id,
     ok: true,
     anchors: legs,
     channels,
     ...(pose ? { pose } : {}),
+    ...(tibialCortices ? { tibialCortices } : {}),
     threads: ort.env.wasm.numThreads ?? 1,
     timings: { window, stageA, crops: cropTime, stageB: stageBTime, ...(poseTime !== undefined ? { poseV3: poseTime } : {}) },
   };

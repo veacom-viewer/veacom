@@ -5,7 +5,8 @@ import type { Series, Vec3, ViewState } from '../model';
 import { indexToWorld, screenMapping, sub, worldToIndex, worldToScreen, type ScreenMapping } from '../imaging/geometry';
 import { millimetresPerPixel, projectionOf } from '../imaging/radiograph';
 import { coras, malalignmentTest, type Cora, type Step } from '../imaging/deformity/analysis';
-import { lateralOnImage, measureLeg, toImage, type Leg, type LegInput, type Value } from '../imaging/deformity/measure';
+import type { TibialCortexSnap } from '../imaging/deformity/cortexSnap';
+import { lateralOnImage, measureLeg, toImage, type KneeCentreConvention, type Leg, type LegInput, type Value } from '../imaging/deformity/measure';
 import {
   clipFragmentProximal, coraCut, fragmentFor, insertFragmentVertex, MAX_OSTEOTOMIES, moved, paleyRule,
   removeFragmentVertex, simulateMany, type CutSimulation, type MultiSimulation, type Osteotomy,
@@ -56,6 +57,7 @@ export function planView(film: FilmPlans, series: Series, plan: LegPlan = active
     mmPerPixel: mm,
     lateral,
     ...(plateauRimExtensionSpanRatio > 0 ? { plateauRimExtensionSpanRatio } : {}),
+    ...(plan.kneeCentreConvention ? { kneeCentreConvention: plan.kneeCentreConvention } : {}),
   };
   const leg = measureLeg(input);
   const cora = coras(leg, mm, lateral);
@@ -188,10 +190,11 @@ export function withSuggestions(
   unchecked: readonly LandmarkName[],
   sigmaMm?: Partial<Record<LandmarkName, readonly [number, number]>>,
   pose?: KneePoseV3,
+  tibialCortices?: TibialCortexSnap,
 ): FilmPlans {
   const plan = activePlan(film);
   const names = LANDMARKS.filter(name => points[name]?.length && !isPlaced(plan, name));
-  if (!names.length) return pose ? withPlan(film, { ...plan, pose }) : film;
+  if (!names.length) return pose || tibialCortices ? withPlan(film, { ...plan, ...(pose ? { pose } : {}), ...(tibialCortices ? { tibialCortices } : {}) }) : film;
   const origin = { ...plan.origin };
   for (const name of names) origin[name] = { ...origin[name], shown: true };
   const marked = names.filter(name => unchecked.includes(name));
@@ -205,8 +208,17 @@ export function withSuggestions(
       ...(keptSigma && Object.keys(keptSigma).length ? { sigmaMm: keptSigma } : {}),
     },
     ...(pose ? { pose } : {}),
+    ...(tibialCortices ? { tibialCortices } : {}),
     origin,
   });
+}
+
+/** Switches the active plan's knee-centre convention (`two_point` is the default and stored as undefined). */
+export function setKneeCentreConvention(film: FilmPlans, convention: KneeCentreConvention): FilmPlans {
+  const plan = activePlan(film);
+  const current = plan.kneeCentreConvention ?? 'two_point';
+  if (current === convention) return film;
+  return withPlan(film, { ...plan, kneeCentreConvention: convention === 'two_point' ? undefined : convention });
 }
 
 /** The reader accepts suggestions as they are (one landmark, or all): they become the plan's landmarks, from the model. */
@@ -242,17 +254,40 @@ const CONDYLES = ['femoralCondyleMedial', 'femoralCondyleLateral'] as const, PLA
 const FEMORAL_SHAFT = ['femoralShaftProximal', 'femoralShaftDistal'] as const, PLAFOND = ['plafondMedial', 'plafondLateral'] as const;
 export const MEASURED_FROM: Record<Value['key'] | 'subluxation' | 'coraFemur' | 'coraTibia', readonly LandmarkName[]> = {
   mLPFA: [HEAD, KNEE, 'greaterTrochanterTip'], mLDFA: [HEAD, KNEE, ...CONDYLES], aLDFA: [...FEMORAL_SHAFT, ...CONDYLES],
-  MPTA: [KNEE, ANKLE, ...PLATEAU], LDTA: [KNEE, ANKLE, ...PLAFOND], JLCA: [...CONDYLES, ...PLATEAU], AMA: [HEAD, KNEE, ...FEMORAL_SHAFT],
-  HKA: [HEAD, KNEE, ANKLE], MAD: [HEAD, KNEE, ANKLE], WBL: [HEAD, ANKLE, ...PLATEAU],
-  femurLength: [HEAD, KNEE], tibiaLength: [KNEE, ANKLE], limbLength: [HEAD, ANKLE], subluxation: [...CONDYLES, ...PLATEAU, ...LEG_AXIS],
-  coraFemur: [HEAD, KNEE, ANKLE, 'greaterTrochanterTip', ...CONDYLES], coraTibia: [HEAD, KNEE, ANKLE, ...PLATEAU, ...PLAFOND],
+  MPTA: [ANKLE, ...PLATEAU], LDTA: [ANKLE, ...PLATEAU, ...PLAFOND], JLCA: [...CONDYLES, ...PLATEAU], AMA: [HEAD, KNEE, ...FEMORAL_SHAFT],
+  HKA: [HEAD, KNEE, ANKLE, ...PLATEAU], MAD: [HEAD, ANKLE, ...PLATEAU], WBL: [HEAD, ANKLE, ...PLATEAU],
+  femurLength: [HEAD, KNEE], tibiaLength: [ANKLE, ...PLATEAU], limbLength: [HEAD, ANKLE], subluxation: [...CONDYLES, ...PLATEAU, ...LEG_AXIS],
+  coraFemur: [HEAD, KNEE, ANKLE, 'greaterTrochanterTip', ...CONDYLES], coraTibia: [HEAD, ANKLE, ...PLATEAU, ...PLAFOND],
 };
+
+/** The landmarks each value, step and CORA actually depends on for `plan`'s active convention and placed landmarks. */
+function measuredLandmarksFor(plan: LegPlan, key: keyof typeof MEASURED_FROM): readonly LandmarkName[] {
+  const conv = plan.kneeCentreConvention ?? 'two_point';
+  const hasPlateau = Boolean(plan.points.tibialPlateauMedial?.length && plan.points.tibialPlateauLateral?.length);
+  const femurUsesPlateau = conv === 'plateau_midpoint' && hasPlateau;
+  const tibiaUsesKnee = conv === 'intercondylar_notch_top' || !hasPlateau;
+  if (key === 'mLPFA') return femurUsesPlateau ? [HEAD, ...PLATEAU, 'greaterTrochanterTip'] : MEASURED_FROM.mLPFA;
+  if (key === 'mLDFA') return femurUsesPlateau ? [HEAD, ...PLATEAU, ...CONDYLES] : MEASURED_FROM.mLDFA;
+  if (key === 'AMA') return femurUsesPlateau ? [HEAD, ...PLATEAU, ...FEMORAL_SHAFT] : MEASURED_FROM.AMA;
+  if (key === 'femurLength') return femurUsesPlateau ? [HEAD, ...PLATEAU] : MEASURED_FROM.femurLength;
+  if (key === 'coraFemur') return femurUsesPlateau ? [HEAD, ...PLATEAU, ANKLE, 'greaterTrochanterTip', ...CONDYLES] : MEASURED_FROM.coraFemur;
+  if (key === 'MPTA') return tibiaUsesKnee ? [KNEE, ANKLE, ...PLATEAU] : MEASURED_FROM.MPTA;
+  if (key === 'LDTA') return tibiaUsesKnee ? [KNEE, ANKLE, ...PLAFOND] : MEASURED_FROM.LDTA;
+  if (key === 'MAD') return tibiaUsesKnee ? [HEAD, KNEE, ANKLE] : MEASURED_FROM.MAD;
+  if (key === 'tibiaLength') return tibiaUsesKnee ? [KNEE, ANKLE] : MEASURED_FROM.tibiaLength;
+  if (key === 'coraTibia') return tibiaUsesKnee ? [HEAD, KNEE, ANKLE, ...PLATEAU, ...PLAFOND] : MEASURED_FROM.coraTibia;
+  if (key === 'HKA') {
+    if (femurUsesPlateau) return [HEAD, ANKLE, ...PLATEAU];
+    return tibiaUsesKnee ? [HEAD, KNEE, ANKLE] : MEASURED_FROM.HKA;
+  }
+  return MEASURED_FROM[key];
+}
 
 /** The values (and CORAs) measured from a landmark that is still the model's unchecked suggestion as it was: each is
  * marked beside it, in the panel and the report, until the reader moves or places that landmark. */
 export function fromUnchecked(plan: LegPlan): Set<keyof typeof MEASURED_FROM> {
   const keys = Object.keys(MEASURED_FROM) as Array<keyof typeof MEASURED_FROM>;
-  return new Set(keys.filter(key => MEASURED_FROM[key].some(name => uncheckedAsSuggested(plan, name))));
+  return new Set(keys.filter(key => measuredLandmarksFor(plan, key).some(name => uncheckedAsSuggested(plan, name))));
 }
 
 /** Drops model uncertainty for `name` once the reader places or moves it manually. */
@@ -262,6 +297,11 @@ function withoutSigma(plan: LegPlan, name: LandmarkName): LegPlan['sigmaMm'] {
   return Object.keys(rest).length ? rest : undefined;
 }
 
+const TIBIAL_SNAP_LANDMARKS: ReadonlySet<LandmarkName> = new Set(['tibialPlateauMedial', 'tibialPlateauLateral', 'ankleCentre']);
+function withoutTibialCortices(plan: LegPlan, name: LandmarkName): TibialCortexSnap | undefined {
+  return TIBIAL_SNAP_LANDMARKS.has(name) ? undefined : plan.tibialCortices;
+}
+
 /** A dragged suggestion, let go: the reader's landmark, the dragged point moved and the landmark's other points (the
  * head's outline) accepted as they were. */
 export function settleMoved(film: FilmPlans, name: LandmarkName, index: number): FilmPlans {
@@ -269,7 +309,8 @@ export function settleMoved(film: FilmPlans, name: LandmarkName, index: number):
   if (index >= provenance.length || accepted === film) return film;
   provenance[index] = 'moved';
   const sigmaMm = withoutSigma(plan, name);
-  return withPlan(accepted, { ...plan, provenance: { ...plan.provenance, [name]: provenance }, ...(sigmaMm ? { sigmaMm } : { sigmaMm: undefined }) });
+  const tibialCortices = withoutTibialCortices(plan, name);
+  return withPlan(accepted, { ...plan, provenance: { ...plan.provenance, [name]: provenance }, sigmaMm, tibialCortices });
 }
 
 /** A suggested point put back on plan `planId` (active or not), as a drag that did not finish leaves it. */
@@ -446,7 +487,8 @@ export function place(film: FilmPlans, placing: Placing, point: Point, series: S
     const { [name]: _replaced, ...others } = plan.origin ?? {};
     const origin = Object.keys(entry).length ? { ...others, [name]: entry } : others;
     const sigmaMm = withoutSigma(plan, name);
-    const next = withoutSuggestion({ ...plan, points: { ...plan.points, [name]: points }, provenance: { ...plan.provenance, [name]: provenance }, origin, sigmaMm }, name);
+    const tibialCortices = withoutTibialCortices(plan, name);
+    const next = withoutSuggestion({ ...plan, points: { ...plan.points, [name]: points }, provenance: { ...plan.provenance, [name]: provenance }, origin, sigmaMm, tibialCortices }, name);
     // The head's outline takes points until it has three; clicked again later, it takes more.
     const stay = contour && points.length < CONTOUR_MINIMUM;
     const following = stay ? name : nextLandmark(next, name);
@@ -504,7 +546,8 @@ export function moveHandle(film: FilmPlans, handle: Handle, point: Point): FilmP
     if (handle.index >= points.length) return film;
     points[handle.index] = point; provenance[handle.index] = 'moved';
     const sigmaMm = withoutSigma(plan, handle.name);
-    return withPlan(film, { ...plan, points: { ...plan.points, [handle.name]: points }, provenance: { ...plan.provenance, [handle.name]: provenance }, sigmaMm });
+    const tibialCortices = withoutTibialCortices(plan, handle.name);
+    return withPlan(film, { ...plan, points: { ...plan.points, [handle.name]: points }, provenance: { ...plan.provenance, [handle.name]: provenance }, sigmaMm, tibialCortices });
   }
   if (handle.kind === 'marker') {
     if (!film.marker || handle.index >= film.marker.points.length) return film;

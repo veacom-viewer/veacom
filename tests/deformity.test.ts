@@ -63,7 +63,7 @@ describe('the alignment of a leg', () => {
     assertClose(v.JLCA.value, Math.atan(2 / 40) / deg, 9); // lateral end lower: converging medially, positive
     assertClose(v.HKA.value, 0, 9); assertClose(v.MAD.value, 0, 9);
     assertClose(v.WBL.value, 50, 9); // x = 0 is halfway along the plateau
-    assertClose(v.femurLength.value, 400, 9); assertClose(v.tibiaLength.value, 400, 9); assertClose(v.limbLength.value, 800, 9);
+    assertClose(v.femurLength.value, 400, 9); assertClose(v.tibiaLength.value, 385, 9); assertClose(v.limbLength.value, 800, 9);
     assert.equal(v.MPTA.verdict, 'high');
     assert.equal(v.mLDFA.verdict, 'normal');
     assert.deepEqual(leg.swapped, []);
@@ -73,11 +73,47 @@ describe('the alignment of a leg', () => {
     const input = straight();
     input.points = { ...input.points, ankleCentre: [[40, 800]] };
     const v = measureLeg(input).values;
-    assertClose(v.HKA.value, Math.atan(40 / 400) / deg, 9); // 5.71° varus
-    assertClose(v.MAD.value, 40 * 400 / Math.hypot(40, 800), 9); // |H→A × H→K| / |H→A| = 19.98 mm medial
+    assertClose(v.HKA.value, Math.atan(40 / 385) / deg, 9); // 5.93° varus (two-point tibial axis from plateau midpoint y=415)
+    assertClose(v.MAD.value, 40 * 415 / Math.hypot(40, 800), 9); // |H→A × H→Kt| / |H→A| = 20.72 mm medial
     assert.equal(v.MAD.verdict, 'high');
-    // The tibial axis (40, 400) against the medial plateau (40, −2).
-    assertClose(v.MPTA.value, Math.acos((40 * 40 - 400 * 2) / (Math.hypot(40, 400) * Math.hypot(40, 2))) / deg, 9);
+    // The tibial axis (40, 385) against the medial plateau (40, −2).
+    assertClose(v.MPTA.value, Math.acos((40 * 40 - 385 * 2) / (Math.hypot(40, 385) * Math.hypot(40, 2))) / deg, 9);
+  });
+
+  it('supports two_point, plateau_midpoint and intercondylar_notch_top knee-centre conventions', () => {
+    const input = straight();
+    // Shift tibial plateau 6 mm lateral (-x) of the notch top (0, 400) so all three conventions diverge clearly.
+    input.points = {
+      ...input.points,
+      tibialPlateauMedial: [[14, 415]],
+      tibialPlateauLateral: [[-26, 415]],
+    };
+    const twoPoint = measureLeg({ ...input, kneeCentreConvention: 'two_point' });
+    const plateauMid = measureLeg({ ...input, kneeCentreConvention: 'plateau_midpoint' });
+    const notchTop = measureLeg({ ...input, kneeCentreConvention: 'intercondylar_notch_top' });
+
+    // two_point: femoral axis to notch (0, 400) -> mLDFA 90°; tibial axis from plateau mid (-6, 415) to (0, 800).
+    assert.deepEqual(twoPoint.knee, [0, 400]);
+    assert.deepEqual(twoPoint.tibialKnee, [-6, 415]);
+    assertClose(twoPoint.values.mLDFA.value, 90, 9);
+    assertClose(twoPoint.values.HKA.value, Math.atan(6 / 385) / deg, 9);
+    assertClose(twoPoint.values.MPTA.value, 90 - Math.atan(6 / 385) / deg, 9);
+    assertClose(twoPoint.values.MAD.value, 6, 9);
+
+    // plateau_midpoint: both axes meet at (-6, 415); lateral knee puts the femur in varus (mLDFA > 90°).
+    assert.deepEqual(plateauMid.knee, [-6, 415]);
+    assert.deepEqual(plateauMid.tibialKnee, [-6, 415]);
+    assertClose(plateauMid.values.mLDFA.value, 90 + Math.atan(6 / 415) / deg, 9);
+    assertClose(plateauMid.values.HKA.value, (Math.atan(6 / 415) + Math.atan(6 / 385)) / deg, 9);
+    assertClose(plateauMid.values.MPTA.value, twoPoint.values.MPTA.value!, 9);
+
+    // intercondylar_notch_top: both axes meet at (0, 400).
+    assert.deepEqual(notchTop.knee, [0, 400]);
+    assert.deepEqual(notchTop.tibialKnee, [0, 400]);
+    assertClose(notchTop.values.mLDFA.value, 90, 9);
+    assertClose(notchTop.values.HKA.value, 0, 9);
+    assertClose(notchTop.values.MPTA.value, 90, 9);
+    assertClose(notchTop.values.tibiaLength.value, 400, 9);
   });
 
   it('keeps every angle and its sign on a mirrored film, and for the left leg', () => {
@@ -167,9 +203,9 @@ describe('the malalignment test and the CORA', () => {
   });
 
   it('constructs the tibial CORA from the normal MPTA and LDTA', () => {
-    // A proximal axis at 87° to a level plateau runs 3° medial of straight down; past C = K + 100 (sin 3°, cos 3°) the
-    // shaft runs 1° medial, so the plafond, level, is at 89°. The CORA is C, and the bend 2°.
-    const K: Point = [0, 400], C: Point = [100 * Math.sin(3 * deg), 400 + 100 * Math.cos(3 * deg)];
+    // A proximal axis at 87° to a level plateau leaves the plateau midpoint T = (0, 410) at 3° medial of straight down;
+    // past C = T + 100 (sin 3°, cos 3°) the shaft runs 1° medial, so the plafond, level, is at 89°. The CORA is C, and the bend 2°.
+    const K: Point = [0, 400], T: Point = [0, 410], C: Point = [100 * Math.sin(3 * deg), T[1] + 100 * Math.cos(3 * deg)];
     const A: Point = [C[0] + 300 * Math.sin(1 * deg), C[1] + 300 * Math.cos(1 * deg)];
     const input: LegInput = { side: 'R', mmPerPixel: [1, 1], lateral: [-1, 0], points: {
       femoralHeadContour: [[-20, 0], [0, -20], [20, 0]], kneeCentre: [K], ankleCentre: [A],
@@ -213,8 +249,8 @@ describe('the malalignment test and the CORA', () => {
     const step = (points: LegInput['points']) => malalignmentTest(measureLeg({ ...input, points })).at(-1);
     const noAxis = { step: 'subluxation', result: 'unassessable', missing: { reason: 'axis' } };
     assert.deepEqual(step(joints), noAxis);
-    assert.deepEqual(step({ ...joints, kneeCentre: [[0, 400]], ankleCentre: [[0, 400]] }), noAxis);
-    assert.deepEqual(step({ ...joints, kneeCentre: [[0, 400]], ankleCentre: [[100, 400]] }),
+    assert.deepEqual(step({ ...joints, kneeCentre: [[0, 400]], ankleCentre: [[10, 415]] }), noAxis);
+    assert.deepEqual(step({ ...joints, kneeCentre: [[0, 400]], ankleCentre: [[100, 415]] }),
       { step: 'subluxation', result: 'unassessable', missing: { reason: 'parallel' } });
     assert.deepEqual(step({ ...joints, kneeCentre: [[0, 400]], ankleCentre: [[0, 800]] }),
       { step: 'subluxation', result: 'subluxed' });
@@ -284,7 +320,7 @@ describe('a simulated osteotomy', () => {
 
   it('withholds a simulated correction when the bone runs along the film lateral', () => {
     const input = straight();
-    input.points = { ...input.points, ankleCentre: [[100, 400]] };
+    input.points = { ...input.points, ankleCentre: [[100, 415]] };
     assert.equal(simulate(input, measureLeg(input), plan(input, { shiftLateral: 5 })), null);
   });
 
@@ -356,7 +392,7 @@ describe('a simulated osteotomy', () => {
   // 87°), the distal one the rest of the bend the other way, and a level plafond at the normal LDTA. Built as in the
   // CORA test above.
   const bentTibia = (bend: number, spacing: readonly [number, number] = [1, 1]) => {
-    const K: Point = [0, 400], C: Point = [100 * Math.sin(3 * deg), 400 + 100 * Math.cos(3 * deg)];
+    const K: Point = [0, 400], T: Point = [0, 410], C: Point = [100 * Math.sin(3 * deg), T[1] + 100 * Math.cos(3 * deg)];
     const q: Point = [Math.sin((3 - bend) * deg), Math.cos((3 - bend) * deg)], A: Point = [C[0] + 300 * q[0], C[1] + 300 * q[1]];
     // The plafond at the normal LDTA (89°) to the distal axis, pointing laterally (−x).
     const turnBy = (v: Point, a: number): Point => [v[0] * Math.cos(a) - v[1] * Math.sin(a), v[0] * Math.sin(a) + v[1] * Math.cos(a)];
@@ -375,7 +411,7 @@ describe('a simulated osteotomy', () => {
       const turned = (sign: number) => turnBy(q, sign * degrees * deg);
       const sign = Math.abs(Math.atan2(turned(1)[0], turned(1)[1]) - 3 * deg) < 1e-9 ? 1 : -1;
       const arm = turnBy([A[0] - hinge[0], A[1] - hinge[1]], sign * degrees * deg), moved: Point = [hinge[0] + arm[0], hinge[1] + arm[1]];
-      return Math.abs((moved[0] - K[0]) * p[1] - (moved[1] - K[1]) * p[0]);
+      return Math.abs((moved[0] - T[0]) * p[1] - (moved[1] - T[1]) * p[0]);
     };
     const cutAt = (y: number): Pick<Osteotomy, 'cut'> => ({ cut: [[C[0] + 25, y], [C[0] - 25, y]] });
     // Across the bone towards the lateral cortex, and down it, from the CORA, in mm (the bisector is given on the image).

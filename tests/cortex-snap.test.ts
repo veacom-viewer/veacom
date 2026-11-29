@@ -1,0 +1,228 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { assertClose } from './support';
+import { coras } from '../src/imaging/deformity/analysis';
+import { autoPlanOsteotomy } from '../src/imaging/deformity/autoplan';
+import { CORTEX_SNAP, snapEdge, snapTibialCutCortices } from '../src/imaging/deformity/cortexSnap';
+import { measureLeg, type LegInput } from '../src/imaging/deformity/measure';
+import type { Point } from '../src/imaging/deformity/plane';
+import { setKneeCentreConvention, withSuggestions, place } from '../src/ui/deformityPlan';
+import { activePlan, newPlan, type FilmPlans } from '../src/ui/deformityStore';
+import { MODEL } from '../src/ui/landmarkSuggestions';
+
+const require = createRequire(import.meta.url);
+const { encodePng } = require('../tools/lib/png.cjs') as {
+  encodePng: (img: { width: number; height: number; data: Buffer }) => Buffer;
+};
+
+/**
+ * Builds a synthetic greyscale radiograph of a right tibia (lateral toward -x, axis +y) where bone brightness is high
+ * between `xMedMm` (medial, >0) and `xLatMm` (lateral, <0) relative to `midXpx`, with optional outer skin edge.
+ */
+function makeSyntheticTibiaFilm(opts: {
+  columns: number;
+  rows: number;
+  mm: readonly [number, number];
+  midImg: Point;
+  medialCortexMm: number; // positive distance medial of midImg (i.e. +x for right leg)
+  lateralCortexMm: number; // positive distance lateral of midImg (i.e. -x for right leg)
+  boneLevel?: number;
+  softLevel?: number;
+  skinOffsetMm?: number;
+  skinLevel?: number;
+  invert?: boolean;
+}): Uint16Array {
+  const {
+    columns, rows, mm, midImg, medialCortexMm, lateralCortexMm,
+    boneLevel = 220, softLevel = 60, skinOffsetMm, skinLevel = 15, invert = false,
+  } = opts;
+  const pixels = new Uint16Array(columns * rows);
+  for (let y = 0; y < rows; y++) {
+    for (let x = 0; x < columns; x++) {
+      // Right leg: lateral is -x, so signed xLatMm = -(x - midImg[0]) * mm[0].
+      const xLatMm = -(x - midImg[0]) * mm[0];
+      let val = softLevel;
+      if (xLatMm >= -medialCortexMm && xLatMm <= lateralCortexMm) {
+        val = boneLevel;
+      } else if (skinOffsetMm !== undefined && (xLatMm > lateralCortexMm + skinOffsetMm || xLatMm < -(medialCortexMm + skinOffsetMm))) {
+        val = skinLevel;
+      }
+      pixels[y * columns + x] = invert ? 255 - val : val;
+    }
+  }
+  return pixels;
+}
+
+describe('tibial cortex snap', () => {
+  it('locates bone edges accurately with snapEdge, including inverted MONOCHROME1 and anisotropic pixels', () => {
+    const mm: [number, number] = [0.25, 0.5];
+    const mid: Point = [200, 100];
+    const pixels = makeSyntheticTibiaFilm({
+      columns: 400, rows: 300, mm, midImg: mid, medialCortexMm: 22, lateralCortexMm: 34,
+    });
+    const med = snapEdge(pixels, 400, 300, mid, [0, 1], [-1, 0], mm, 36, -12, -1, 24);
+    const lat = snapEdge(pixels, 400, 300, mid, [0, 1], [-1, 0], mm, 15, 22, 1, 22);
+    assert.ok(med !== null && Math.abs(med - (-22)) < 0.35, `Expected medial edge near -22 mm, got ${med}`);
+    assert.ok(lat !== null && Math.abs(lat - 34) < 0.35, `Expected lateral edge near +34 mm, got ${lat}`);
+
+    // MONOCHROME1 (inverted brightness): inverting during sampling recovers the exact same edge.
+    const invPixels = makeSyntheticTibiaFilm({
+      columns: 400, rows: 300, mm, midImg: mid, medialCortexMm: 22, lateralCortexMm: 34, invert: true,
+    });
+    const latInv = snapEdge(invPixels, 400, 300, mid, [0, 1], [-1, 0], mm, 15, 22, 1, 22, true);
+    assertClose(latInv, lat, 9);
+
+    // Uniform flat image has no brightness fall -> returns null.
+    const flat = new Float32Array(400 * 300).fill(100);
+    assert.equal(snapEdge(flat, 400, 300, mid, [0, 1], [-1, 0], mm, 15, 22, 1, 22), null);
+    // Out-of-bounds search returns null cleanly without throwing.
+    assert.equal(snapEdge(pixels, 400, 300, [10_000, 10_000], [0, 1], [-1, 0], mm, 15, 22, 1, 22), null);
+  });
+
+  it('snaps within guards and falls back to ratio defaults when a candidate edge exceeds the guard', () => {
+    const mm: [number, number] = [0.25, 0.25];
+    const mid: Point = [300, 120];
+    // Plateau span = 44 mm -> ratio defaults: medial = 0.48 * 44 = 21.12 mm, lateral outer = 0.80 * 44 = 35.20 mm.
+    const pm: Point = [mid[0] + 22 / mm[0], mid[1]];
+    const pl: Point = [mid[0] - 22 / mm[0], mid[1]];
+    const ankle: Point = [mid[0], mid[1] + 380 / mm[1]];
+
+    // True cortices inside guards: medial 25 mm (+3.88 mm <= 10), lateral 39 mm (+3.80 mm <= 8).
+    const within = makeSyntheticTibiaFilm({
+      columns: 600, rows: 600, mm, midImg: mid, medialCortexMm: 25, lateralCortexMm: 39,
+    });
+    const snapped = snapTibialCutCortices({
+      pixels: within, columns: 600, rows: 600, mmPerPixel: mm,
+      plateauMedial: pm, plateauLateral: pl, ankle, lateral: [-1, 0],
+    });
+    assert.ok(snapped);
+    assert.equal(snapped.snappedMedial, true);
+    assert.equal(snapped.snappedLateral, true);
+    assert.ok(Math.abs((snapped.medial[0] - mid[0]) * mm[0] - 25) < 0.35);
+    assert.ok(Math.abs((mid[0] - snapped.lateral[0]) * mm[0] - 39) < 0.35);
+
+    // Faint bone with only a distant skin edge 11 mm outside the lateral ratio default (> 8 mm guard):
+    // hinge-side snap must be refused so the ratio default (35.2 mm) stands.
+    const distantEdge = makeSyntheticTibiaFilm({
+      columns: 600, rows: 600, mm, midImg: mid,
+      medialCortexMm: 25, lateralCortexMm: 46, // 46 - 35.2 = 10.8 mm > 8 mm guard
+      boneLevel: 200, softLevel: 60,
+    });
+    const guarded = snapTibialCutCortices({
+      pixels: distantEdge, columns: 600, rows: 600, mmPerPixel: mm,
+      plateauMedial: pm, plateauLateral: pl, ankle, lateral: [-1, 0],
+    });
+    assert.ok(guarded);
+    assert.equal(guarded.snappedMedial, true);
+    assert.equal(guarded.snappedLateral, false);
+    assertClose((mid[0] - guarded.lateral[0]) * mm[0], 44 * 0.8, 4);
+    assert.equal(CORTEX_SNAP.hingeGuardMm, 8);
+    assert.equal(CORTEX_SNAP.openGuardMm, 10);
+  });
+
+  it('wires snapped cortices into autoPlanOsteotomy (keeping wedgeApproximate true) and CLI --film / --no-cortex-snap', () => {
+    const mm: [number, number] = [0.5, 0.5];
+    const mid: Point = [200, 100];
+    // Right leg in varus: hip at (200, 20), notch at (200, 96), plateau mid at (200, 100) with 44 mm span, ankle medial (+x).
+    const input: LegInput = {
+      side: 'R', mmPerPixel: mm, lateral: [-1, 0],
+      points: {
+        femoralHeadContour: [[180, 20], [200, 0], [220, 20]],
+        greaterTrochanterTip: [[120, 20]],
+        kneeCentre: [[200, 96]],
+        femoralCondyleMedial: [[244, 98]],
+        femoralCondyleLateral: [[156, 98]],
+        tibialPlateauMedial: [[244, 100]],
+        tibialPlateauLateral: [[156, 100]],
+        plafondMedial: [[274, 860]],
+        plafondLateral: [[214, 860]],
+        ankleCentre: [[244, 860]],
+      },
+    };
+    const leg = measureLeg(input);
+    const legCora = coras(leg, mm, input.lateral);
+    const basePlan = autoPlanOsteotomy(input, leg, legCora, { targetWblPercent: 62.5 });
+    const baseHto = basePlan.candidates.find(c => c.id === 'hto')!;
+
+    // Synthetic film where bone is wider than ratio default: medial 27 mm, lateral 41 mm (both within guards).
+    const cols = 400, rows = 300;
+    const pixels = makeSyntheticTibiaFilm({
+      columns: cols, rows, mm, midImg: mid, medialCortexMm: 27, lateralCortexMm: 41,
+    });
+    const snapped = snapTibialCutCortices({
+      pixels, columns: cols, rows, mmPerPixel: mm,
+      plateauMedial: input.points.tibialPlateauMedial![0],
+      plateauLateral: input.points.tibialPlateauLateral![0],
+      ankle: input.points.ankleCentre![0],
+      lateral: [-1, 0],
+    })!;
+    assert.equal(snapped.snappedMedial, true);
+    assert.equal(snapped.snappedLateral, true);
+
+    const snappedPlan = autoPlanOsteotomy(input, leg, legCora, { targetWblPercent: 62.5, tibialCortices: snapped });
+    const snappedHto = snappedPlan.candidates.find(c => c.id === 'hto')!;
+    assert.equal(snappedHto.wedgeApproximate, true, 'Height stays marked approximate even when snapped.');
+    assert.equal(snappedHto.cuts[0].wedgeApproximate, true);
+    assert.ok(snappedHto.simulation.cuts[0].boneWidth > baseHto.simulation.cuts[0].boneWidth + 6);
+    assert.ok(snappedPlan.why.some(step => step.rule === 'tibial_cortex_snap'));
+
+    // Round-trip via tools/autoplan-cli.ts with --film PNG, --no-cortex-snap, and --knee-centre.
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'veacom-snap-cli-'));
+    try {
+      const rgba = Buffer.alloc(cols * rows * 4);
+      for (let i = 0; i < cols * rows; i++) {
+        const v = Math.min(255, Math.max(0, pixels[i]));
+        rgba[i * 4] = v; rgba[i * 4 + 1] = v; rgba[i * 4 + 2] = v; rgba[i * 4 + 3] = 255;
+      }
+      const pngPath = path.join(tmpDir, 'tibia.png');
+      fs.writeFileSync(pngPath, encodePng({ width: cols, height: rows, data: rgba }));
+      const cli = path.resolve('tools/autoplan-cli.ts');
+      const payload = JSON.stringify({
+        side: input.side, mmPerPixel: input.mmPerPixel, lateral: input.lateral,
+        points: input.points, options: { targetWblPercent: 62.5 },
+      });
+
+      const withFilm = JSON.parse(execFileSync(process.execPath, [cli, '-', '--film', pngPath], { input: payload, encoding: 'utf8' }));
+      const withFilmOff = JSON.parse(execFileSync(process.execPath, [cli, '-', '--film', pngPath, '--no-cortex-snap'], { input: payload, encoding: 'utf8' }));
+      const withPlateau = JSON.parse(execFileSync(process.execPath, [cli, '-', '--knee-centre', 'plateau_midpoint'], { input: payload, encoding: 'utf8' }));
+
+      assert.equal(withFilm.autoplan.tibialCortexSnap.snappedMedial, true);
+      assert.equal(withFilm.autoplan.tibialCortexSnap.snappedLateral, true);
+      const cliSnappedHto = withFilm.autoplan.candidates.find((c: { id: string }) => c.id === 'hto');
+      const cliOffHto = withFilmOff.autoplan.candidates.find((c: { id: string }) => c.id === 'hto');
+      assert.equal(cliSnappedHto.cuts[0].wedgeHeightApproximate, true);
+      assert.deepEqual(cliSnappedHto.cuts[0].cortexSnapped, { medial: true, lateral: true });
+      assert.equal(withFilmOff.autoplan.tibialCortexSnap, null);
+      assert.ok(cliSnappedHto.cuts[0].boneWidth > cliOffHto.cuts[0].boneWidth + 6);
+      assert.equal(withPlateau.autoplan.kneeCentreConvention.convention, 'plateau_midpoint');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('stores tibialCortices on suggestions, clears them on manual plateau/ankle edits, and toggles knee-centre convention', () => {
+    const plan = newPlan('R');
+    const film: FilmPlans = {
+      seriesId: 's1', frame: 0, sopInstanceUid: '1.2.3', frameNumber: 1,
+      plans: [plan], active: plan.id, marker: null,
+    };
+    const snap = { medial: [220, 170] as Point, lateral: [160, 130] as Point, snappedMedial: true, snappedLateral: true };
+    const suggested = withSuggestions(film, { ankleCentre: [[200, 800]] }, MODEL, [], undefined, undefined, snap);
+    assert.deepEqual(activePlan(suggested).tibialCortices, snap);
+
+    const switched = setKneeCentreConvention(suggested, 'plateau_midpoint');
+    assert.equal(activePlan(switched).kneeCentreConvention, 'plateau_midpoint');
+    const backDefault = setKneeCentreConvention(switched, 'two_point');
+    assert.equal(activePlan(backDefault).kneeCentreConvention, undefined);
+
+    // Manually placing ankleCentre clears stale snapped cortices.
+    const fakeSeries = { dimensions: [400, 900] } as never;
+    const edited = place(backDefault, { film: 'k', kind: 'landmark', name: 'ankleCentre' }, [205, 805], fakeSeries).film;
+    assert.equal(activePlan(edited).tibialCortices, undefined);
+  });
+});

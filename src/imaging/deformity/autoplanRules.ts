@@ -3,7 +3,9 @@
 // with its unit, status ('cited' or 'proposal'), published citation and DOI (when cited), and honest verification
 // record. All physiological guardrails are surgeon-editable in the interface and via the headless CLI JSON.
 
-export const AUTOPLAN_RULES_VERSION = '2026-11-29.v6';
+import type { KneeCentreConvention } from './measure';
+
+export const AUTOPLAN_RULES_VERSION = '2026-11-29.v7';
 
 export type RuleStatus = 'cited' | 'proposal';
 
@@ -37,9 +39,10 @@ export interface PlateauWidthSpec {
 }
 
 export interface KneeCentreConventionSpec {
-  convention: 'intercondylar_notch_top';
-  landmark: 'kneeCentre';
-  alternativeConvention: 'plateau_midpoint';
+  convention: KneeCentreConvention;
+  femoralLandmark: 'kneeCentre' | 'tibialPlateauMidpoint';
+  tibialLandmark: 'tibialPlateauMidpoint' | 'kneeCentre';
+  availableConventions: readonly KneeCentreConvention[];
   definition: string;
   benchmarkNote: string;
   status: RuleStatus;
@@ -468,18 +471,64 @@ export const PLATEAU_WIDTH_DEFINITION: PlateauWidthSpec = {
   verifiedBy: PROPOSAL_RECORD,
 };
 
+export const KNEE_CENTRE_CONVENTIONS: readonly KneeCentreConvention[] = [
+  'two_point',
+  'plateau_midpoint',
+  'intercondylar_notch_top',
+] as const;
+
+const KNEE_CENTRE_BENCHMARK_NOTE =
+  'On the 107-limb Mendeley development benchmark, two-point HKA differs from the specialists single plateau-midpoint HKA by -0.35° bias (SD 0.51°, MAE 0.49°, within 1° on 92%), versus -0.84° bias (SD 0.84°, MAE 0.97°, 63%) with notch top for both, and -0.03° bias (SD 0.25°, MAE 0.20°, 100%) with plateau midpoint for both.';
+
 /**
- * Explicit knee-centre convention used to construct the femoral and tibial mechanical axes and HKA.
+ * Explicit knee-centre convention metadata for the selected mechanical-axis definition.
  */
-export const KNEE_CENTRE_CONVENTION: KneeCentreConventionSpec = {
-  convention: 'intercondylar_notch_top',
-  landmark: 'kneeCentre',
-  alternativeConvention: 'plateau_midpoint',
-  definition: 'HKA and the femoral and tibial mechanical axes meet at the top of the intercondylar notch (kneeCentre).',
-  benchmarkNote: 'On the 107-limb Mendeley development benchmark, notch-top HKA differs from the specialists plateau-midpoint HKA by +0.84° bias (SD 0.84°), exceeding the ±0.5° neutral band, whereas plateau midpoint matches the specialists at +0.03° bias (SD 0.25°).',
-  status: 'proposal',
-  source: 'Proposal for the surgeons: kit uses intercondylar notch top (Paley 2002 Ch. 1, DOI 10.1007/978-3-642-59373-4); Mendeley 107-limb development benchmark shows a 0.84° convention shift against plateau-midpoint HKA.',
-  doi: '10.1007/978-3-642-59373-4',
-  surgeonQuestion: 'Which knee centre do you use for HKA: the notch or tibial spines, or the middle of the plateau?',
-  verifiedBy: PROPOSAL_RECORD,
-};
+export function kneeCentreConventionSpec(convention: KneeCentreConvention = 'two_point'): KneeCentreConventionSpec {
+  if (convention === 'plateau_midpoint') {
+    return {
+      convention,
+      femoralLandmark: 'tibialPlateauMidpoint',
+      tibialLandmark: 'tibialPlateauMidpoint',
+      availableConventions: KNEE_CENTRE_CONVENTIONS,
+      definition: 'Single plateau-midpoint knee centre: both femoral and tibial mechanical axes meet at the midpoint of the tibial plateau (matching the Mendeley specialists convention).',
+      benchmarkNote: KNEE_CENTRE_BENCHMARK_NOTE,
+      status: 'proposal',
+      source: 'Selectable single plateau-midpoint convention matching the Mendeley HTO specialists (0.03° bias, MAE 0.20°, 100% within 1° on 107 development limbs).',
+      surgeonQuestion: 'Which knee centre do you use for HKA: two-point (notch top and tibial spines/plateau midpoint), or a single plateau midpoint for both axes?',
+      verifiedBy: 'Antigravity & Fable (2026-11-29, verified on 107 Mendeley limbs)',
+    };
+  }
+  if (convention === 'intercondylar_notch_top') {
+    return {
+      convention,
+      femoralLandmark: 'kneeCentre',
+      tibialLandmark: 'kneeCentre',
+      availableConventions: KNEE_CENTRE_CONVENTIONS,
+      definition: 'Legacy single notch-top knee centre: both femoral and tibial mechanical axes meet at the top of the intercondylar notch (kneeCentre).',
+      benchmarkNote: KNEE_CENTRE_BENCHMARK_NOTE,
+      status: 'proposal',
+      source: 'Legacy single-point notch-top convention kept selectable for backwards comparison.',
+      doi: '10.1007/978-3-642-59373-4',
+      surgeonQuestion: 'Which knee centre do you use for HKA: two-point (notch top and tibial spines/plateau midpoint), or a single plateau midpoint for both axes?',
+      verifiedBy: PROPOSAL_RECORD,
+    };
+  }
+  return {
+    convention: 'two_point',
+    femoralLandmark: 'kneeCentre',
+    tibialLandmark: 'tibialPlateauMidpoint',
+    availableConventions: KNEE_CENTRE_CONVENTIONS,
+    definition: 'Published two-point knee centre: femoral mechanical axis and mLDFA run from hip centre to the top of the intercondylar notch (kneeCentre); tibial mechanical axis, MPTA, MAD and WBL start from the midpoint of the tibial plateau, and HKA is the angle between the two axes (varus positive).',
+    benchmarkNote: KNEE_CENTRE_BENCHMARK_NOTE,
+    status: 'cited',
+    source: 'Published two-point HKA definition (Paley 2002 Ch. 1, DOI 10.1007/978-3-642-59373-4; Radiopaedia HKA; PMC8246117): femoral mechanical axis to intercondylar notch top, tibial mechanical axis from tibial spines / plateau midpoint.',
+    doi: '10.1007/978-3-642-59373-4',
+    surgeonQuestion: 'Which knee centre do you use for HKA: two-point (notch top and tibial spines/plateau midpoint), or a single plateau midpoint for both axes?',
+    verifiedBy: 'Antigravity & Fable (2026-11-29, verified on 107 Mendeley limbs via hka_gate.py)',
+  };
+}
+
+/**
+ * Default knee-centre convention used to construct the femoral and tibial mechanical axes and HKA.
+ */
+export const KNEE_CENTRE_CONVENTION: KneeCentreConventionSpec = kneeCentreConventionSpec('two_point');

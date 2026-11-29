@@ -78,7 +78,7 @@ function leg({ side, lateral, hip, femurMm, adduction, mLPFA, mLDFA, ama, jlca, 
   const femoralLine = add(K, mul(dF, 5));
   const condyles = { medial: add(femoralLine, mul(jF, -38)), lateral: add(femoralLine, mul(jF, 38)) };
   const nT = unit(rot(jT, lateral * 90));
-  const plateauLine = add(K, mul(nT, 9));
+  const plateauLine = add(K, mul(d1, 9));
   const plateau = { medial: add(plateauLine, mul(jT, -40)), lateral: add(plateauLine, mul(jT, 40)) };
   const plafondLine = add(A, mul(d2, -4));
   const plafond = { medial: add(plafondLine, mul(jA, -17)), lateral: add(plafondLine, mul(jA, 17)) };
@@ -101,22 +101,23 @@ const legs = [
 
 /** What a leg measures, from its points in closed form: each angle between the two directions that define it. */
 function values(l, ankle = l.A, plafond = l.plafond) {
-  const tibialAxis = sub(ankle, l.K), limb = sub(ankle, l.H), lateral = [l.lateral, 0];
+  const T = mul(add(l.plateau.medial, l.plateau.lateral), 0.5);
+  const femoralAxis = sub(l.K, l.H), tibialAxis = sub(ankle, T), limb = sub(ankle, l.H), lateral = [l.lateral, 0];
   const jFemur = sub(l.condyles.lateral, l.condyles.medial), jTibia = sub(l.plateau.lateral, l.plateau.medial);
   const mpta = between(tibialAxis, sub(l.plateau.medial, l.plateau.lateral));
   const ldta = between(mul(tibialAxis, -1), sub(plafond.lateral, plafond.medial));
-  // The knee centre's offset from the hip–ankle line: positive when the line passes medial to the knee (varus).
-  const offset = cross(limb, sub(l.K, l.H)) / norm(limb);
+  // The tibial knee centre's offset from the hip–ankle line: positive when the line passes medial to the knee (varus).
+  const offset = cross(limb, sub(T, l.H)) / norm(limb);
   const lateralSign = Math.sign(cross(limb, lateral));
   const mad = offset * lateralSign;
-  const hkaSize = between(sub(l.K, l.H), tibialAxis);
+  const hka = Math.atan2(cross(femoralAxis, tibialAxis), dot(femoralAxis, tibialAxis)) / deg * Math.sign(cross(lateral, femoralAxis));
   // The weight-bearing line crosses the plateau line at this share of its width from the medial edge (Fujisawa).
   const p = l.plateau.medial, r = sub(l.plateau.lateral, l.plateau.medial);
   const t = cross(sub(l.H, p), limb) / cross(r, limb);
-  return { mLPFA: between(sub(l.K, l.H), sub(l.gt, l.H)), mLDFA: between(l.uF, sub(l.condyles.lateral, l.condyles.medial)),
+  return { mLPFA: between(femoralAxis, sub(l.gt, l.H)), mLDFA: between(l.uF, sub(l.condyles.lateral, l.condyles.medial)),
     aLDFA: between(l.aF, sub(l.condyles.lateral, l.condyles.medial)), MPTA: mpta, LDTA: ldta,
-    JLCA: Math.atan2(cross(jFemur, jTibia), dot(jFemur, jTibia)) / deg * l.lateral, HKA: hkaSize * Math.sign(mad), MAD: mad, WBL: t * 100,
-    femurLength: norm(sub(l.K, l.H)), tibiaLength: norm(tibialAxis), limbLength: norm(limb) };
+    JLCA: Math.atan2(cross(jFemur, jTibia), dot(jFemur, jTibia)) / deg * l.lateral, HKA: hka, MAD: mad, WBL: t * 100,
+    femurLength: norm(femoralAxis), tibiaLength: norm(tibialAxis), limbLength: norm(limb) };
 }
 
 // The planned correction of the right leg: an opening wedge HTO at the CORA's level, hinge on the lateral cortex,

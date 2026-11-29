@@ -702,9 +702,9 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
     {leg.hip && (() => { const [x, y] = at(leg.hip.centre), edge = at([leg.hip.centre[0] + leg.hip.radius * toPixels, leg.hip.centre[1]]); return <circle data-plan-head cx={x} cy={y} r={Math.hypot(edge[0] - x, edge[1] - y)} fill="none" stroke={COLOUR.landmark} strokeWidth={1.2} />; })()}
     {simulating && line(plan.leg.hip?.centre, plan.leg.ankle, COLOUR.axis, { dash: '3 5', width: 1, test: 'limb-before' })}
     {line(leg.hip?.centre, leg.knee, COLOUR.axis, { test: 'femur-mechanical' })}
-    {line(leg.knee, leg.ankle, COLOUR.axis, { test: 'tibia-mechanical' })}
+    {line(leg.tibialKnee ?? leg.knee, leg.ankle, COLOUR.axis, { test: 'tibia-mechanical' })}
     {line(leg.hip?.centre, leg.ankle, simulating ? COLOUR.corrected : COLOUR.axis, { dash: '8 5', width: 1.2, test: 'limb-mechanical' })}
-    {line(leg.knee, leg.madFoot, simulating ? COLOUR.corrected : COLOUR.axis, { width: 1 })}
+    {line(leg.tibialKnee ?? leg.knee, leg.madFoot, simulating ? COLOUR.corrected : COLOUR.axis, { width: 1 })}
     {line(leg.hip?.centre, leg.trochanter, COLOUR.axis, { width: 1 })}
     {line(leg.femoralShaft?.[0], leg.femoralShaft?.[1], COLOUR.anatomic, { extend: 0.6, width: 1.2, test: 'femur-anatomic' })}
     {line(leg.tibialShaft?.[0], leg.tibialShaft?.[1], COLOUR.anatomic, { extend: 0.4, width: 1.2, test: 'tibia-anatomic' })}

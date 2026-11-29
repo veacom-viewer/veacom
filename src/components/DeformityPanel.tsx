@@ -14,9 +14,9 @@ import { NORMALS, type ValueKey } from '../imaging/deformity/normals';
 import { fitCircle, distance } from '../imaging/deformity/plane';
 import { coraPlaceable, MAX_OSTEOTOMIES, solveAngleMany, type Osteotomy, type Target } from '../imaging/deformity/osteotomy';
 import {
-  AUTOPLAN_RULE_SPECS, autoPlanOsteotomy, DEFAULT_AUTOPLAN_LIMITS, defaultTargetWbl, PLATEAU_WIDTH_DEFINITION,
-  WBL_PRESET_SPECS, type AutoPlanLimits, type DecisionOutcome, type DecisionStability, type GuardCode,
-  type StrategyCandidate,
+  AUTOPLAN_RULE_SPECS, autoPlanOsteotomy, DEFAULT_AUTOPLAN_LIMITS, defaultTargetWbl, KNEE_CENTRE_CONVENTIONS,
+  PLATEAU_WIDTH_DEFINITION, WBL_PRESET_SPECS, type AutoPlanLimits, type DecisionOutcome, type DecisionStability,
+  type GuardCode, type StrategyCandidate,
 } from '../imaging/deformity/autoplan';
 import { coraNeeds } from '../imaging/deformity/analysis';
 import { resolveKneePoseV3, type KneePoseV3 } from '../imaging/deformity/poseV3';
@@ -24,8 +24,8 @@ import { UNCHECKED } from '../imaging/deformity/suggest';
 import { activeCutIndex, activePlan, deformity, filmKey, newPlan, useDeformity, type FilmPlans, type Marker } from '../ui/deformityStore';
 import {
   acceptSuggestions, addCoraCut, applyAutoPlan, clearSuggestions, fromUnchecked, hasModelPlateauPoints, imageSideOnScreen, nextLandmark, planView,
-  removeOsteotomy, resetCutFragment, resetCutShifts, selectOsteotomy, uncheckedAsSuggested, updateOsteotomy,
-  withSuggestions, type PlanView,
+  removeOsteotomy, resetCutFragment, resetCutShifts, selectOsteotomy, setKneeCentreConvention, uncheckedAsSuggested,
+  updateOsteotomy, withSuggestions, type PlanView,
 } from '../ui/deformityPlan';
 import { cancelModelDownload, framePixels, loadModel, MODEL, MODEL_BYTES, runModel, suggestionsFrom, suggestionTarget } from '../ui/landmarkSuggestions';
 import { MAX_PLANS, parsePlanFile, planFile } from '../ui/deformityFile';
@@ -209,6 +209,8 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
     uncheckedLandmarks,
     limits: customLimits,
     rules: { plateauRimExtensionSpanRatio: view.plateauRimExtensionSpanRatio },
+    kneeCentreConvention: plan.kneeCentreConvention,
+    tibialCortices: plan.tibialCortices,
   });
   const applyStrategy = (candidate: StrategyCandidate) => {
     deformity.setPlacing(null);
@@ -319,6 +321,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
         UNCHECKED,
         sigmaMap,
         resolvedPose,
+        reply.tibialCortices,
       ));
       const count = Object.keys(activePlan(deformity.get().films[key]!).suggested?.points ?? {}).length;
       setStatus(t('deformity.suggestDone', { count, seconds: (total / 1000).toFixed(1) }));
@@ -835,6 +838,15 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
                 }} />
             </label>)}
           </div>
+          <div className="deformity-autoplan-target">
+            <span title={autoplan.kneeCentreConvention.definition}>{t('deformity.autoplan.kneeCentre')}</span>
+            <div className="deformity-segments" role="radiogroup" aria-label={t('deformity.autoplan.kneeCentre')}>
+              {KNEE_CENTRE_CONVENTIONS.map(conv => <button key={conv} type="button" role="radio" data-action="deformity-knee-centre"
+                data-convention={conv} aria-checked={(plan.kneeCentreConvention ?? 'two_point') === conv} className="secondary-button compact"
+                onClick={() => change(current => setKneeCentreConvention(current, conv))}>{t(`deformity.autoplan.kneeCentre.${conv}` as MessageKey)}</button>)}
+            </div>
+          </div>
+          <p className="deformity-note deformity-research-note">{t('deformity.autoplan.kneeCentreHint')}</p>
           {hasCustomLimits && <div className="deformity-actions">
             <button type="button" className="text-button" data-action="deformity-autoplan-limits-reset" onClick={() => setCustomLimits({})}>
               {t('deformity.autoplan.limitsReset')}
