@@ -258,9 +258,12 @@ function verifySoftware2DFastPath(renderer, series, view) {
     series: { ...series, id: 'software-2d-1to1', pixelType: 'uint16', dimensions: [128, 128, 1] } };
   const base = { ...view, mode: 'source', slice: 0, windowCenter: 0, windowWidth: 1600 };
   const area = canvas => canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+  const swCtx = swCanvas.getContext('2d', { alpha: false });
+  const originalPutImageData = swCtx.putImageData;
   const originalTex2D = gl.texImage2D;
-  let softwareUploads = 0, countingSoftware = false;
+  let softwareUploads = 0, putImageDataCalls = 0, countingSoftware = false;
   gl.texImage2D = function (...args) { if (countingSoftware) softwareUploads++; return originalTex2D.apply(this, args); };
+  swCtx.putImageData = function (...args) { if (countingSoftware) putImageDataCalls++; return originalPutImageData.apply(this, args); };
   const cases = [];
   const checkCase = (label, vol, changes, dims = [160, 128]) => {
     if (refCanvas.width !== dims[0] || refCanvas.height !== dims[1]) {
@@ -276,6 +279,7 @@ function verifySoftware2DFastPath(renderer, series, view) {
     renderer.forceBrowserSoftwareForTesting(true);
     renderer.info.software = true;
     const uploadsBefore = softwareUploads;
+    const putsBefore = putImageDataCalls;
     countingSoftware = true;
     renderer.render(swCanvas, vol, v);
     countingSoftware = false;
@@ -285,7 +289,7 @@ function verifySoftware2DFastPath(renderer, series, view) {
       const diff = Math.abs(result[i] - reference[i]);
       if (diff > maxDiff) maxDiff = diff;
     }
-    cases.push({ label, maxDiff, uploads: softwareUploads - uploadsBefore, sourceFrame: swCanvas.dataset.sourceFrame, textureTarget: swCanvas.dataset.textureTarget });
+    cases.push({ label, maxDiff, uploads: softwareUploads - uploadsBefore, putImageData: putImageDataCalls - putsBefore, sourceFrame: swCanvas.dataset.sourceFrame, textureTarget: swCanvas.dataset.textureTarget });
   };
   try {
     checkCase('initial axis-aligned bilinear with letterbox', volume, {});
@@ -303,11 +307,12 @@ function verifySoftware2DFastPath(renderer, series, view) {
     checkCase('1:1 storedPixels uint16', exact1to1, { windowCenter: 32768, windowWidth: 65536 }, [128, 128]);
     return {
       name: 'Software 2D fast path matches WebGL2 across bilinear, storedPixels, W/L cache, inversion, and rotation with zero texture uploads',
-      passed: cases.every(c => c.maxDiff <= 1 && c.uploads === 0 && c.textureTarget === 'TEXTURE_2D'),
+      passed: cases.every(c => c.maxDiff <= 1 && c.uploads === 0 && c.putImageData === 1 && c.textureTarget === 'TEXTURE_2D'),
       cases,
     };
   } finally {
     countingSoftware = false;
+    swCtx.putImageData = originalPutImageData;
     gl.texImage2D = originalTex2D;
     renderer.forceBrowserSoftwareForTesting(null);
     renderer.info.software = software;

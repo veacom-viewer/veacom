@@ -236,7 +236,7 @@ export function rasterizeSoftwareSlice2D(
               const c0 = col0[i], c1 = col1[i], fx = colF[i];
               const v0 = pixels[rowOff0 + c0], v1 = pixels[rowOff0 + c1];
               const v2 = pixels[rowOff1 + c0], v3 = pixels[rowOff1 + c1];
-              const v = (v0 + (v1 - v0) * fx) * fy0 + (v2 + (v3 - v2) * fx) * fy;
+              const v = Math.fround((v0 + (v1 - v0) * fx) * fy0 + (v2 + (v3 - v2) * fx) * fy);
               if (samples) samples[sampleOff + i] = v;
               rgba32[dst + i] = v > threshold ? hiRgba : loRgba;
             }
@@ -245,7 +245,7 @@ export function rasterizeSoftwareSlice2D(
               const c0 = col0[i], c1 = col1[i], fx = colF[i];
               const v0 = pixels[rowOff0 + c0], v1 = pixels[rowOff0 + c1];
               const v2 = pixels[rowOff1 + c0], v3 = pixels[rowOff1 + c1];
-              const v = (v0 + (v1 - v0) * fx) * fy0 + (v2 + (v3 - v2) * fx) * fy;
+              const v = Math.fround((v0 + (v1 - v0) * fx) * fy0 + (v2 + (v3 - v2) * fx) * fy);
               samples[sampleOff + i] = v;
               const tVal = v * scale + bias;
               rgba32[dst + i] = GRAY_RGBA[tVal <= 0 ? 0 : tVal >= 255 ? 255 : tVal | 0];
@@ -255,7 +255,7 @@ export function rasterizeSoftwareSlice2D(
               const c0 = col0[i], c1 = col1[i], fx = colF[i];
               const v0 = pixels[rowOff0 + c0], v1 = pixels[rowOff0 + c1];
               const v2 = pixels[rowOff1 + c0], v3 = pixels[rowOff1 + c1];
-              const v = (v0 + (v1 - v0) * fx) * fy0 + (v2 + (v3 - v2) * fx) * fy;
+              const v = Math.fround((v0 + (v1 - v0) * fx) * fy0 + (v2 + (v3 - v2) * fx) * fy);
               const tVal = v * scale + bias;
               rgba32[dst + i] = GRAY_RGBA[tVal <= 0 ? 0 : tVal >= 255 ? 255 : tVal | 0];
             }
@@ -291,7 +291,7 @@ export function rasterizeSoftwareSlice2D(
             const y1 = (by + 1 < 0 ? 0 : by + 1 > maxY ? maxY : by + 1) * nx;
             const v0 = pixels[y0 + x0], v1 = pixels[y0 + x1];
             const v2 = pixels[y1 + x0], v3 = pixels[y1 + x1];
-            v = (v0 + (v1 - v0) * fx) * (1 - fy) + (v2 + (v3 - v2) * fx) * fy;
+            v = Math.fround((v0 + (v1 - v0) * fx) * (1 - fy) + (v2 + (v3 - v2) * fx) * fy);
           }
           if (samples) samples[dst] = v;
           if (thresholdMode) {

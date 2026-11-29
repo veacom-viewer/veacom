@@ -133,26 +133,46 @@ function usePatientCorners(series: Volume['series'], visible: boolean, hidePatie
 function OverlayText({ text, y, width, fontFamily, className }: { text: string; y: number; width: number; fontFamily: string; className?: string }) {
   return <text x={12} y={y} fontSize={12} className={className}><title>{text}</title>{fitWidth(text, width, fontFamily)}</text>;
 }
+function sameNumbers(a?: readonly number[], b?: readonly number[]): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+const sameOverlayWindow = (a: ViewState, b: ViewState) => a.windowCenter === b.windowCenter && a.windowWidth === b.windowWidth
+  && a.voiLut === b.voiLut && a.voiFunction === b.voiFunction;
+const sameOverlaySlice = (a: ViewState, b: ViewState) => a.slice === b.slice && a.plane === b.plane
+  && (a.mode ?? 'mpr') === (b.mode ?? 'mpr') && a.projection === b.projection
+  && a.slab?.mode === b.slab?.mode && a.slab?.thickness === b.slab?.thickness
+  && (a.oblique?.[0] ?? 0) === (b.oblique?.[0] ?? 0) && (a.oblique?.[1] ?? 0) === (b.oblique?.[1] ?? 0);
+
 class ViewportOverlayStore {
   private view: ViewState;
-  private listeners = new Set<() => void>();
+  private windowListeners = new Set<() => void>();
+  private sliceListeners = new Set<() => void>();
   constructor(initial: ViewState) { this.view = initial; }
   get(): ViewState { return this.view; }
   set(next: ViewState): void {
-    if (this.view === next) return;
+    const previous = this.view;
+    if (previous === next) return;
     this.view = next;
-    for (const listener of this.listeners) listener();
+    if (!sameOverlayWindow(previous, next)) for (const listener of this.windowListeners) listener();
+    if (!sameOverlaySlice(previous, next)) for (const listener of this.sliceListeners) listener();
   }
-  subscribe(listener: () => void): () => void {
-    this.listeners.add(listener);
-    return () => { this.listeners.delete(listener); };
+  subscribeWindow(listener: () => void): () => void {
+    this.windowListeners.add(listener);
+    return () => { this.windowListeners.delete(listener); };
+  }
+  subscribeSlice(listener: () => void): () => void {
+    this.sliceListeners.add(listener);
+    return () => { this.sliceListeners.delete(listener); };
   }
 }
 function WindowOverlayText({ store, series, y, width, fontFamily }: {
   store: ViewportOverlayStore; series: Volume['series']; y: number; width: number; fontFamily: string;
 }) {
   const { t } = useTranslation();
-  const view = useSyncExternalStore(listener => store.subscribe(listener), () => store.get());
+  const view = useSyncExternalStore(listener => store.subscribeWindow(listener), () => store.get());
   // A frame shown through its VOI LUT names the LUT; a non-linear VOI function is named after W / L (from main).
   // The preset's name after its window (the presets are CT windows, so only for values in HU).
   const windowPreset = series.valueUnit === 'HU' && view.voiLut === undefined ? presetFor(view.windowWidth, view.windowCenter) : undefined;
@@ -166,7 +186,7 @@ function SliceDetailOverlayText({ store, series, y, width, fontFamily }: {
   store: ViewportOverlayStore; series: Volume['series']; y: number; width: number; fontFamily: string;
 }) {
   const { t } = useTranslation();
-  const view = useSyncExternalStore(listener => store.subscribe(listener), () => store.get());
+  const view = useSyncExternalStore(listener => store.subscribeSlice(listener), () => store.get());
   if (isProjection(series, view)) return null;
   const source = usesSourceFrames(series, view);
   const displayedSeries = source ? sourceFrameSeries(series, view.slice) : series;
@@ -181,7 +201,7 @@ function SliceNumberOverlayText({ store, series, joined, y, width, fontFamily }:
   store: ViewportOverlayStore; series: Volume['series']; joined?: ViewportProps['joined']; y: number; width: number; fontFamily: string;
 }) {
   const { t } = useTranslation();
-  const view = useSyncExternalStore(listener => store.subscribe(listener), () => store.get());
+  const view = useSyncExternalStore(listener => store.subscribeSlice(listener), () => store.get());
   const source = usesSourceFrames(series, view);
   const displayedSeries = source ? sourceFrameSeries(series, view.slice) : series;
   const projected = isProjection(series, view);
@@ -480,15 +500,25 @@ export function Viewport(props: ViewportProps) {
     if (current.annotations.length || draftLive.current || editLive.current) return false;
     if (current.segmentations?.length) return false;
     if (current.referencePlanes?.length || current.crosshair || current.joined) return false;
-    if (!current.volume.series.canReconstruct) return false;
-    if (isProjection(current.volume.series, displayed)) return false;
-    const meta = current.volume.series.frameMetadata;
-    if (meta) {
-      const prevFrame = meta.at(Math.round(previous.slice));
-      const nextFrame = meta.at(Math.round(displayed.slice));
+    const series = current.volume.series;
+    if (!series.canReconstruct) return false;
+    if (isProjection(series, displayed)) return false;
+    if (!isSliceOrWindowOnlyChange(previous, displayed)) return false;
+    const meta = series.frameMetadata;
+    if (meta && usesSourceFrames(series, displayed)) {
+      const last = series.dimensions[2] - 1;
+      const prevFrame = meta.at(Math.round(clamp(previous.slice, 0, last)));
+      const nextFrame = meta.at(Math.round(clamp(displayed.slice, 0, last)));
       if (prevFrame?.nm || nextFrame?.nm || prevFrame?.projection || nextFrame?.projection) return false;
+      if (!sameNumbers(prevFrame?.spacing ?? series.spacing, nextFrame?.spacing ?? series.spacing)) return false;
+      if (!sameNumbers(prevFrame?.direction ?? series.direction, nextFrame?.direction ?? series.direction)) return false;
+      if ((prevFrame?.orientationKnown ?? series.orientationKnown) !== (nextFrame?.orientationKnown ?? series.orientationKnown)) return false;
+      if ((prevFrame?.positionKnown ?? series.positionKnown) !== (nextFrame?.positionKnown ?? series.positionKnown)) return false;
+      if ((prevFrame?.spacingKnown ?? series.spacingKnown) !== (nextFrame?.spacingKnown ?? series.spacingKnown)) return false;
+      if ((prevFrame?.measurementScale ?? series.measurementScale) !== (nextFrame?.measurementScale ?? series.measurementScale)) return false;
+      if ((prevFrame?.manualCalibration ?? series.manualCalibration) !== (nextFrame?.manualCalibration ?? series.manualCalibration)) return false;
     }
-    return isSliceOrWindowOnlyChange(previous, displayed);
+    return true;
   };
   const syncOverlay = (displayed: ViewState) => {
     overlayStore.set(displayed);
@@ -517,24 +547,28 @@ export function Viewport(props: ViewportProps) {
       if (message !== errorLive.current) { errorLive.current = message; setError(message); }
     }
   };
+  const flushQueued = () => {
+    if (raf.current !== null) {
+      cancelAnimationFrame(raf.current);
+      raf.current = null;
+    }
+    const current = latest.current;
+    syncInteractionContext(current.volume, liveView.current);
+    const displayed = renderedView(current.volume, liveView.current);
+    draw(current, displayed);
+    syncOverlay(displayed);
+    updateReadout();
+    setDraft(draftLive.current);
+    setDraftHint(twoClick.current ? 'viewport.clickEnd' : construction.current.length ? (constructionTool.current === 'polygon' ? 'viewport.traceRegion' : 'viewport.clickPoints') : null);
+    setCaliperStep(twoClick.current || (drag.current && annotationTools.has(drag.current.mode)) ? 1 : construction.current.length);
+    setEdited(editLive.current);
+    if (pendingPatch.current) { const patch = pendingPatch.current; pendingPatch.current = null; current.onViewChange(patch); }
+    if (pendingCrosshair.current) { const point = pendingCrosshair.current; pendingCrosshair.current = null; current.onCrosshairChange(point); }
+  };
   const queue = (render = true) => {
     if (render) renderNeeded.current = true;
     if (raf.current !== null) return;
-    raf.current = requestAnimationFrame(() => {
-      raf.current = null;
-      const current = latest.current;
-      syncInteractionContext(current.volume, liveView.current);
-      const displayed = renderedView(current.volume, liveView.current);
-      draw(current, displayed);
-      syncOverlay(displayed);
-      updateReadout();
-      setDraft(draftLive.current);
-      setDraftHint(twoClick.current ? 'viewport.clickEnd' : construction.current.length ? (constructionTool.current === 'polygon' ? 'viewport.traceRegion' : 'viewport.clickPoints') : null);
-      setCaliperStep(twoClick.current || (drag.current && annotationTools.has(drag.current.mode)) ? 1 : construction.current.length);
-      setEdited(editLive.current);
-      if (pendingPatch.current) { const patch = pendingPatch.current; pendingPatch.current = null; current.onViewChange(patch); }
-      if (pendingCrosshair.current) { const point = pendingCrosshair.current; pendingCrosshair.current = null; current.onCrosshairChange(point); }
-    });
+    raf.current = requestAnimationFrame(flushQueued);
   };
 
   /** The pane's place in the sequence it pages, and that sequence's length: the series' slices in paging order, with
@@ -1119,6 +1153,8 @@ export function Viewport(props: ViewportProps) {
     gesture.current?.end(active.moved ? {} : { id: `click-${active.mode}`, input: event.pointerType === 'touch' ? 'touch' : 'mouse' }); gesture.current = null;
     drag.current = null;
     if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+    // Paint the final queued window drag frame immediately on pointer release instead of waiting for the next vsync.
+    if (active.mode === 'window' && raf.current !== null) flushQueued();
     // A still left click on a MIP goes there whatever the tool: the linked panes go to the hottest voxel along that ray.
     if (!active.moved && !active.edge && event.button === 0 && active.mode !== 'crosshair' && projectedNow()) { latest.current.onCrosshairChange(pickAt(...active.start)); return; }
     // With 3D open, a still left click marks the point there too (the toolbar waits while 3D is open).

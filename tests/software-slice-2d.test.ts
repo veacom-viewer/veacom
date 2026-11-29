@@ -175,4 +175,44 @@ describe('softwareSlice2D', () => {
     assert.equal(readGray(rgba32, w, 0, 0), 255); // pixel (0, 3) = 12 * 16 = 192 > 119.5
     assert.equal(readGray(rgba32, w, 3, 0), 0); // pixel (0, 0) = 0 <= 119.5
   });
+
+  it('matches Float32 sample cache precision on direct bilinear threshold draws', () => {
+    const rgba32 = new Uint32Array(1);
+    const state = createSoftwareSliceState(1, 1, rgba32);
+    const scratch = createSoftwareSliceScratch();
+    const pixels = new Uint16Array([0, 65535, 0, 65535]);
+    const params = {
+      pixels, nx: 2, ny: 2, sourceKey: 'prec:axis',
+      windowCenter: 6554, windowWidth: 1, invert: false,
+      topLeftIndex: [0, 0, 0] as [number, number, number],
+      indexRight: [0.2, 0, 0] as [number, number, number],
+      indexDown: [0, 0.2, 0] as [number, number, number],
+      storedPixels: false, sampleBudget: 4,
+    };
+    rasterizeSoftwareSlice2D(state, scratch, params, true);
+    const draw1 = readGray(rgba32, 1, 0, 0);
+    rasterizeSoftwareSlice2D(state, scratch, params, false);
+    const draw2 = readGray(rgba32, 1, 0, 0);
+    assert.notEqual(state.samples, null);
+    rasterizeSoftwareSlice2D(state, scratch, params, false);
+    const draw3 = readGray(rgba32, 1, 0, 0);
+    assert.equal(draw1, draw3);
+    assert.equal(draw2, draw3);
+
+    // Same boundary consistency on the rotated bilinear branch.
+    const rotated = {
+      ...params,
+      sourceKey: 'prec:rot',
+      indexRight: [0.2, 1e-3, 0] as [number, number, number],
+      indexDown: [0, 0.2, 0] as [number, number, number],
+    };
+    rasterizeSoftwareSlice2D(state, scratch, rotated, false);
+    const rot1 = readGray(rgba32, 1, 0, 0);
+    rasterizeSoftwareSlice2D(state, scratch, rotated, false);
+    const rot2 = readGray(rgba32, 1, 0, 0);
+    rasterizeSoftwareSlice2D(state, scratch, rotated, false);
+    const rot3 = readGray(rgba32, 1, 0, 0);
+    assert.equal(rot1, rot3);
+    assert.equal(rot2, rot3);
+  });
 });

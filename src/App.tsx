@@ -88,6 +88,54 @@ function dataIdentity(data: Volume['data']): number {
   if (id === undefined) { id = nextVolumeDataId++; volumeDataIds.set(data, id); }
   return id;
 }
+
+/** Pick the opening image series for an import, preferring non-reference stacks over single-frame reference images. */
+function selectOpeningSeries(imported: readonly Series[], session: readonly Series[]): {
+  firstImage: Series | undefined;
+  stackOf: Map<string, Series>;
+} {
+  const byId = new Map(session.map(item => [item.id, item]));
+  const stackOf = new Map([...referenceImages(session)].map(([stack, reference]) => [reference.id, byId.get(stack)!]));
+  const firstImage = imported.find(item => !item.segmentation && item.dimensions[2] > 0 && !stackOf.has(item.id))
+    ?? imported.map(item => stackOf.get(item.id)).find(stack => stack !== undefined)
+    ?? imported.find(item => !item.segmentation);
+  return { firstImage, stackOf };
+}
+
+/** Wait until `seriesId` dispatches its painted canvas frame and the compositor finishes presenting it. */
+function waitForSeriesPaint(seriesId: string): Promise<void> {
+  return new Promise<void>(resolve => {
+    let settled = false;
+    let frameSeen = false;
+    let raf = 0;
+    let timer = 0;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener('veacom:frame', onFrame);
+      if (raf) cancelAnimationFrame(raf);
+      resolve();
+    };
+    const onFrame = (event: Event) => {
+      if (frameSeen) return;
+      const detail = (event as CustomEvent<{ seriesId?: string }>).detail;
+      if (detail.seriesId !== seriesId) return;
+      frameSeen = true;
+      window.removeEventListener('veacom:frame', onFrame);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(finish, 250);
+      // Chromium pipelines up to 2 BeginMainFrames ahead; the 3rd rAF waits until Frame 1 finishes raster and swap.
+      raf = requestAnimationFrame(() => {
+        raf = requestAnimationFrame(() => {
+          raf = requestAnimationFrame(() => { raf = 0; finish(); });
+        });
+      });
+    };
+    timer = window.setTimeout(finish, 64);
+    window.addEventListener('veacom:frame', onFrame);
+  });
+}
 import { fusionScaleMaxKey, petHasSuv } from './imaging/fusion';
 import { DEFAULT_SLAB_THICKNESS, SLAB_MODES, SLAB_THICKNESSES, type SlabMode } from './imaging/slab';
 import { nextIndex } from './ui/navigation';
@@ -1172,6 +1220,7 @@ export default function App() {
     const previewWanted = () => !load.complete && mounted.current && isCurrent() && !fullyLoaded.current.has(item.id);
     const startFull = async (): Promise<Volume> => {
       let volumePromise: Promise<Volume> | undefined;
+      let waitForPaint = false;
       if (!cached && item.dimensions[2] > 1) {
         // Fetch the opening slice before launching full-volume decode so parallel CPU decoding does not
         // contend with the first frame. On desktop the separate native process overlaps full-volume decode
@@ -1188,13 +1237,21 @@ export default function App() {
           await prepareSourceProgram(preview);
           if (previewWanted()) {
             storeVolume(preview);
-            await new Promise<void>(resolve => {
-              const waitTwo = Boolean(window.veacom?.web);
-              const timer = window.setTimeout(resolve, waitTwo ? 64 : 32);
-              const done = () => { window.clearTimeout(timer); resolve(); };
-              requestAnimationFrame(() => { if (waitTwo) requestAnimationFrame(done); else done(); });
-            });
+            waitForPaint = true;
           }
+        }
+      } else if (cached?.sourceFrameIndex !== undefined && window.veacom?.web) {
+        // Opening preview was seeded before workspace mount; let its first canvas draw present before full decode.
+        waitForPaint = true;
+      }
+      if (waitForPaint) {
+        if (window.veacom?.web) {
+          await waitForSeriesPaint(item.id);
+        } else {
+          await new Promise<void>(resolve => {
+            const timer = window.setTimeout(resolve, 32);
+            requestAnimationFrame(() => { window.clearTimeout(timer); resolve(); });
+          });
         }
       }
       const volume = await (volumePromise ?? loadVolume(item));
@@ -1433,8 +1490,22 @@ export default function App() {
         else if (first) assignSeries(activeIdRef.current, images[0]);
       }
     })();
-    return importPaths(paths).then(result => {
+    return importPaths(paths).then(async result => {
       earlyWatch.abort();
+      // When dropping into an empty browser workspace, decode the opening slice before committing the workspace
+      // state so Chromium paints the first image directly instead of rasterizing an empty loading shell first.
+      let openingPreview: Volume | undefined;
+      let openingSeriesId: string | undefined;
+      if (window.veacom?.web && seriesRef.current.length === 0 && early.size === 0 && result.series.length > 0) {
+        const { firstImage: previewFirst } = selectOpeningSeries(result.series, result.series);
+        if (previewFirst && previewFirst.dimensions[2] > 1) {
+          void prepareSourceProgram(previewFirst);
+          openingPreview = await frameCache.get(previewFirst, openingSlice(previewFirst)).catch(() => undefined);
+          if (openingPreview) await prepareSourceProgram(openingPreview);
+          if (!mounted.current) return [];
+          openingSeriesId = previewFirst.id;
+        }
+      }
       for (const item of result.series) { const picture = pictureFor(item); if (picture) adoptThumbnail(picture.id, item.id); }
       // A series published early that came out the same keeps its pane, its view and the volume already loading.
       const same = (item: Series) => early.has(item.id) && JSON.stringify(early.get(item.id)) === JSON.stringify(item);
@@ -1494,9 +1565,15 @@ export default function App() {
       // A study opens on a series, not on a stack's reference image (ui/referenceImages.ts): that one image does not page.
       // The stack may have been listed before this import, so the reference images are those of the whole session, as
       // in the series list; an import of nothing but a reference image opens that image's stack.
-      const stackOf = new Map([...referenceImages(session)].map(([stack, reference]) => [reference.id, known.get(stack)!]));
-      const firstImage = result.series.find(item => !item.segmentation && item.dimensions[2] > 0 && !stackOf.has(item.id))
-        ?? result.series.map(item => stackOf.get(item.id)).find(stack => stack !== undefined) ?? result.series.find(item => !item.segmentation);
+      const { firstImage, stackOf } = selectOpeningSeries(result.series, session);
+      if (openingPreview && firstImage && firstImage.id === openingSeriesId && seriesRef.current.length === 0 && !volumesRef.current.has(firstImage.id)) {
+        requestedPins.current.add(firstImage.id);
+        volumeAccess.current.set(firstImage.id, ++accessClock.current);
+        const next = new Map(volumesRef.current);
+        next.set(firstImage.id, openingPreview);
+        publishVolumes(next);
+        keepThumbnail(openingPreview);
+      }
       // The series opened early stays, unless the import read it differently; a study with an arrangement of its own (the
       // PET/CT screen) is laid out now that every series is known.
       const shownEarly = slotsRef.current.flatMap(slot => slot.seriesId && early.has(slot.seriesId) ? [slot.seriesId] : []);

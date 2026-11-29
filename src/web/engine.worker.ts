@@ -67,6 +67,9 @@ function startHelpers(threaded: ThreadedEngine, count: number): Promise<void> {
   });
 }
 
+const pendingShares: { threaded: ThreadedEngine; ids: number[]; files: File[] }[] = [];
+let pendingShareTimer: ReturnType<typeof setTimeout> | undefined;
+
 /** Sends every helper these page files, by the numbers the engine knows them by, and waits until each has taken them;
  * then the engine reads them on every thread (`filesOnHelpers`). */
 function shareFiles(threaded: ThreadedEngine, ids: number[], files: File[]): void {
@@ -83,6 +86,28 @@ function shareFiles(threaded: ThreadedEngine, ids: number[], files: File[]): voi
   const message: HelperFiles = { batch, ids, files };
   for (const port of helperPorts) port.postMessage(message);
   threaded.wakeHelpers();
+}
+
+function flushPendingShares(): void {
+  if (pendingShareTimer !== undefined) {
+    clearTimeout(pendingShareTimer);
+    pendingShareTimer = undefined;
+  }
+  while (pendingShares.length) {
+    const next = pendingShares.shift()!;
+    const ids: number[] = [], files: File[] = [];
+    for (let i = 0; i < next.ids.length; i++) {
+      const id = next.ids[i];
+      if (pageFiles.has(id)) { ids.push(id); files.push(next.files[i]); }
+    }
+    shareFiles(next.threaded, ids, files);
+  }
+}
+
+function scheduleShareFiles(threaded: ThreadedEngine, ids: number[], files: File[]): void {
+  if (!helperPorts.length || !ids.length) return;
+  pendingShares.push({ threaded, ids, files });
+  pendingShareTimer ??= setTimeout(flushPendingShares, 400);
 }
 
 async function load(): Promise<{ engine: Engine; threaded?: ThreadedEngine; threads: number; memory: WebAssembly.Memory }> {
@@ -318,11 +343,10 @@ async function answer(data: EngineRequest): Promise<void> {
           if (ids.length < count) engine.pruneFiles();
           forgetUnlisted();
         }
-        // The helpers take the files the import kept while the page asks for its first images; decoding a series waits
-        // for them.
+        // Defer cloning the kept File handles to helper Workers until after the import reply and opening slice decode.
         if (loaded.threaded) {
           const kept = ids.flatMap(id => { const file = pageFiles.get(id); return file ? [{ id, file }] : []; });
-          shareFiles(loaded.threaded, kept.map(({ id }) => id), kept.map(({ file }) => file));
+          scheduleShareFiles(loaded.threaded, kept.map(({ id }) => id), kept.map(({ file }) => file));
         }
         break;
       }
@@ -342,6 +366,7 @@ async function answer(data: EngineRequest): Promise<void> {
           if (isVolumeCancelled(data.id)) {
             throw new Error(JSON.stringify({ code: 'job.cancelled', text: 'Operation cancelled' }));
           }
+          flushPendingShares();
           const plan = JSON.parse(engine.volumePlan(data.seriesId, data.revision)) as VolumePlan;
           if (plan.chunkable && !plan.cached && plan.frames > RAW_VOLUME_CHUNK_FRAMES) {
             if (loaded.threaded) await runWhileUrgentEnabled(() => prepareVolume(loaded.threaded!, data.seriesId, data.id));

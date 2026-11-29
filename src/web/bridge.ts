@@ -60,9 +60,9 @@ function loadThreadedWasm(): Promise<WebAssembly.Module> {
 }
 
 let mp4Module: Promise<typeof import('./mp4')> | null = null;
-const loadMp4 = () => (mp4Module ??= import('./mp4'));
+const loadMp4 = () => (mp4Module ??= import('./mp4').catch(error => { mp4Module = null; throw error; }));
 let zipModule: Promise<typeof import('./zip')> | null = null;
-const loadZip = () => (zipModule ??= import('./zip'));
+const loadZip = () => (zipModule ??= import('./zip').catch(error => { zipModule = null; throw error; }));
 let landmarkModule: Promise<typeof import('./landmarkModel')> | null = null;
 
 function storedLocale(): 'tr' | 'en' {
@@ -548,15 +548,38 @@ export function createWebBridge(): DesktopBridge {
     // A folder to label, read and written where the browser lets the page write into it (src/web/labelFolder.ts).
     labelFolder: (() => {
       let inner: Promise<LabelFolderBridge> | null = null;
+      const pendingPicks: Promise<FolderEntry>[] = [];
+      const pendingChoices: Promise<SelectedFile[][]>[] = [];
       const load = () => (inner ??= import('./labelFolder').then(({ createLabelFolder }) => createLabelFolder({
-        pick: writablePicker ? () => writablePicker.call(window, { mode: 'readwrite', id: 'veacom-label' }) : undefined,
-        chooseFiles: async () => (await chooseFiles('folder')).flat().map(item => item.file),
+        pick: writablePicker ? () => pendingPicks.shift() ?? writablePicker.call(window, { mode: 'readwrite', id: 'veacom-label' }) : undefined,
+        chooseFiles: async () => (await (pendingChoices.shift() ?? chooseFiles('folder'))).flat().map(item => item.file),
         importFile: async file => remember([[{ path: file.name, file }]]),
         download: (name, text) => download(name, new Blob([text], { type: 'application/json' })),
         refused: { invalid: () => t('label.invalidPlan'), changed: () => t('label.planChanged'), notAPlan: () => t('label.notAPlan'), expired: () => t('label.expired') },
-      })));
+      })).catch(error => { inner = null; throw error; }));
       return {
-        open: () => load().then(folder => folder.open()),
+        async open() {
+          // Start the browser folder picker synchronously before awaiting the module import so transient user activation stays valid.
+          let pendingPick: Promise<FolderEntry> | undefined;
+          let pendingChoice: Promise<SelectedFile[][]> | undefined;
+          if (writablePicker) {
+            pendingPick = writablePicker.call(window, { mode: 'readwrite', id: 'veacom-label' });
+            pendingPick.catch(() => {});
+            pendingPicks.push(pendingPick);
+          } else {
+            pendingChoice = chooseFiles('folder');
+            pendingChoice.catch(() => {});
+            pendingChoices.push(pendingChoice);
+          }
+          try {
+            const folder = await load();
+            return await folder.open();
+          } catch (error) {
+            if (pendingPick) { const i = pendingPicks.indexOf(pendingPick); if (i >= 0) pendingPicks.splice(i, 1); }
+            if (pendingChoice) { const i = pendingChoices.indexOf(pendingChoice); if (i >= 0) pendingChoices.splice(i, 1); }
+            throw error;
+          }
+        },
         film: (token, index) => (inner ? inner.then(folder => folder.film(token, index)) : Promise.reject(new Error(t('label.expired')))),
         write: (token, index, text) => (inner ? inner.then(folder => folder.write(token, index, text)) : Promise.reject(new Error(t('label.expired')))),
       } satisfies LabelFolderBridge;
@@ -649,15 +672,17 @@ export function createWebBridge(): DesktopBridge {
       if (full && !reviewPixels(ids, options.frame)) return null;
       const reviewed = full ? Object.fromEntries(ids.flatMap(id => { const revision = openSeries.get(id)?.catalogRevision; return revision === undefined ? [] : [[id, revision]]; })) : {};
       const job = { id: 0, cancelled: false };
+      const isCancelled = () => job.cancelled;
       exporting = job;
       try {
         const exported = await call<EngineExport>({ op: 'export', ids, ...(options.frame === undefined ? {} : { frame: options.frame }),
           options: { anonymize: options.anonymize, full: Boolean(options.full), dicomdir: options.dicomdir, decompress: Boolean(options.decompress) }, reviewed },
           { onQueued: id => { job.id = id; } });
         // Cancelled as the engine finished: nothing is downloaded, as a cancelled desktop export leaves nothing behind.
-        if (job.cancelled) throw new Error(t('export.cancelled'));
+        if (isCancelled()) throw new Error(t('export.cancelled'));
         const name = `${exported.result.directory.split('/').pop() || 'VEACOM'}.zip`;
         const { zipStored } = await loadZip();
+        if (isCancelled()) throw new Error(t('export.cancelled'));
         download(name, zipStored(exported.files));
         return { ...exported.result, directory: name };
       } finally {
