@@ -445,8 +445,8 @@ describe('AO / Paley automated osteotomy planner', () => {
     const med = input.points.tibialPlateauMedial![0];
     const lat = input.points.tibialPlateauLateral![0];
     const expected: Point = [med[0] + 0.625 * (lat[0] - med[0]), med[1] + 0.625 * (lat[1] - med[1])];
-    assertClose(res.targetWblPoint![0], expected[0], 4);
-    assertClose(res.targetWblPoint![1], expected[1], 4);
+    assertClose(res.targetWblPoint[0], expected[0], 4);
+    assertClose(res.targetWblPoint[1], expected[1], 4);
 
     const helperPt = targetWblPointOnPlateau(leg, input.mmPerPixel, input.lateral, 50)!;
     assertClose(helperPt[0], (med[0] + lat[0]) / 2, 4);
@@ -499,7 +499,7 @@ describe('AO / Paley automated osteotomy planner', () => {
     const hto = res.candidates.find(c => c.id === 'hto')!;
     const afterJlo = simulatedKneeJointLineObliquity(leg, hto.simulation.leg, input.mmPerPixel, input.lateral);
     assertClose(afterJlo, hto.jloAfter!, 6);
-    assert.ok(afterJlo! > beforeJlo!);
+    assert.ok(afterJlo !== null && afterJlo > beforeJlo);
 
     const plan = newPlan('R');
     const film: FilmPlans = {

@@ -425,7 +425,7 @@ export function propagateMetricSigma(
       const minus = sample(shiftLandmarkPoints(input.points, name, -dx, -dy));
       for (const k of ['HKA', 'mLDFA', 'MPTA', 'JLCA', 'WBL', 'KJLO'] as const) {
         if (plus[k] === null || minus[k] === null) { valid[k] = false; continue; }
-        const deriv = (plus[k]! - minus[k]!) / (2 * hMm);
+        const deriv = (plus[k] - minus[k]) / (2 * hMm);
         varSum[k] += (deriv * s) ** 2;
       }
     }

@@ -70,8 +70,8 @@ async function suggest(request: SuggestRequest): Promise<SuggestReply> {
     if (knee.every(Number.isFinite)) {
       const kneeCrop = samplePoseKneeCrop(film, columns, rows, knee, mm, mirror);
       const poseOut = await poseSession.run({ knee_image: new ort.Tensor('float32', kneeCrop, [1, 1, POSE_V3.size, POSE_V3.size]) });
-      const deg = poseOut.pose_deg?.data as Float32Array | undefined;
-      const sigma = poseOut.pose_sigma?.data as Float32Array | undefined;
+      const deg = Object.hasOwn(poseOut, 'pose_deg') ? (poseOut.pose_deg.data as Float32Array) : undefined;
+      const sigma = Object.hasOwn(poseOut, 'pose_sigma') ? (poseOut.pose_sigma.data as Float32Array) : undefined;
       if (deg && deg.length >= 2 && Number.isFinite(deg[0]) && Number.isFinite(deg[1])) {
         pose = {
           yawRayDeg: deg[0],
