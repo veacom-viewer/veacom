@@ -14,7 +14,7 @@ import { cross, dot, length, scale, sub } from './geometry';
 export const FIT_MAX_DEGREES = 900;
 /** Equations 3 to 5: an electrode runs 0.35 mm off the lateral wall (the mean radius of a MED-EL FLEX array), so its
  * path is 0.7 mm shorter than each of A and B. */
-export const ELECTRODE_OFFSET_MM = 0.7;
+const ELECTRODE_OFFSET_MM = 0.7;
 /** The inserted lengths the readout gives the angle for, in mm: common lateral-wall array lengths. */
 export const ARRAY_LENGTHS_MM = [20, 24, 28, 31.5] as const;
 
@@ -96,19 +96,19 @@ export function cochleaEstimate(a: number, b: number): CochleaEstimate | { unava
 // A and B together. Both lie in the cochlear view and cross at the modiolar axis, B at right angles to A. These limits
 // are VEAcom's own, not published ones: they catch a B drawn on another plane or past A, not a reader's spread.
 /** B lies on A's plane when the planes they were drawn on are within this angle of each other... */
-export const SAME_PLANE_DEGREES = 2;
+const SAME_PLANE_DEGREES = 2;
 /** ...and B's points lie within this distance of A's plane (half the 1 mm slab of the cochlear view), mm. */
 export const SAME_PLANE_MM = 0.5;
 /** B more than this far from right angles to A is said beside the numbers, degrees. */
-export const SQUARE_DEGREES = 10;
+const SQUARE_DEGREES = 10;
 /** How far past either end of a line the two may cross and still count as crossing, mm. */
-export const CROSS_MM = 0.25;
+const CROSS_MM = 0.25;
 
 /** A drawn line: its two points (patient mm) and the normal of the plane it was drawn on. */
-export interface CochleaLine { points: readonly Vec3[]; normal: Vec3 }
+interface CochleaLine { points: readonly Vec3[]; normal: Vec3 }
 export type CochleaCaution = 'square' | 'cross';
 /** A and B as a pair: the angle between them (0° to 90°) and what limits the estimate, or why they are no pair. */
-export type CochleaPair = { angle: number; cautions: CochleaCaution[] } | { unavailable: 'plane' };
+type CochleaPair = { angle: number; cautions: CochleaCaution[] } | { unavailable: 'plane' };
 
 /** Whether B lies on A's plane, how square it is to A, and whether the two cross. */
 export function pairCochlea(a: CochleaLine, b: CochleaLine): CochleaPair {

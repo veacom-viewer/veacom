@@ -10,23 +10,30 @@ const one = (value: number) => value.toFixed(1);
 const WHY: Record<Exclude<NonNullable<CochleaReading['why']>, 'measure'>, MessageKey> = { plane: 'cochlea.notOnPlane', size: 'cochlea.tooSmall' };
 
 /** Under the checklist's cochlea rows (research): what A and B give on each side, in the list's Right and Left columns.
- * Every number is an estimate from A and B, marked so beside it, with its published error on its line. The box under it
- * says where the estimates come from and what they leave out (docs/cochlear-view.md). */
-export function CochleaReadout({ notes }: { notes: Notes }) {
+ * Every number is an estimate from A and B, marked so beside it, with its published error on its line; a limit is said
+ * beside the angle in a word. The box under it says where the estimates come from and what they leave out
+ * (docs/cochlear-view.md). `study` keeps a dismissed box to its study. */
+export function CochleaReadout({ notes, study }: { notes: Notes; study: string }) {
   const { t } = useTranslation();
   const readings = SIDES.map(side => ({ side, reading: cochleaReading(notes, side) }));
   const spread = readings.find(({ reading }) => reading.estimate)?.reading.estimate?.spread;
-  /** A side's cell for a value of its estimate: the value marked as an estimate, else – or why there is none. */
-  const cell = (side: 'right' | 'left', reading: CochleaReading, value: (estimate: CochleaEstimate) => string) => reading.estimate
-    ? <td key={side} data-side={side}><span className="cochlea-estimate" data-tooltip={t('cochlea.estimated')} aria-label={t('cochlea.estimated')}>≈</span>{value(reading.estimate)}</td>
-    : <td key={side} data-side={side} className="is-empty">{reading.why === 'plane' || reading.why === 'size' ? t('caliper.unavailable') : '–'}</td>;
-  const reach = (value: Reach) => 'unavailable' in value ? t('caliper.unavailable') : value.beyond ? t('cochlea.beyond') : `${Math.round(value.degrees)}°`;
+  /** A side's cell for a value of its estimate: the value marked as an estimate, a word where there is none (beyond the
+   * fitted range, or unavailable), else –. */
+  const cell = (side: 'right' | 'left', reading: CochleaReading, value: (estimate: CochleaEstimate) => { text: string; estimate: boolean }) => {
+    if (!reading.estimate) return <td key={side} data-side={side} className="is-empty">{reading.why === 'plane' || reading.why === 'size' ? t('caliper.unavailable') : '–'}</td>;
+    const shown = value(reading.estimate);
+    return <td key={side} data-side={side} className={shown.estimate ? undefined : 'is-caution'}>
+      {shown.estimate && <span className="cochlea-estimate" data-tooltip={t('cochlea.estimated')} aria-label={t('cochlea.estimated')}>≈</span>}{shown.text}</td>;
+  };
+  const length = (mm: number) => ({ text: `${one(mm)} mm`, estimate: true });
+  const reach = (value: Reach) => 'unavailable' in value ? { text: t('caliper.unavailable'), estimate: false }
+    : value.beyond ? { text: t('cochlea.beyond'), estimate: false } : { text: `${Math.round(value.degrees)}°`, estimate: true };
   // What keeps a side's estimate out, or limits it, in words beside the box's sources.
   const reasons = readings.flatMap(({ side, reading }) => {
     const name = t(side === 'right' ? 'checklist.right' : 'checklist.left'), lines: string[] = [];
     if (reading.why === 'plane' || reading.why === 'size') lines.push(t(WHY[reading.why], { side: name }));
-    if (reading.cautions?.includes('square')) lines.push(t('cochlea.notSquare', { side: name, angle: Math.round(reading.angle ?? 0) }));
-    if (reading.cautions?.includes('cross')) lines.push(t('cochlea.notCrossing', { side: name }));
+    if (reading.pair?.cautions.includes('square')) lines.push(t('cochlea.notSquare', { side: name, angle: Math.round(reading.pair.angle) }));
+    if (reading.pair?.cautions.includes('cross')) lines.push(t('cochlea.notCrossing', { side: name }));
     return lines;
   });
   const estimated = readings.some(({ reading }) => reading.estimate);
@@ -35,20 +42,22 @@ export function CochleaReadout({ notes }: { notes: Notes }) {
       <colgroup><col /><col className="cochlea-side" /><col className="cochlea-side" /></colgroup>
       <tbody>
         <tr data-row="angle"><th scope="row">{t('cochlea.angle')}</th>
-          {readings.map(({ side, reading }) => <td key={side} data-side={side} className={reading.angle === undefined ? 'is-empty' : reading.cautions?.includes('square') ? 'is-caution' : undefined}>
-            {reading.angle === undefined ? '–' : `${Math.round(reading.angle)}°`}</td>)}</tr>
+          {readings.map(({ side, reading: { pair } }) => <td key={side} data-side={side} className={!pair ? 'is-empty' : pair.cautions.length ? 'is-caution' : undefined}>
+            {pair ? `${Math.round(pair.angle)}°` : '–'}
+            {pair?.cautions.includes('square') && <small>{t('cochlea.notSquareShort')}</small>}
+            {pair?.cautions.includes('cross') && <small>{t('cochlea.notCrossingShort')}</small>}</td>)}</tr>
         <tr data-row="first-turn"><th scope="row">{t('cochlea.firstTurn')}<small>{t('cochlea.meanError', { value: `${LENGTH_ERROR_MM[360]} mm` })}</small></th>
-          {readings.map(({ side, reading }) => cell(side, reading, estimate => `${one(estimate.firstTurn)} mm`))}</tr>
+          {readings.map(({ side, reading }) => cell(side, reading, estimate => length(estimate.firstTurn)))}</tr>
         <tr data-row="two-turns"><th scope="row">{t('cochlea.twoTurns')}<small>{t('cochlea.meanError', { value: `${LENGTH_ERROR_MM[720]} mm` })}</small></th>
-          {readings.map(({ side, reading }) => cell(side, reading, estimate => `${one(estimate.twoTurns)} mm`))}</tr>
+          {readings.map(({ side, reading }) => cell(side, reading, estimate => length(estimate.twoTurns)))}</tr>
         <tr className="cochlea-group"><th scope="rowgroup" colSpan={3}>{t('cochlea.reach')}<small>{t('cochlea.meanError', { value: `${ANGLE_ERROR_DEGREES}°` })}</small></th></tr>
-        {ARRAY_LENGTHS_MM.map((length, row) => <tr key={length} data-row={`reach-${length}`}><th scope="row">{t('cochlea.arrayLength', { length })}</th>
+        {ARRAY_LENGTHS_MM.map((inserted, row) => <tr key={inserted} data-row={`reach-${inserted}`}><th scope="row">{t('cochlea.arrayLength', { length: inserted })}</th>
           {readings.map(({ side, reading }) => cell(side, reading, estimate => reach(estimate.reach[row].reach)))}</tr>)}
       </tbody>
     </table>
     {!estimated && !reasons.length && <p className="cochlea-empty">{t('cochlea.empty')}</p>}
     {(estimated || reasons.length > 0) && <WarningBox title={t('cochlea.cautionTitle')} className="cochlea-cautions"
-      dismissKey={`cochlea:${reasons.join('|')}:${spread ? one(spread.firstTurn) : ''}`}>
+      dismissKey={`cochlea:${study}:${reasons.join('|')}:${spread ? one(spread.firstTurn) : ''}`}>
       {reasons.map(reason => <p key={reason}>{reason}</p>)}
       <p>{t('cochlea.source', { one: LENGTH_ERROR_MM[360], two: LENGTH_ERROR_MM[720] })}</p>
       {spread && <p>{t('cochlea.spread', { spread: READER_SPREAD_A_MM, first: one(spread.firstTurn), two: one(spread.twoTurns) })}</p>}

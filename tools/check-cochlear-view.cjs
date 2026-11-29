@@ -196,13 +196,27 @@ async function main() {
     }
     assert.match(await value('first-turn', 'right'), /^≈\d+\.\d mm$/, 'Each estimate is marked so, with its unit.');
     assert.equal(await value('first-turn', 'left'), '–');
-    assert.match(await readout.locator('[data-row="first-turn"] th small').textContent(), /^mean error 0\.12 mm$/);
+    assert.match(await readout.locator('[data-row="first-turn"] th small').textContent(), /^mean absolute error 0\.12 mm$/);
     const box = page.locator('.cochlea-cautions');
     assert.match(await box.textContent(), /Schurzig 2018/);
     assert.match(await box.textContent(), /Iyaniwura 2017/);
     assert.equal(await box.locator('[data-action="warning-dismiss"]').count(), 1);
     check('The readout gives each estimate with its unit, marked as one, with its published error, and the caution box with its sources',
       { firstTurn: await value('first-turn', 'right'), twoTurns: await value('two-turns', 'right') });
+
+    // The left side: A and B turned 45° in the plane, off the right side's lines, and scaled in about the axis to a
+    // cochlea smaller than any normal one, so that 28 and 31.5 mm reach past the fitted 900°.
+    const normal = unit(coronal.frame.normal), centre = cochlea.view.centre;
+    const moved = (points, factor, degrees) => points.map(point => {
+      const offset = sub(point, centre), across = cross(normal, offset), radians = degrees * Math.PI / 180;
+      return centre.map((value, i) => value + factor * (offset[i] * Math.cos(radians) + across[i] * Math.sin(radians)));
+    });
+    await measure('cochlea-a', 'left', moved(cochlea.a, 0.68, 45));
+    await measure('cochlea-b', 'left', moved(cochlea.b, 0.68, 45));
+    assert.equal(await value('angle', 'left'), '90°');
+    for (const length of [28, 31.5]) assert.equal(await value(`reach-${length}`, 'left'), 'Over 900°, beyond the fitted range', `${length} mm: no estimate mark past 900°`);
+    for (const length of [20, 24]) assert.match(await value(`reach-${length}`, 'left'), /^≈\d+°$/);
+    check('Past the fitted 900°, the readout says so in words, without the estimate mark', { left: await value('reach-24', 'left') });
 
     // Nothing covers the image: the checklist sits beside the panes.
     const panel = await checklist.boundingBox(), panes = await page.locator('.viewport-grid, .imaging-workspace').first().boundingBox();
@@ -215,11 +229,40 @@ async function main() {
     await page.getByTestId('tool-language').press('Enter');
     await page.getByTestId('language-tr').press('Enter');
     await checklist.getByText('Ameliyat öncesi kontrol').waitFor();
-    assert.match(await readout.locator('[data-row="first-turn"] th small').textContent(), /^ort\. hata 0\.12 mm$/);
+    assert.match(await readout.locator('[data-row="first-turn"] th small').textContent(), /^ort\. mutlak hata 0\.12 mm$/);
     await readout.scrollIntoViewIfNeeded();
     await settled();
     await page.screenshot({ path: path.join(output, 'cochlear-view-tr.png') });
     check('In Turkish: the rows, the readout and its caution box');
+    await page.getByTestId('tool-language').press('Enter');
+    await page.getByTestId('language-en').press('Enter');
+    await checklist.getByText('Pre-operative check').waitFor();
+
+    // A B slanted 25° from right angles to A is said beside the angle and in the box.
+    await measure('cochlea-b', 'left', moved(cochlea.b, 0.68, 70));
+    assert.equal(await value('angle', 'left'), '65°not square');
+    assert.match(await box.textContent(), /Left: B is 65° to A, not at right angles\./);
+    await readout.scrollIntoViewIfNeeded();
+    await settled();
+    await page.screenshot({ path: path.join(output, 'cochlear-view-not-square-en.png') });
+    // A B measured three slices (about 1 mm) off A's plane gives that side no estimate, and says why.
+    const slice = (await state()).view.slice;
+    await page.evaluate(next => window.__VEACOM_TEST__.setView({ slice: next }), slice + 3);
+    await page.waitForFunction(next => window.__VEACOM_TEST__.state().view.slice === next, slice + 3);
+    await measure('cochlea-b', 'left', moved(cochlea.b, 0.68, 45));
+    assert.equal(await value('angle', 'left'), '–');
+    assert.equal(await value('first-turn', 'left'), 'Unavailable');
+    assert.equal(await value('reach-31.5', 'left'), 'Unavailable');
+    assert.match(await box.textContent(), /Left: B is not on A’s plane\. Measure both in one cochlear view\./);
+    assert.match(await value('first-turn', 'right'), /^≈/, 'The right side keeps its estimate.');
+    await readout.scrollIntoViewIfNeeded();
+    await settled();
+    await page.screenshot({ path: path.join(output, 'cochlear-view-off-plane-en.png') });
+    // Dismissed, the box goes; the words beside the values stay.
+    await box.locator('[data-action="warning-dismiss"]').click();
+    assert.equal(await box.count(), 0);
+    assert.equal(await value('first-turn', 'left'), 'Unavailable');
+    check('B slanted from A, or off its plane, is said beside the values and in the box; dismissing the box keeps the words beside them');
 
     assert.deepEqual(errors, [], 'No page errors.');
     await fs.writeFile(path.join(output, 'cochlear-view-checks.json'), JSON.stringify({ checks, errors }, null, 2));

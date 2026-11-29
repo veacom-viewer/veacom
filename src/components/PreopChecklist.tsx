@@ -243,7 +243,7 @@ export function PreopChecklist({ series, hidePatient, onClose, onNote, onGoTo, o
           </div>;
         })}
         {/* Under the cochlea's A and B: what they give on each side, in the same columns. */}
-        {group.items.some(item => item.id === 'cochlea-b') && <CochleaReadout notes={state.notes} />}
+        {group.items.some(item => item.id === 'cochlea-b') && <CochleaReadout notes={state.notes} study={key} />}
       </div>)}
     </div>
     <div className="preop-detail" role="group" aria-label={selected.label[locale]} data-testid="checklist-detail" data-detail-item={selected.id}>

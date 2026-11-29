@@ -143,7 +143,7 @@ describe('A and B together', () => {
     // Still estimated, with what limits it said beside the numbers.
     const reading = cochleaReading({ 'cochlea-a': { right: noted('cochleaA', A_POINTS) }, 'cochlea-b': { right: noted('cochleaB', beside) } }, 'right');
     assert.ok(reading.estimate);
-    assert.deepEqual(reading.cautions, ['cross']);
+    assert.deepEqual(reading.pair?.cautions, ['cross']);
   });
 });
 

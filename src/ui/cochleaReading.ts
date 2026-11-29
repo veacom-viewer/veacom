@@ -8,10 +8,9 @@ export interface CochleaReading {
   a?: number; b?: number;
   /** Why there is no estimate: A or B not measured yet, B not on A's plane, or sizes no electrode path fits in. */
   why?: 'measure' | 'plane' | 'size';
-  /** The angle between A and B, 0° to 90°, when they lie on one plane. */
-  angle?: number;
-  /** What limits the estimate: B far from right angles to A, or the two not crossing. */
-  cautions?: CochleaCaution[];
+  /** When they lie on one plane: the angle between A and B (0° to 90°), and what limits the estimate (B far from right
+   * angles to A, or the two not crossing). */
+  pair?: { angle: number; cautions: CochleaCaution[] };
   estimate?: CochleaEstimate;
 }
 
@@ -30,6 +29,6 @@ export function cochleaReading(notes: Notes, side: 'right' | 'left'): CochleaRea
   const pair = pairCochlea(a.line, b.line);
   if ('unavailable' in pair) return { ...sizes, why: 'plane' };
   const estimate = cochleaEstimate(a.size, b.size);
-  if ('unavailable' in estimate) return { ...sizes, why: 'size', angle: pair.angle, cautions: pair.cautions };
-  return { ...sizes, angle: pair.angle, cautions: pair.cautions, estimate };
+  if ('unavailable' in estimate) return { ...sizes, why: 'size', pair };
+  return { ...sizes, pair, estimate };
 }

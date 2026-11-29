@@ -73,6 +73,7 @@
 .cochlea-readout td { padding: 5px 0 5px 6px; text-align: center; color: var(--text-strong); font-variant-numeric: tabular-nums; line-height: 1.3; }
 .cochlea-readout td.is-empty { color: var(--text-tertiary); }
 .cochlea-readout td.is-caution { color: var(--warning); }
+.cochlea-readout td small { display: block; font-size: var(--text-xs); }
 .cochlea-readout .cochlea-group th { padding-top: 9px; }
 /* An estimate is marked so beside its value, in the caution colour; its name says it to a screen reader. */
 .cochlea-estimate { margin-right: 2px; color: var(--warning); }

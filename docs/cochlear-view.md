@@ -44,7 +44,9 @@ Under the A and B rows, in the checklist's Right and Left columns:
 - the length of the outer (lateral) wall to one and two turns;
 - the angle reached by an array inserted 20, 24, 28 and 31.5 mm along the lateral wall.
 
-Each number is marked ≈ as an estimate. Its line gives the published mean error. A dismissible caution box gives the
+Each estimate is marked ≈. Its line gives the published mean absolute error. An angle past the fitted range, or a side
+with no estimate, says so in words, without the mark. B far from right angles to A, or not crossing it, is said in a
+word beside the angle. A dismissible caution box gives the
 source, the reader spread in A and the angle's assumptions. Copy for the report and the theatre card give A and B, not
 the estimates.
 
