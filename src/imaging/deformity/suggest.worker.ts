@@ -7,31 +7,41 @@ import runtimeBinary from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 import type { PixelArray } from '../../model';
 import { ownScript } from '../../web/trusted-types';
 import { CROP_KINDS, CROP_TYPE_ID, STAGE_A, STAGE_B, cropCentre, decodeStageA, readStageB, sampleCrop, stageACanvas, windowed, type Anchors, type ChannelPoint, type Channel, type ImageLeg } from './suggest';
+import { POSE_V3, POSE_V3_SHIFTS_MM, averagePoseV3Outputs, samplePoseKneeCrops5, type RawPoseV3 } from './poseV3';
 
 export interface SuggestRequest {
   id: number;
-  /** The two graphs, sent with the first request to a Worker. */
-  models?: { stageA: ArrayBuffer; stageB: ArrayBuffer };
+  /** The landmark and optional Pose v3 graphs, sent with the first request to a Worker. */
+  models?: { stageA: ArrayBuffer; stageB: ArrayBuffer; poseV3?: ArrayBuffer };
   /** One frame's stored values, row by row, inverted when MONOCHROME1. */
   film: { pixels: PixelArray; columns: number; rows: number; mm: [number, number]; invert: boolean };
   leg: ImageLeg;
 }
-export type SuggestReply = { id: number; ok: true; anchors: Record<ImageLeg, Anchors>; channels: Partial<Record<Channel, ChannelPoint>>; threads: number;
-  timings: { window: number; stageA: number; crops: number; stageB: number } } | { id: number; ok: false; error: string };
+export type SuggestReply = { id: number; ok: true; anchors: Record<ImageLeg, Anchors>; channels: Partial<Record<Channel, ChannelPoint>>; pose?: RawPoseV3; threads: number;
+  timings: { window: number; stageA: number; crops: number; stageB: number; poseV3?: number } } | { id: number; ok: false; error: string };
 
 // The browser build requires Trusted Types in Workers too: onnxruntime starts its threads from its own script, on this site.
 (globalThis as { trustedTypes?: { createPolicy(name: string, rules: object): unknown } }).trustedTypes?.createPolicy('default', { createScriptURL: ownScript });
 ort.env.wasm.wasmPaths = { mjs: runtimeScript, wasm: runtimeBinary };
 
-let sessions: Promise<{ a: ort.InferenceSession; b: ort.InferenceSession }> | null = null;
+let sessions: Promise<{ a: ort.InferenceSession; b: ort.InferenceSession; pose?: ort.InferenceSession }> | null = null;
 
 async function suggest(request: SuggestRequest): Promise<SuggestReply> {
   if (request.models && !sessions) {
-    const { stageA, stageB } = request.models;
-    sessions = Promise.all([ort.InferenceSession.create(new Uint8Array(stageA)), ort.InferenceSession.create(new Uint8Array(stageB))]).then(([a, b]) => ({ a, b }));
+    const { stageA, stageB, poseV3 } = request.models;
+    sessions = Promise.all([
+      ort.InferenceSession.create(new Uint8Array(stageA)),
+      ort.InferenceSession.create(new Uint8Array(stageB)),
+      poseV3
+        ? ort.InferenceSession.create(new Uint8Array(poseV3)).catch((error: unknown) => {
+          console.error('Optional Pose v3 session failed to load:', error);
+          return undefined;
+        })
+        : Promise.resolve(undefined),
+    ]).then(([a, b, pose]) => ({ a, b, pose }));
   }
   if (!sessions) throw new Error('The landmark model is not loaded.');
-  const { a, b } = await sessions;
+  const { a, b, pose: poseSession } = await sessions;
   const { pixels, columns, rows, mm, invert } = request.film, mirror = request.leg === 'right';
   let start = performance.now();
   const lap = () => { const now = performance.now(), took = now - start; start = now; return took; };
@@ -57,7 +67,34 @@ async function suggest(request: SuggestRequest): Promise<SuggestReply> {
   const fine = await b.run(feeds);
   const sigmaPx = Object.hasOwn(fine, 'sigma_px') ? (fine.sigma_px.data as Float32Array) : undefined;
   const channels = readStageB(fine.coords.data as Float32Array, fine.confidence.data as Float32Array, CROP_KINDS, centres, mm, mirror, sigmaPx);
-  return { id: request.id, ok: true, anchors: legs, channels, threads: ort.env.wasm.numThreads ?? 1, timings: { window, stageA, crops: cropTime, stageB: lap() } };
+  const stageBTime = lap();
+  let pose: RawPoseV3 | undefined;
+  let poseTime: number | undefined;
+  if (poseSession) {
+    const knee = channels.kneeCentre?.point ?? anchors.knee;
+    if (knee.every(Number.isFinite)) {
+      try {
+        const count = POSE_V3_SHIFTS_MM.length;
+        const kneeBatch = samplePoseKneeCrops5(film, columns, rows, knee, mm, mirror);
+        const poseOut = await poseSession.run({ knee_image: new ort.Tensor('float32', kneeBatch, [count, 1, POSE_V3.size, POSE_V3.size]) });
+        const deg = Object.hasOwn(poseOut, 'pose_deg') ? (poseOut.pose_deg.data as Float32Array) : undefined;
+        const sigma = Object.hasOwn(poseOut, 'pose_sigma') ? (poseOut.pose_sigma.data as Float32Array) : undefined;
+        if (deg) pose = averagePoseV3Outputs(deg, sigma, count, knee[0]);
+      } catch (error) {
+        console.error('Optional Pose v3 inference failed:', error);
+      }
+      poseTime = lap();
+    }
+  }
+  return {
+    id: request.id,
+    ok: true,
+    anchors: legs,
+    channels,
+    ...(pose ? { pose } : {}),
+    threads: ort.env.wasm.numThreads ?? 1,
+    timings: { window, stageA, crops: cropTime, stageB: stageBTime, ...(poseTime !== undefined ? { poseV3: poseTime } : {}) },
+  };
 }
 
 self.onmessage = ({ data }: MessageEvent<SuggestRequest>) => {

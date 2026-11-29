@@ -21,6 +21,8 @@ export interface LegInput {
   /** The leg's lateral side as a direction on the image, in pixels, or null when the film does not say which side of
    * the image is the patient's right. */
   lateral: Point | null;
+  /** Optional symmetric outward extension of the tibial plateau span for WBL % only (fraction of detected span, default 0). */
+  plateauRimExtensionSpanRatio?: number;
 }
 
 /** Why a value is not given: landmarks not placed, a pair placed on one point (no line), or a reason. */
@@ -142,9 +144,16 @@ export function measureLeg(input: LegInput): Leg {
     ...(mad !== null && unitName === 'mm' ? { verdict: verdict('MAD', mad) } : {}) };
   angle('HKA', madMissing, () => { const size = angleBetween(sub(K!, H!), tibiaAxis!); return size === null || mad === null ? null : size * (mad < 0 ? -1 : 1); });
   // The weight-bearing line's crossing of the plateau, as a share of its width from the medial edge (Fujisawa).
+  // `tibialLine` stays on the input landmarks so cut sizing and drawing never depend on the WBL rim-extension rule.
   const wbl = H && A && plateau && lateral ? intersect(H, sub(A, H), plateau[0], sub(plateau[1], plateau[0])) : null;
   const plateauMedial = plateau && lateral ? (dot(sub(plateau[1], plateau[0]), lateral) >= 0 ? plateau[0] : plateau[1]) : null;
-  const share = wbl && plateau && plateauMedial ? along(wbl, plateauMedial, plateauMedial === plateau[0] ? plateau[1] : plateau[0]) : null;
+  const plateauLateral = plateau && plateauMedial ? (plateauMedial === plateau[0] ? plateau[1] : plateau[0]) : null;
+  const rimExt = input.plateauRimExtensionSpanRatio && Number.isFinite(input.plateauRimExtensionSpanRatio) && input.plateauRimExtensionSpanRatio > 0
+    ? input.plateauRimExtensionSpanRatio / 2
+    : 0;
+  const wblMedial = plateauMedial && plateauLateral && rimExt > 0 ? sub(plateauMedial, scale(sub(plateauLateral, plateauMedial), rimExt)) : plateauMedial;
+  const wblLateral = plateauMedial && plateauLateral && rimExt > 0 ? add(plateauLateral, scale(sub(plateauLateral, plateauMedial), rimExt)) : plateauLateral;
+  const share = wbl && wblMedial && wblLateral ? along(wbl, wblMedial, wblLateral) : null;
   values.WBL = { key: 'WBL', value: share === null ? null : share * 100, unit: '%', ...(needs(['femoralHeadContour', H], ['ankleCentre', A], ['tibialPlateauMedial', plateau], ['tibialPlateauLateral', plateau]) ? { missing: needs(['femoralHeadContour', H], ['ankleCentre', A], ['tibialPlateauMedial', plateau], ['tibialPlateauLateral', plateau])! } : !lateral ? { missing: lateralMissing } : {}) };
   const span = (key: 'femurLength' | 'tibiaLength' | 'limbLength', a: Point | null, b: Point | null, missing: Missing | undefined) => {
     values[key] = { key, value: a && b ? length(sub(b, a)) : null, unit: unitName, ...(missing ? { missing } : {}) };

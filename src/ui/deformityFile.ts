@@ -41,6 +41,8 @@ export interface LandmarkLabel {
   /** A femoral head outline from the model: its accepted points lie on a circle around the model's hip centre, not on
    * the head's outline as the reader traced it (suggest.ts kitSuggestions). */
   construction?: 'hipCentreRing';
+  /** Accepted Stage B v3 per-landmark 1-sigma uncertainty (σ_x, σ_y) in mm; omitted for manual landmarks. */
+  sigmaMm?: [number, number];
 }
 
 export type SerializedOsteotomy = Omit<Osteotomy, 'id'>;
@@ -72,6 +74,7 @@ function serializeOsteotomy(o: Osteotomy): SerializedOsteotomy {
     wedge: o.wedge, degrees: o.degrees, direction: o.direction,
     shiftLateral: o.shiftLateral, shiftDistal: o.shiftDistal, lengthen: o.lengthen,
     fragment: o.fragment.map(p => [p[0], p[1]]),
+    ...(o.wedgeApproximate ? { wedgeApproximate: true } : {}),
   };
 }
 
@@ -101,10 +104,16 @@ export async function planFile(film: FilmPlans, frame: Series, now = new Date())
     active: Math.max(0, film.plans.findIndex(plan => plan.id === film.active)),
     plans: film.plans.map(plan => {
       const view = planView(film, frame, plan);
-      const label = (name: LandmarkLabel['name'], points: readonly Point[], provenance: LandmarkLabel['provenance'], origin = plan.origin?.[name === 'hipCentre' ? 'femoralHeadContour' : name]): LandmarkLabel => ({
-        name, points: points.map(p => [p[0], p[1]]), confidence: origin?.model ? { ...origin.model, ...(origin.unchecked ? { unchecked: true as const } : {}) } : 'manual',
-        provenance, spacing: state, side: plan.side, software: version,
-        suggestionShown: Boolean(origin?.shown), ...(name === 'femoralHeadContour' && origin?.model && origin.construction ? { construction: origin.construction } : {}) });
+      const label = (name: LandmarkLabel['name'], points: readonly Point[], provenance: LandmarkLabel['provenance'], origin = plan.origin?.[name === 'hipCentre' ? 'femoralHeadContour' : name]): LandmarkLabel => {
+        const sigma = name === 'hipCentre' ? undefined : plan.sigmaMm?.[name];
+        return {
+          name, points: points.map(p => [p[0], p[1]]), confidence: origin?.model ? { ...origin.model, ...(origin.unchecked ? { unchecked: true as const } : {}) } : 'manual',
+          provenance, spacing: state, side: plan.side, software: version,
+          suggestionShown: Boolean(origin?.shown),
+          ...(name === 'femoralHeadContour' && origin?.model && origin.construction ? { construction: origin.construction } : {}),
+          ...(sigma && origin?.model ? { sigmaMm: [sigma[0], sigma[1]] } : {}),
+        };
+      };
       const landmarks = LANDMARKS.filter(name => plan.points[name]?.length).map(name => label(name, plan.points[name]!, plan.provenance[name] ?? plan.points[name]!.map(() => 'placed' as const)));
       if (view.leg.hip) landmarks.push({ ...label('hipCentre', [view.leg.hip.centre], ['derived']), derivedFrom: 'femoralHeadContour' });
       const serialized = plan.osteotomies.map(serializeOsteotomy);
@@ -151,6 +160,7 @@ export async function parsePlanFile(text: string, film: FilmPlans, frame: Series
       id: newCutId(), bone: o.bone, cut: [cut[0], cut[1]], hinge, wedge: o.wedge,
       degrees: Math.abs(o.degrees as number), direction: o.direction,
       shiftLateral: o.shiftLateral as number, shiftDistal: o.shiftDistal as number, lengthen: o.lengthen as number, fragment,
+      ...(o.wedgeApproximate === true ? { wedgeApproximate: true } : {}),
     };
   };
   const text64 = (s: unknown) => typeof s === 'string' ? s.slice(0, 64) : '';
@@ -182,8 +192,24 @@ export async function parsePlanFile(text: string, film: FilmPlans, frame: Series
       // channel is one with no real-film check: a file saved again by a VEAcom that drops the mark never makes it checked.
       const unchecked = from && ((isObject(label.confidence) && label.confidence.unchecked === true) || (sameModel(from, MODEL) && (UNCHECKED as readonly string[]).includes(name)));
       // Where the points came from and whether a suggestion was shown are kept apart, each as the file says.
+      // Clear any earlier metadata for the same landmark name so duplicate entries cannot leave stale origin or sigma.
+      if (plan.origin && name in plan.origin) {
+        const { [name]: _oldOrigin, ...restOrigin } = plan.origin;
+        plan.origin = Object.keys(restOrigin).length ? restOrigin : undefined;
+      }
+      if (plan.sigmaMm && name in plan.sigmaMm) {
+        const { [name]: _oldSigma, ...restSigma } = plan.sigmaMm;
+        plan.sigmaMm = Object.keys(restSigma).length ? restSigma : undefined;
+      }
       if (shown || from) plan.origin = { ...plan.origin, [name]: { ...(shown ? { shown: true as const } : {}), ...(from ? { model: from } : {}), ...(unchecked ? { unchecked: true as const } : {}),
         ...(ring ? { construction: 'hipCentreRing' as const } : {}) } };
+      if (label.sigmaMm !== undefined) {
+        if (!Array.isArray(label.sigmaMm) || label.sigmaMm.length !== 2 || !finite(label.sigmaMm[0]) || !finite(label.sigmaMm[1])
+          || label.sigmaMm[0] < 0 || label.sigmaMm[1] < 0 || label.sigmaMm[0] > 50 || label.sigmaMm[1] > 50) return { error: 'content' };
+        if (from && provenance.every(p => p === 'accepted')) {
+          plan.sigmaMm = { ...plan.sigmaMm, [name]: [label.sigmaMm[0], label.sigmaMm[1]] };
+        }
+      }
     }
     if (value.version === 2 || entry.osteotomies !== undefined) {
       if (!Array.isArray(entry.osteotomies) || entry.osteotomies.length > MAX_OSTEOTOMIES) return { error: 'content' };

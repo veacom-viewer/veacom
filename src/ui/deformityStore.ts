@@ -8,6 +8,7 @@ import type { LandmarkName } from '../imaging/deformity/landmarks';
 import type { Landmarks, Side } from '../imaging/deformity/measure';
 import type { Osteotomy } from '../imaging/deformity/osteotomy';
 import type { Point } from '../imaging/deformity/plane';
+import type { KneePoseV3 } from '../imaging/deformity/poseV3';
 import type { Series } from '../model';
 import { filmKey } from '../imaging/radiograph';
 
@@ -30,7 +31,11 @@ export interface LegPlan {
   activeCut?: number;
   /** The model's suggestions the reader has not accepted or moved yet: drawn apart from the landmarks and never measured.
    * `unchecked`: the suggested landmarks whose model channels have no check on real films (suggest.ts UNCHECKED). */
-  suggested?: { model: ModelRef; points: Landmarks; unchecked?: LandmarkName[] };
+  suggested?: { model: ModelRef; points: Landmarks; unchecked?: LandmarkName[]; sigmaMm?: Partial<Record<LandmarkName, readonly [number, number]>> };
+  /** Accepted model per-landmark 1-sigma uncertainty (σ_x, σ_y) in mm (Stage B v3 RLE); cleared when manually placed/moved. */
+  sigmaMm?: Partial<Record<LandmarkName, readonly [number, number]>>;
+  /** Knee axial-rotation estimate from Pose v3 (ray frame + cabin frame) for this leg, when suggested. */
+  pose?: KneePoseV3;
   /** Per landmark: a suggestion of it has been on screen (`shown`), the model its points came from while the reader
    * keeps the points a suggestion gave (`model`), whether that model's channel was unchecked on real films
    * (`unchecked`), and how the model made them (`construction`: the femoral head's ring around the model's hip centre).
@@ -73,12 +78,16 @@ export interface DeformityState {
   editCutout: boolean;
   /** Whether calibrated planning guides (wedge mm scale & shaft axes) are drawn over the radiograph. */
   showGuides: boolean;
+  /** Chosen auto-plan target WBL percentage per plan id (shared between panel controls and on-film marker). */
+  targetWblByPlan: Readonly<Record<string, number>>;
 }
 
 export { filmKey };
 export interface FilmSelection { seriesId: string; key: string }
 
-let state: DeformityState = { open: false, films: {}, placing: null, simulate: true, editCutout: false, showGuides: false };
+let state: DeformityState = {
+  open: false, films: {}, placing: null, simulate: true, editCutout: false, showGuides: false, targetWblByPlan: {},
+};
 const listeners = new Set<() => void>();
 let rememberHook: ((calibration?: FilmSelection) => void) | null = null;
 let counter = 0;
@@ -97,6 +106,10 @@ export const deformity = {
   setSimulate(simulate: boolean) { set({ ...state, simulate }); },
   setEditCutout(editCutout: boolean) { set({ ...state, editCutout }); },
   setShowGuides(showGuides: boolean) { set({ ...state, showGuides }); },
+  setTargetWbl(planId: string, percent: number) {
+    if (state.targetWblByPlan[planId] === percent) return;
+    set({ ...state, targetWblByPlan: { ...state.targetWblByPlan, [planId]: percent } });
+  },
   /** The film's plans, made with one plan per side the film shows when it has none yet (not an undo step). */
   ensure(series: Pick<Series, 'id' | 'uid' | 'frameMetadata'>, frame: number, sides: Side[]): FilmPlans {
     const key = filmKey(series, frame), existing = state.films[key];

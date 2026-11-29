@@ -8,7 +8,7 @@ import {
 import { lateralOnImage, measureLeg, type LegInput } from '../src/imaging/deformity/measure';
 import { coraNeeds, coras, malalignmentTest } from '../src/imaging/deformity/analysis';
 import {
-  coraCut, coraPlaceable, fragmentFor, insertFragmentVertex, MAX_FRAGMENT_POINTS, moved, movedLandmarks, paleyRule,
+  clipFragmentProximal, coraCut, coraPlaceable, fragmentFor, insertFragmentVertex, MAX_FRAGMENT_POINTS, moved, movedLandmarks, paleyRule,
   removeFragmentVertex, rotationHandlePoint, simplifyFragment, simulate, simulateMany, solveAngle,
   solveAngleMany, sortOsteotomies, type Osteotomy,
 } from '../src/imaging/deformity/osteotomy';
@@ -259,8 +259,8 @@ describe('a simulated osteotomy', () => {
   };
   it('turns the distal fragment about the hinge and measures again', () => {
     const input = straight(), before = measureLeg(input), osteotomy = plan(input);
-    // The fragment: the cut carried 25 mm on each side, then down to 60 mm past the ankle.
-    assert.deepEqual(osteotomy.fragment, [[45, 500], [-45, 500], [-45, 860], [45, 860]]);
+    // The fragment: asymmetric lateral/medial soft-tissue margin across the cut, tracking down 120 mm past the ankle.
+    assert.deepEqual(osteotomy.fragment, [[44, 500], [-68, 500], [-64, 920], [35, 920]]);
     const result = simulate(input, before, osteotomy)!;
     // Valgus turns the ankle laterally (−x): about (−20, 500) by 10°, (20, 300) goes to (20 cos 10° − 300 sin 10°, ...).
     const ankle = result.leg.ankle!;
@@ -645,6 +645,31 @@ describe('multi-level osteotomies, joint solvers, polygon editing and CORA prese
       assertClose(recovered[i][0], want[0], 9);
       assertClose(recovered[i][1], want[1], 9);
     });
+  });
+
+  it('tracks the actual ankle on a varus femoral cutout and clips intercalary segments cleanly at the tibial cut', () => {
+    // Severe 10-deg varus right leg: hip at (0, 0), knee shifted laterally (-30, 400), ankle back medially (+30, 800).
+    const varusInput: LegInput = {
+      ...straight(),
+      points: {
+        ...straight().points,
+        kneeCentre: [[-30, 400]],
+        ankleCentre: [[30, 800]],
+      },
+    };
+    const leg = measureLeg(varusInput);
+    const femurFrag = fragmentFor([[-10, 350], [-50, 350]], 'femur', leg, [1, 1])!;
+    assert.equal(femurFrag.length, 4);
+    // Bottom edge midpoint must track near the actual ankle x = +30 (not slant laterally to -60 along the femur axis).
+    const bottomMidX = (femurFrag[2][0] + femurFrag[3][0]) / 2;
+    assert.ok(Math.abs(bottomMidX - 30) < 15, `Expected bottom cutout centred near ankle x=30, got ${bottomMidX.toFixed(1)}`);
+
+    // Clipping the femoral cutout at a tibial cut (y = 450) removes every vertex distal to y = 450.
+    const clipped = clipFragmentProximal(femurFrag, [[0, 450], [-40, 450]], [0, 1], [1, 1]);
+    assert.ok(clipped.length >= 4);
+    for (const [, y] of clipped) {
+      assert.ok(y <= 450.001, `Expected intercalary polygon vertex proximal to tibial cut y=450, got y=${y}`);
+    }
   });
 });
 

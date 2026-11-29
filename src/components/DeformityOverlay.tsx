@@ -10,6 +10,7 @@ import { screenToWorld, sourceFrameSeries, type ScreenMapping } from '../imaging
 import { sliceRenderer } from '../imaging/sliceRenderer';
 import { usesSourceFrames } from '../imaging/viewState';
 import type { Cora } from '../imaging/deformity/analysis';
+import { defaultTargetWbl, targetWblPointOnPlateau } from '../imaging/deformity/autoplan';
 import { isContour, LANDMARK_MARK, LANDMARKS } from '../imaging/deformity/landmarks';
 import {
   MAX_FRAGMENT_POINTS, moved, rotationHandlePoint, simplifyFragment, type CutSimulation, type Osteotomy,
@@ -118,7 +119,7 @@ function drawPlanLayers(
     if (active.length === 1) {
       const layer = active[0];
       sliceRenderer().render(target, volume, movedView(frame, view, size, layer.hinge, layer.hingeMoved, layer.degrees));
-      const corners = layer.cut.osteotomy.fragment.map(p => pixelToScreen(frame, mapping, moved(layer.cut.totalMotion, p, plan.mm)));
+      const corners = layer.segment.map(p => pixelToScreen(frame, mapping, moved(layer.cut.totalMotion, p, plan.mm)));
       context.save();
       context.globalCompositeOperation = 'destination-in';
       context.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -133,17 +134,16 @@ function drawPlanLayers(
       for (let i = 0; i < active.length; i++) {
         const layer = active[i];
         sliceRenderer().render(off, volume, movedView(frame, view, size, layer.hinge, layer.hingeMoved, layer.degrees));
-        const corners = layer.cut.osteotomy.fragment.map(p => pixelToScreen(frame, mapping, moved(layer.cut.totalMotion, p, plan.mm)));
+        const corners = layer.segment.map(p => pixelToScreen(frame, mapping, moved(layer.cut.totalMotion, p, plan.mm)));
         offContext.save();
         offContext.globalCompositeOperation = 'destination-in';
         offContext.setTransform(dpr, 0, 0, dpr, 0, 0);
         tracePolygon(offContext, corners);
         offContext.fill();
-        // Subtract more distal moving fragments in this segment's moved frame so proximal segments never double-draw
-        // behind distal ones.
+        // Also subtract any more-distal custom cutout polygons in this segment's moved frame so layers never double-draw.
         offContext.globalCompositeOperation = 'destination-out';
         for (let j = i + 1; j < active.length; j++) {
-          const distalCorners = active[j].cut.osteotomy.fragment.map(p => pixelToScreen(frame, mapping, moved(layer.cut.totalMotion, p, plan.mm)));
+          const distalCorners = active[j].segment.map(p => pixelToScreen(frame, mapping, moved(layer.cut.totalMotion, p, plan.mm)));
           tracePolygon(offContext, distalCorners);
           offContext.fill();
         }
@@ -174,9 +174,8 @@ export function PlanLayers({ volume, view, size, mapping }: Props) {
   const found = state.open && state.simulate ? shown(volume, view, state.films) : null;
   const plan = found ? planView(found.film, found.frame) : null;
   const layers = plan ? fragmentViews(plan) : [];
-  // Only split into separate composited layers at cuts with non-zero local motion: an unmoved second cut shares its
-  // parent segment's exact motion without any antialiasing seam along its boundary.
-  const active = layers.filter(item => item.localMoving);
+  // Only split into separate composited layers at cuts with non-zero local motion and a non-empty clipped polygon.
+  const active = layers.filter(item => item.localMoving && item.segment.length >= 3);
   const attachCanvas = (node: HTMLCanvasElement | null) => {
     canvas.current = node;
     return () => {
@@ -204,14 +203,14 @@ export function PlanLayers({ volume, view, size, mapping }: Props) {
   }, [volume, view, size[0], size[1], mapping, found, plan, label, active]);
   if (!found || !plan || !active.length) return null;
   const outline = (points: readonly Point[]) => points.map(p => pixelToScreen(found.frame, mapping, p).join(',')).join(' ');
-  const firstMoved = active[0].cut.osteotomy.fragment.map(p => moved(active[0].cut.totalMotion, p, plan.mm));
+  const firstMoved = active[0].segment.map(p => moved(active[0].cut.totalMotion, p, plan.mm));
   return <>
     <svg style={layerStyle} viewBox={`0 0 ${size[0]} ${size[1]}`} aria-hidden="true">
-      {/* Group opacity dims the union of all vacated regions uniformly without double-darkening overlapping polygons. */}
-      <g opacity={0.6}>
-        {active.map(layer => <polygon key={`dim-${layer.cut.index}`} points={outline(layer.cut.osteotomy.fragment)} fill="#000" />)}
+      {/* Mask vacated pre-op segments cleanly into the dark film background without leaving a ghost ankle behind. */}
+      <g opacity={0.98}>
+        {active.map(layer => <polygon key={`dim-${layer.cut.index}`} points={outline(layer.segment)} fill="#000" />)}
       </g>
-      {active.map(layer => <polygon key={`rim-${layer.cut.index}`} points={outline(layer.cut.osteotomy.fragment)} fill="none" stroke={COLOUR.cut} strokeWidth={1} strokeDasharray="4 4" />)}
+      {state.editCutout && active.map(layer => <polygon key={`rim-${layer.cut.index}`} points={outline(layer.segment)} fill="none" stroke={COLOUR.cut} strokeWidth={1} strokeDasharray="4 4" />)}
     </svg>
     <canvas ref={attachCanvas} style={layerStyle} data-testid="deformity-fragment" data-outline={outline(firstMoved)} data-cut-count={active.length} data-label={label} role="img" aria-label={label} />
   </>;
@@ -504,9 +503,9 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
   const chip = (anchor: Point | null, lines: string[], colour: string, side: number, id: string, yOffset = 0) => {
     if (!anchor || !lines.length) return null;
     const [x, rawY] = at(anchor), y = rawY + yOffset;
-    const width = Math.ceil(Math.max(...lines.map(text => text.length)) * 6.1 + 12), left = side >= 0 ? x + 14 : x - 14 - width;
-    return <g key={id} data-plan-label={id}><rect x={left} y={y - 9} width={width} height={lines.length * 15 + 5} rx={3} fill="rgba(11, 13, 17, 0.84)" />
-      <text x={left + 6} y={y + 3} fill={colour} fontSize={12} fontWeight={500} fontFamily="var(--font-ui)">{lines.map((text, index) => <tspan key={index} x={left + 6} dy={index ? 15 : 0}>{text}</tspan>)}</text></g>;
+    const width = Math.ceil(Math.max(...lines.map(text => text.length)) * 6.95 + 14), left = side >= 0 ? x + 14 : x - 14 - width;
+    return <g key={id} data-plan-label={id}><rect x={left} y={y - 9} width={width} height={lines.length * 15 + 5} rx={3} fill="rgba(11, 13, 17, 0.86)" />
+      <text x={left + 7} y={y + 3} fill={colour} fontSize={12} fontWeight={500} fontFamily="var(--font-ui)">{lines.map((text, index) => <tspan key={index} x={left + 7} dy={index ? 15 : 0}>{text}</tspan>)}</text></g>;
   };
   const v = leg.values, number = (value: number | null, digits = 1) => value === null ? '–' : value.toFixed(digits);
   // A value measured from the model's unchecked point, accepted as it was, says so on the image too (the panel's caution).
@@ -528,7 +527,7 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
   // Subtle CORA & transverse bisector reference while simulating so dragging the hinge visibly tracks Paley Rules 1–3.
   const simulatedCoraRef = (cutSim: CutSimulation) => {
     const cora = plan.cora[cutSim.osteotomy.bone];
-    if (!cora || cora.magnitude < 1.5) return null;
+    if (!cora || cora.magnitude < 1.5 || cora.level < -0.15 || cora.level > 1.15) return null;
     const core = moved(cutSim.parentMotion, cora.point, plan.mm);
     const bisectorA = moved(cutSim.parentMotion, sub(cora.point, reach(cora.bisector, 40)), plan.mm);
     const bisectorB = moved(cutSim.parentMotion, add(cora.point, reach(cora.bisector, 40)), plan.mm);
@@ -599,7 +598,7 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
             {gaugeTicks.map(([t1, t2], idx) => <line key={idx} x1={t1[0]} y1={t1[1]} x2={t2[0]} y2={t2[1]} stroke={COLOUR.guide} strokeWidth={1.1} />)}
             {/* Place bone width beside the hinge (opposite the opening HUD chip) so labels never collide. */}
             <text x={hxS - outDir[0] * 12} y={hyS + 4} textAnchor={outDir[0] >= 0 ? 'end' : 'start'} fill={COLOUR.guide} fontSize={11} fontWeight={600} stroke="#000" strokeWidth={2.5} paintOrder="stroke">
-              {t('deformity.guideWidth', { value: `${cutSim.boneWidth.toFixed(0)} ${leg.unit}` })}
+              {t('deformity.guideWidth', { value: `${cutSim.osteotomy.wedgeApproximate ? '≈' : ''}${cutSim.boneWidth.toFixed(0)} ${leg.unit}` })}
             </text>
           </>}
         </g>;
@@ -616,10 +615,14 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
     if (!hasAngle && !hasShift && !(isSelected && dragKind !== null)) return null;
     const prefix = cuts.length > 1 ? `${t(`deformity.bone.${o.bone}` as const)} · ` : '';
     const wedgeKind = cutSim.wedge ?? o.wedge;
+    const approx = o.wedgeApproximate ? '≈' : '';
     const primary = hasAngle
-      ? `${prefix}${o.degrees.toFixed(1)}° ${t(o.direction === 'valgus' ? 'deformity.valgus' : 'deformity.varus')} · ${cutSim.wedgeHeight.toFixed(1)} ${leg.unit} ${t(wedgeKind === 'opening' ? 'deformity.hud.opening' : 'deformity.hud.closing')}`
+      ? `${prefix}${o.degrees.toFixed(1)}° ${t(o.direction === 'valgus' ? 'deformity.valgus' : 'deformity.varus')} · ${approx}${cutSim.wedgeHeight.toFixed(1)} ${leg.unit} ${t(wedgeKind === 'opening' ? 'deformity.hud.opening' : 'deformity.hud.closing')}`
       : `${prefix}0.0°`;
     const lines = [primary];
+    if (hasAngle && o.wedgeApproximate) {
+      lines.push(t('deformity.hud.markCortices'));
+    }
     const rule = plan.rules[cutSim.index];
     if (rule) {
       lines.push(rule.rule === 3
@@ -634,20 +637,46 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
       ].filter(Boolean).join(' · ');
       lines.push(`${parts} ${leg.unit}`);
     }
-    // Place on the opening/closing cortex side (away from the hinge) and avoid colliding with knee / MAD chips.
+    // Place on the opening/closing cortex side (away from the hinge) and avoid colliding with knee, MAD, and target WBL chips.
     const [cx, cy] = at(cutSim.cortexMoved), [hx] = at(cutSim.hingeMoved);
     const side = cx >= hx ? 1 : -1;
     let yOffset = 0;
     const kneeY = leg.knee ? at(leg.knee)[1] : null;
     const madY = leg.madFoot ? at(leg.madFoot)[1] : null;
-    const sameAsKnee = side === outward && kneeY !== null && Math.abs(cy - kneeY) < 52;
-    const sameAsMad = side === -outward && madY !== null && Math.abs(cy - madY) < 34;
-    if (sameAsKnee || sameAsMad) yOffset = o.bone === 'femur' ? -40 : 40;
+    const hudHeight = lines.length * 15 + 8;
+    if (side === outward && kneeY !== null) {
+      // Knee chip spans roughly [kneeY - 10, kneeY + 62] on the outward side.
+      if (o.bone === 'femur' && cy + hudHeight > kneeY - 14) {
+        yOffset = (kneeY - 16 - hudHeight) - cy;
+      } else if (o.bone === 'tibia' && cy - 10 < kneeY + 66) {
+        yOffset = (kneeY + 74) - cy;
+      }
+    } else if (side === -outward && madY !== null) {
+      // Target WBL sits above MAD (madY - 36); MAD spans [madY - 10, madY + 14].
+      if (o.bone === 'femur' && cy + hudHeight > madY - 42) {
+        yOffset = (madY - 46 - hudHeight) - cy;
+      } else if (o.bone === 'tibia' && cy - 10 < madY + 22) {
+        yOffset = (madY + 28) - cy;
+      }
+    }
     return chip(cutSim.cortexMoved, lines, isSelected ? COLOUR.corrected : COLOUR.cut, side, `osteotomy-${cutSim.index}`, yOffset);
   };
 
   const marker = film.marker, circle = marker?.method === 'ball' && marker.points.length >= 3 ? fitCircle(marker.points) : null;
   const toPixels = 1 / (plan.mm?.[0] ?? 1);
+  const targetWblPercent = state.targetWblByPlan[plan.plan.id] ?? defaultTargetWbl(plan.leg);
+  const targetWblPt = leg.hip && leg.knee && leg.ankle
+    ? targetWblPointOnPlateau(leg, plan.mm, plan.lateral, targetWblPercent, plan.plateauRimExtensionSpanRatio)
+    : null;
+  const targetWblTick = (() => {
+    if (!targetWblPt || !leg.tibialLine) return null;
+    const [tx, ty] = at(targetWblPt);
+    const [a, b] = [at(leg.tibialLine[0]), at(leg.tibialLine[1])];
+    const dir = unit([b[0] - a[0], b[1] - a[1]]) ?? [1, 0];
+    const normal: [number, number] = [-dir[1], dir[0]];
+    const downNormal: [number, number] = normal[1] >= 0 ? normal : [-normal[0], -normal[1]];
+    return { tx, ty, nx: downNormal[0], ny: downNormal[1] };
+  })();
   return <g ref={drawingRef} data-testid="deformity-drawing" data-film={key} data-to-screen={JSON.stringify([at([0, 0]), at([1, 0]), at([0, 1])])} {...dragEvents}>
     {placing && placing.kind !== 'lasso' && <rect data-testid="deformity-place" x={0} y={0} width={size[0]} height={size[1]} fill="transparent" style={{ pointerEvents: 'all', cursor: 'crosshair' }} onPointerDown={placeHere} />}
     {placing?.kind === 'lasso' && <rect data-testid="deformity-lasso" x={0} y={0} width={size[0]} height={size[1]} fill="transparent"
@@ -658,14 +687,15 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
       {marker.points.map((p, index) => <circle key={index} cx={at(p)[0]} cy={at(p)[1]} r={4} fill={COLOUR.marker} stroke="#000" {...handleProps({ kind: 'marker', index })} />)}
     </g>}
     {/* Direct drag-to-translate hit areas on moved bone segments (under all lines and handles so handles keep priority). */}
-    {simulating && !state.editCutout && !placing && simOrder.map(cutSim => {
-      const movedPoly = cutSim.osteotomy.fragment.map(p => at(moved(cutSim.totalMotion, p, plan.mm)));
+    {simulating && !state.editCutout && !placing && fragmentViews(plan).filter(layer => layer.segment.length >= 3).map(layer => {
+      const cutSim = layer.cut;
+      const movedPoly = layer.segment.map(p => at(moved(cutSim.totalMotion, p, plan.mm)));
       const isSelected = cutSim.index === selectedCut;
       return <polygon key={`body-${cutSim.index}`} data-fragment-body={cutSim.index}
         points={movedPoly.map(p => p.join(',')).join(' ')}
         fill="transparent"
-        stroke={isSelected && (cuts.length > 1 || dragKind === 'translate') ? COLOUR.corrected : 'none'}
-        strokeWidth={1} strokeOpacity={dragKind === 'translate' && isSelected ? 0.75 : 0.35} strokeDasharray="3 3"
+        stroke={isSelected && dragKind === 'translate' ? COLOUR.corrected : 'none'}
+        strokeWidth={1} strokeOpacity={0.75} strokeDasharray="3 3"
         onPointerDown={grabTranslate(cutSim)}
         style={{ pointerEvents: 'all', cursor: dragKind === 'translate' ? 'grabbing' : 'grab' }} />;
     })}
@@ -680,6 +710,18 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
     {line(leg.tibialShaft?.[0], leg.tibialShaft?.[1], COLOUR.anatomic, { extend: 0.4, width: 1.2, test: 'tibia-anatomic' })}
     {line(leg.femoralLine?.[0], leg.femoralLine?.[1], COLOUR.axis, { extend: 0.35, test: 'femoral-joint' })}
     {line(leg.tibialLine?.[0], leg.tibialLine?.[1], COLOUR.axis, { extend: 0.35, test: 'tibial-joint' })}
+    {targetWblTick && <g data-testid="deformity-target-wbl" data-target-wbl={Number(targetWblPercent.toFixed(1))} pointerEvents="none">
+      <line x1={targetWblTick.tx - targetWblTick.nx * 8} y1={targetWblTick.ty - targetWblTick.ny * 8}
+        x2={targetWblTick.tx + targetWblTick.nx * 8} y2={targetWblTick.ty + targetWblTick.ny * 8}
+        stroke="#000" strokeWidth={3.2} opacity={0.75} />
+      <line x1={targetWblTick.tx - targetWblTick.nx * 8} y1={targetWblTick.ty - targetWblTick.ny * 8}
+        x2={targetWblTick.tx + targetWblTick.nx * 8} y2={targetWblTick.ty + targetWblTick.ny * 8}
+        stroke={COLOUR.corrected} strokeWidth={1.6} />
+      <polygon points={`${targetWblTick.tx},${targetWblTick.ty - 5.5} ${targetWblTick.tx + 5.5},${targetWblTick.ty} ${targetWblTick.tx},${targetWblTick.ty + 5.5} ${targetWblTick.tx - 5.5},${targetWblTick.ty}`}
+        fill="rgba(11, 13, 17, 0.8)" stroke="#000" strokeWidth={3} opacity={0.75} />
+      <polygon points={`${targetWblTick.tx},${targetWblTick.ty - 5.5} ${targetWblTick.tx + 5.5},${targetWblTick.ty} ${targetWblTick.tx},${targetWblTick.ty + 5.5} ${targetWblTick.tx - 5.5},${targetWblTick.ty}`}
+        fill="rgba(11, 13, 17, 0.8)" stroke={COLOUR.corrected} strokeWidth={1.6} />
+    </g>}
     {line(leg.plafondLine?.[0], leg.plafondLine?.[1], COLOUR.axis, { extend: 0.5, test: 'plafond' })}
     {!simulating && coraLines(plan.cora.femur)}{!simulating && coraLines(plan.cora.tibia)}
     {simulating && simOrder.filter((cutSim, index) => simOrder.findIndex(item => item.osteotomy.bone === cutSim.osteotomy.bone) === index).map(cutSim => simulatedCoraRef(cutSim))}
@@ -796,6 +838,11 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
       v.JLCA.value !== null ? `JLCA ${number(v.JLCA.value)}°${unchecked('JLCA')}` : '',
       v.HKA.value !== null ? `HKA ${number(Math.abs(v.HKA.value))}°${Math.abs(v.HKA.value) < 0.05 ? '' : ` ${t(v.HKA.value >= 0 ? 'deformity.varus' : 'deformity.valgus')}`}${unchecked('HKA')}` : ''].filter(Boolean), simulating ? COLOUR.corrected : COLOUR.axis, outward, 'knee')}
     {chip(leg.madFoot, v.MAD.value === null ? [] : [`MAD ${number(Math.abs(v.MAD.value))} ${v.MAD.unit}${Math.abs(v.MAD.value) < 0.05 ? '' : ` ${t(v.MAD.value >= 0 ? 'deformity.medial' : 'deformity.lateral')}`}${unchecked('MAD')}`], simulating ? COLOUR.corrected : COLOUR.axis, -outward, 'mad')}
+    {targetWblTick && targetWblPt && <>
+      <line x1={targetWblTick.tx} y1={targetWblTick.ty - 6} x2={targetWblTick.tx - outward * 14} y2={targetWblTick.ty - 26}
+        stroke={COLOUR.corrected} strokeWidth={1} strokeDasharray="2 2" opacity={0.85} pointerEvents="none" />
+      {chip(targetWblPt, [t('deformity.autoplan.targetChip', { pct: targetWblPercent.toFixed(1) })], COLOUR.corrected, -outward, 'target-wbl', -28)}
+    </>}
     {chip(leg.ankle, v.LDTA.value === null ? [] : [`LDTA ${number(v.LDTA.value)}°${unchecked('LDTA')}`], simulating ? COLOUR.corrected : COLOUR.axis, outward, 'ankle')}
     {simulating && simOrder.map(cutSim => osteotomyHud(cutSim))}
   </g>;
