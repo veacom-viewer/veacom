@@ -213,6 +213,28 @@ CI's desktop job (screens shard) and `tools/verify.sh` run it.
 node tools/fixtures/make-sinus-study.mjs /tmp/sinus-study
 node tools/check-close-calipers.cjs /tmp/sinus-study test-results/close-calipers
 
+## Cochlear view (research)
+
+`check-cochlear-view.cjs` opens the synthetic temporal-bone CT from `fixtures/make-temporal-study.mjs`: 0.3 × 0.3 ×
+0.4 mm voxels with a spiral lumen in dense bone, tilted 35° round the long axis and 20° out of the axial plane, a round
+window niche into an air-filled middle ear and the internal auditory canal. Its `manifest.json` gives the cochlear view
+and the outer wall's points in it, with A, B and the [estimates](../docs/cochlear-view.md) computed by the generator
+itself. The check:
+
+- with the research feature off, finds no cochlea rows, no readout and no 1 mm slab;
+- turns it on, opens the three-plane MPR on the axis and turns the coronal plane into the basal turn with two
+  Shift-snapped handle drags, then checks that the two sections stay square to it through the axis;
+- gives it a 1 mm MinIP from the slab menu;
+- measures A and B from the checklist by clicking the manifest's points, and compares the readout with the manifest;
+- takes screenshots in English and Turkish.
+
+CI's desktop job (screens shard) and `tools/verify.sh` run it.
+
+```sh
+node tools/fixtures/make-temporal-study.mjs /tmp/temporal-study
+node tools/check-cochlear-view.cjs /tmp/temporal-study test-results/cochlear-view
+```
+
 ## Comparison with an earlier study
 
 `check-comparison.cjs` covers [the comparison screen](../docs/arrangements.md#the-comparison-screen). It opens the

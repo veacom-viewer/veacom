@@ -30,7 +30,7 @@ export function CochleaReadout({ notes }: { notes: Notes }) {
     return lines;
   });
   const estimated = readings.some(({ reading }) => reading.estimate);
-  return <div className="cochlea-readout" data-testid="cochlea-readout">
+  return <div className="cochlea-readout">
     <table aria-label={t('cochlea.title')}>
       <colgroup><col /><col className="cochlea-side" /><col className="cochlea-side" /></colgroup>
       <tbody>
@@ -47,7 +47,7 @@ export function CochleaReadout({ notes }: { notes: Notes }) {
       </tbody>
     </table>
     {!estimated && !reasons.length && <p className="cochlea-empty">{t('cochlea.empty')}</p>}
-    {(estimated || reasons.length > 0) && <WarningBox title={t('cochlea.cautionTitle')} className="cochlea-cautions" testId="cochlea-cautions"
+    {(estimated || reasons.length > 0) && <WarningBox title={t('cochlea.cautionTitle')} className="cochlea-cautions"
       dismissKey={`cochlea:${reasons.join('|')}:${spread ? one(spread.firstTurn) : ''}`}>
       {reasons.map(reason => <p key={reason}>{reason}</p>)}
       <p>{t('cochlea.source', { one: LENGTH_ERROR_MM[360], two: LENGTH_ERROR_MM[720] })}</p>

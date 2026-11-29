@@ -138,8 +138,9 @@ export const makeSlot = (): Slot => ({ id: crypto.randomUUID(), seriesId: null, 
 /** The plane a pane shows, as its centre and normal; none for a projection or an empty pane. */
 export const shownPlane = (volume: Volume | undefined, view: ViewState) => {
   if (!volume || isProjection(volume.series, view)) return null;
-  const { center, normal } = getPlaneFrame(volume.series, view);
-  return { center, normal };
+  // The plane's own axes and size too, so a desktop check can find a patient point on screen in a tilted plane.
+  const { center, normal, u, v, widthMm, heightMm } = getPlaneFrame(volume.series, view);
+  return { center, normal, u, v, widthMm, heightMm };
 };
 
 /** Two views of one plane, tilted alike: they differ at most in the slice shown, and in how it is shown. */

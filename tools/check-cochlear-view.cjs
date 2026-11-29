@@ -1,0 +1,237 @@
+// Desktop check of the cochlear view (research) on the synthetic temporal-bone CT of
+// tools/fixtures/make-temporal-study.mjs. With the research feature off, the temporal-bone checklist has no cochlea rows
+// and the slab menu no 1 mm. With it on: the three-plane MPR opens on the cochlea's axis; two Shift-snapped handle
+// drags turn the coronal plane into the plane of the basal turn; the slab menu gives it a 1 mm MinIP; A and B are
+// measured from the checklist by clicking the outer wall where the fixture's manifest puts it; and the readout under
+// them gives the estimates the manifest computed independently. Screenshots in English and Turkish.
+// usage: node tools/check-cochlear-view.cjs TEMPORAL_STUDY [OUTPUT_DIR]
+const { _electron: electron } = require('playwright');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const os = require('node:os');
+const { ignoreOutsideInput } = require('./lib/outside-input.cjs');
+const { closeDesktop } = require('./lib/close-desktop.cjs');
+const { toggleMpr } = require('./lib/mpr.cjs');
+const privileged = require('./privileged-imaging.cjs');
+
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const sub = (a, b) => a.map((value, i) => value - b[i]);
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const unit = a => { const size = Math.hypot(...a); return a.map(value => value / size); };
+/** Degrees between two plane normals, whichever way each points. */
+const tilt = (a, b) => Math.acos(Math.min(1, Math.abs(dot(unit(a), unit(b))))) * 180 / Math.PI;
+/** A line's screen angle folded to (-90°, 90°]: a line has no direction. */
+const fold = degrees => { const turned = ((degrees + 90) % 180 + 180) % 180 - 90; return turned === -90 ? 90 : turned; };
+
+async function main() {
+  const study = path.resolve(process.argv[2]);
+  const output = path.resolve(process.argv[3] || 'test-results/cochlear-view');
+  const manifest = JSON.parse(await fs.readFile(path.join(study, 'manifest.json'), 'utf8'));
+  assert.equal(manifest.generator, 'veacom-temporal-v1', 'Run on the study made by tools/fixtures/make-temporal-study.mjs.');
+  const { cochlea, expected } = manifest;
+  await fs.mkdir(output, { recursive: true });
+  const userData = await fs.mkdtemp(path.join(os.tmpdir(), 'veacom-cochlear-view-'));
+  const desktop = await electron.launch({ args: [path.resolve(__dirname, '..')], timeout: 90_000,
+    env: { ...process.env, VEACOM_USER_DATA: userData, VEACOM_LOCALE: 'en', VEACOM_TELEMETRY_CONSENT: 'denied', VEACOM_USAGE_CHECK_LOCAL: '1', VEACOM_TEST_MODE: '1' } });
+  const errors = [], checks = [];
+  let page;
+  const check = (name, detail) => { checks.push({ name, detail }); console.log(`PASS ${name}`); };
+  try {
+    page = await desktop.firstWindow();
+    await ignoreOutsideInput(desktop);
+    await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1680, 1000));
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    const settled = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const state = () => page.evaluate(() => window.__VEACOM_TEST__.state());
+    const open = async () => {
+      await page.waitForFunction(() => window.__VEACOM_TEST__);
+      await privileged.importPaths(desktop, page, [study]);
+      await page.waitForFunction(() => window.__VEACOM_TEST__?.state().fullVolumeLoaded && window.__VEACOM_TEST__.state().pendingLoads === 0, undefined, { timeout: 120_000 });
+      await settled();
+    };
+    const checklist = page.getByTestId('preop-checklist');
+    const slabItems = async () => {
+      await page.getByTestId('tool-slab').click();
+      const items = await page.locator('[role="menu"] [role="menuitemradio"]').allTextContents();
+      await page.keyboard.press('Escape');
+      return items.map(text => text.trim());
+    };
+
+    // Off: the temporal-bone checklist and the slab menu are as they were.
+    await open();
+    await page.getByTestId('tool-assessment').click();
+    await checklist.waitFor();
+    assert.equal(await checklist.locator('.preop-kind-name').textContent(), 'Temporal bone CT · before surgery');
+    assert.equal(await checklist.locator('[data-item="cochlea-a"], [data-item="cochlea-b"]').count(), 0);
+    assert.equal(await page.locator('.cochlea-readout').count(), 0);
+    await page.getByTestId('tool-assessment').click();
+    await toggleMpr(page);
+    await page.waitForFunction(() => window.__VEACOM_TEST__.state().panes.length === 3);
+    assert.ok(!(await slabItems()).includes('1 mm'), 'No 1 mm slab with the feature off.');
+    check('With the research feature off: no cochlea rows, no readout and no 1 mm slab');
+
+    // On: set for this user, then the window reloads.
+    await page.evaluate(() => localStorage.setItem('veacom:research', 'cochlea'));
+    await page.reload();
+    await open();
+
+    // The three-plane MPR opens through the grid's centre, which is on the cochlea's axis.
+    await toggleMpr(page);
+    await page.waitForFunction(() => window.__VEACOM_TEST__.state().panes.length === 3);
+    let now = await state();
+    assert.deepEqual(now.panes.map(pane => pane.plane), ['axial', 'coronal', 'sagittal']);
+    now.crosshair.forEach((value, axis) => assert.ok(Math.abs(value - cochlea.view.centre[axis]) < 1e-6, `crosshair on the axis: ${now.crosshair}`));
+    const paneIndex = plane => now.panes.findIndex(pane => pane.plane === plane);
+    const coronalId = now.panes[paneIndex('coronal')].id;
+    const cell = index => page.locator('.viewport-cell').nth(index).locator('[data-testid="dicom-viewport"]');
+    /** Where a patient point (mm) lies on screen in pane `index`, from the plane it shows (unturned, unflipped). */
+    const screenOf = async (index, point) => {
+      const pane = now.panes[index], frame = pane.frame, box = await cell(index).boundingBox();
+      const pixels = Math.min(box.width / frame.widthMm, box.height / frame.heightMm) * pane.zoom, offset = sub(point, frame.center);
+      return [box.x + box.width / 2 + pane.pan[0] + dot(offset, frame.u) * pixels, box.y + box.height / 2 + pane.pan[1] + dot(offset, frame.v) * pixels];
+    };
+    /** Turns the coronal plane's line in pane `index` with its handle, Shift held for 5° steps, until it runs along
+     * `along` (a patient direction in that pane's plane). */
+    const turnCoronal = async (index, along) => {
+      now = await state();
+      const pivot = await screenOf(index, now.crosshair), frame = now.panes[index].frame;
+      const handles = cell(index).locator(`[data-reference-handle="${coronalId}"]`);
+      const box = await handles.first().boundingBox(), start = [box.x + box.width / 2, box.y + box.height / 2];
+      const wanted = Math.atan2(dot(along, frame.v), dot(along, frame.u)) * 180 / Math.PI;
+      const current = Math.atan2(start[1] - pivot[1], start[0] - pivot[0]) * 180 / Math.PI;
+      const turn = fold(wanted - current), reach = Math.hypot(start[0] - pivot[0], start[1] - pivot[1]);
+      await page.mouse.move(...start);
+      await page.keyboard.down('Shift');
+      await page.mouse.down();
+      for (let step = 1; step <= 15; step++) {
+        const angle = (current + turn * step / 15) * Math.PI / 180;
+        await page.mouse.move(pivot[0] + Math.cos(angle) * reach, pivot[1] + Math.sin(angle) * reach);
+      }
+      await page.mouse.up();
+      await page.keyboard.up('Shift');
+      await settled();
+      now = await state();
+    };
+    // First round the long axis, in the axial pane: the coronal plane's normal goes to the view normal's level part.
+    const level = unit([cochlea.view.normal[0], cochlea.view.normal[1], 0]);
+    await turnCoronal(paneIndex('axial'), cross([0, 0, 1], level));
+    assert.ok(tilt(now.panes[paneIndex('coronal')].frame.normal, level) < 0.2, `coronal turned round: ${now.panes[paneIndex('coronal')].frame.normal}`);
+    // Then out of the axial plane, in the sagittal pane, which now holds the axis.
+    await turnCoronal(paneIndex('sagittal'), cross(now.panes[paneIndex('sagittal')].frame.normal, cochlea.view.normal));
+    const coronal = now.panes[paneIndex('coronal')];
+    assert.ok(tilt(coronal.frame.normal, cochlea.view.normal) < 0.2, `coronal in the basal turn: ${coronal.frame.normal}`);
+    // The plane goes through the axis point, to within half a slice.
+    assert.ok(Math.abs(dot(sub(cochlea.view.centre, coronal.frame.center), unit(coronal.frame.normal))) < 0.25, 'The cochlear view passes through the crosshair.');
+    for (const plane of ['axial', 'sagittal']) assert.ok(Math.abs(dot(unit(now.panes[paneIndex(plane)].frame.normal), cochlea.view.normal)) < 0.01, `${plane} section square to the cochlear view`);
+    check('Two Shift-snapped handle drags turn the coronal plane into the basal turn; the two sections stay square to it, through the axis',
+      { coronal: coronal.oblique, axial: now.panes[paneIndex('axial')].oblique, sagittal: now.panes[paneIndex('sagittal')].oblique });
+
+    // A 1 mm MinIP on the cochlear view, from the slab menu, and closer. A click away from the other planes' lines (a
+    // press on one moves its plane), the plane's name (bottom left) and the paging edge (right) makes the pane active.
+    const pane = await cell(paneIndex('coronal')).boundingBox(), pivot = await screenOf(paneIndex('coronal'), now.crosshair);
+    const lines = ['axial', 'sagittal'].map(plane => {
+      const along = cross(coronal.frame.normal, now.panes[paneIndex(plane)].frame.normal);
+      return unit([dot(along, coronal.frame.u), dot(along, coronal.frame.v)]);
+    });
+    const away = ([x, y]) => Math.min(...lines.map(([dx, dy]) => Math.abs((x - pivot[0]) * dy - (y - pivot[1]) * dx)));
+    const spot = [[0.15, 0.2], [0.5, 0.2], [0.7, 0.2], [0.15, 0.55], [0.7, 0.55], [0.5, 0.8], [0.7, 0.8]]
+      .map(([x, y]) => [pane.x + pane.width * x, pane.y + pane.height * y]).sort((p, q) => away(q) - away(p))[0];
+    await page.mouse.click(...spot);
+    await page.waitForFunction(() => document.querySelector('.viewport-cell.is-active') === document.querySelectorAll('.viewport-cell')[1]);
+    assert.deepEqual((await state()).view.oblique, coronal.oblique, 'The click made the cochlear view active and left it as it was.');
+    assert.deepEqual((await slabItems()).filter(text => text.endsWith(' mm')).slice(0, 2), ['1 mm', '5 mm'], 'The slab menu offers 1 mm first.');
+    await page.getByTestId('tool-slab').click();
+    await page.locator('[role="menu"] [role="menuitemradio"]').filter({ hasText: /^MinIP$/ }).click();
+    await page.getByTestId('tool-slab').click();
+    await page.locator('[role="menu"] [role="menuitemradio"]').filter({ hasText: /^1 mm$/ }).click();
+    await page.evaluate(() => window.__VEACOM_TEST__.setView({ zoom: 2.2 }));
+    await settled();
+    now = await state();
+    assert.deepEqual((await state()).view.slab, { mode: 'minip', thickness: 1 });
+    assert.match(await cell(paneIndex('coronal')).textContent(), /MinIP 1 mm/);
+    check('The slab menu gives the cochlear view a 1 mm MinIP, named in its corner');
+
+    // The checklist: the temporal-bone list with A and B, measured per side from their rows.
+    await page.getByTestId('tool-assessment').click();
+    await checklist.waitFor();
+    assert.equal(await checklist.locator('[data-item="cochlea-a"] .preop-choice').count(), 2, 'A has a side each, and no answers.');
+    assert.equal(await checklist.locator('[data-item="cochlea-a"] [data-action="checklist-answer"]').count(), 0);
+    const bar = checklist.getByTestId('checklist-detail');
+    const measure = async (item, which, points) => {
+      await checklist.locator(`[data-item="${item}"] [data-action="checklist-select"]`).click();
+      await checklist.locator(`[data-testid="checklist-detail"][data-detail-item="${item}"]`).waitFor();
+      await bar.locator(`[data-detail-side="${which}"] [data-action="checklist-caliper"]`).click();
+      const hint = page.getByTestId('caliper-hint');
+      await hint.waitFor();
+      now = await state();
+      for (const [index, point] of points.entries()) {
+        assert.match(await hint.textContent(), new RegExp(`\\(${index + 1}/2\\)`));
+        await page.mouse.click(...await screenOf(paneIndex('coronal'), point));
+        await page.waitForTimeout(150);
+      }
+      await hint.waitFor({ state: 'detached' });
+      const value = checklist.locator(`[data-item="${item}"] [data-side="${which}"] .preop-measured span`);
+      await page.waitForFunction(element => element && element.textContent !== '–', await value.elementHandle());
+      return Number.parseFloat(await value.textContent());
+    };
+    const a = await measure('cochlea-a', 'right', cochlea.a), b = await measure('cochlea-b', 'right', cochlea.b);
+    assert.ok(Math.abs(a - expected.a) <= 0.05, `A ${a}, not ${expected.a}`);
+    assert.ok(Math.abs(b - expected.b) <= 0.05, `B ${b}, not ${expected.b}`);
+    const labels = await page.locator('[data-annotation-id] .annotation-label').allTextContents();
+    assert.ok(labels.some(label => /^Cochlea A right \d+\.\d\d mm$/.test(label)) && labels.some(label => /^Cochlea B right \d+\.\d\d mm$/.test(label)), labels.join(' | '));
+    check('A and B measured from their rows in the cochlear view, drawn and named on the image', { a, b, expected: { a: expected.a, b: expected.b } });
+
+    // The readout under them: the right side estimated, the left not measured.
+    const readout = page.locator('.cochlea-readout');
+    const value = async (row, which) => (await readout.locator(`[data-row="${row}"] [data-side="${which}"]`).textContent()).trim();
+    assert.equal(await value('angle', 'right'), '90°');
+    const number = text => Number.parseFloat(text.replace('≈', ''));
+    assert.ok(Math.abs(number(await value('first-turn', 'right')) - expected.firstTurn) <= 0.15, await value('first-turn', 'right'));
+    assert.ok(Math.abs(number(await value('two-turns', 'right')) - expected.twoTurns) <= 0.2, await value('two-turns', 'right'));
+    for (const [length, degrees] of Object.entries(expected.reach)) {
+      const shown = await value(`reach-${length}`, 'right');
+      assert.ok(Math.abs(number(shown) - degrees) <= 2, `${length} mm: ${shown}, not ${degrees}°`);
+    }
+    assert.match(await value('first-turn', 'right'), /^≈\d+\.\d mm$/, 'Each estimate is marked so, with its unit.');
+    assert.equal(await value('first-turn', 'left'), '–');
+    assert.match(await readout.locator('[data-row="first-turn"] th small').textContent(), /^mean error 0\.12 mm$/);
+    const box = page.locator('.cochlea-cautions');
+    assert.match(await box.textContent(), /Schurzig 2018/);
+    assert.match(await box.textContent(), /Iyaniwura 2017/);
+    assert.equal(await box.locator('[data-action="warning-dismiss"]').count(), 1);
+    check('The readout gives each estimate with its unit, marked as one, with its published error, and the caution box with its sources',
+      { firstTurn: await value('first-turn', 'right'), twoTurns: await value('two-turns', 'right') });
+
+    // Nothing covers the image: the checklist sits beside the panes.
+    const panel = await checklist.boundingBox(), panes = await page.locator('.viewport-grid, .imaging-workspace').first().boundingBox();
+    assert.ok(panel.x >= panes.x + panes.width - 1 || panel.x + panel.width <= panes.x + 1, 'The checklist lies beside the panes.');
+    await checklist.locator('[data-item="cochlea-b"] [data-action="checklist-select"]').click();
+    await readout.scrollIntoViewIfNeeded();
+    await settled();
+    await page.screenshot({ path: path.join(output, 'cochlear-view-en.png') });
+
+    await page.getByTestId('tool-language').press('Enter');
+    await page.getByTestId('language-tr').press('Enter');
+    await checklist.getByText('Ameliyat öncesi kontrol').waitFor();
+    assert.match(await readout.locator('[data-row="first-turn"] th small').textContent(), /^ort\. hata 0\.12 mm$/);
+    await readout.scrollIntoViewIfNeeded();
+    await settled();
+    await page.screenshot({ path: path.join(output, 'cochlear-view-tr.png') });
+    check('In Turkish: the rows, the readout and its caution box');
+
+    assert.deepEqual(errors, [], 'No page errors.');
+    await fs.writeFile(path.join(output, 'cochlear-view-checks.json'), JSON.stringify({ checks, errors }, null, 2));
+    console.log(`All ${checks.length} cochlear view checks passed.`);
+  } catch (error) {
+    if (page) await page.screenshot({ path: path.join(output, 'failure.png') }).catch(() => {});
+    await fs.writeFile(path.join(output, 'cochlear-view-checks.json'), JSON.stringify({ checks, errors, failure: String(error.stack || error) }, null, 2));
+    throw error;
+  } finally {
+    await closeDesktop(desktop);
+    await fs.rm(userData, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });
