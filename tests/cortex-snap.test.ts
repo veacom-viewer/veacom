@@ -180,10 +180,43 @@ describe('tibial cortex snap', () => {
     assertClose(snappedInv.lateral[0], snapped.lateral[0], 9);
     assertClose(snappedInv.lateral[1], snapped.lateral[1], 9);
 
-    // Flat image and out-of-bounds anchor abstain cleanly without throwing.
+    // Flat image, sub-floor contrast, overflowed/oversized grids, and out-of-bounds anchors abstain cleanly without throwing.
     const flat = new Float32Array(columns * rows).fill(120);
     assert.equal(snapLateralTibialCortex(flat, columns, rows, mid, [0, 1], [-1, 0], mm, 0, 15, 44, 380, 35.2), null);
     assert.equal(snapLateralTibialCortex(pixels, columns, rows, [10_000, 10_000], [0, 1], [-1, 0], mm, 0, 15, 44, 380, 35.2), null);
+    assert.equal(snapLateralTibialCortex(pixels, columns, rows, mid, [0, 1], [-1, 0], mm, 0, 15, Number.MAX_VALUE, 380, 35.2), null);
+    assert.equal(snapLateralTibialCortex(pixels, columns, rows, mid, [0, 1], [-1, 0], mm, 0, 15, 50_000, 380, 35.2), null);
+    assert.equal(snapLateralTibialCortex(pixels, columns, rows, mid, [0, 1], [-1, 0], mm, -5000, 15, 44, 380, 35.2), null);
+    const tinyContrast = Float32Array.from(pixels, v => v * 2 ** -30);
+    assert.equal(snapLateralTibialCortex(tinyContrast, columns, rows, mid, [0, 1], [-1, 0], mm, 0, 15, 44, 380, 35.2), null);
+
+    // Film cropped vertically at y = 14.5 mm (just above yHinge = 15 mm): band sample at 14.25 mm still touches the
+    // film, but the reconstructed hinge pixel sits off-image and must abstain so the ratio default applies.
+    const croppedRows = mid[1] + Math.floor(14.5 / mm[1]) + 1;
+    const croppedPixels = pixels.subarray(0, columns * croppedRows);
+    assert.equal(snapLateralTibialCortex(croppedPixels, columns, croppedRows, mid, [0, 1], [-1, 0], mm, 0, 15, 44, 380, 35.2), null);
+    const croppedSnap = snapTibialCutCortices({
+      pixels: croppedPixels, columns, rows: croppedRows, mmPerPixel: mm,
+      plateauMedial: pm, plateauLateral: pl, ankle, lateral: [-1, 0],
+    });
+    assert.ok(croppedSnap);
+    assert.equal(croppedSnap.snappedLateral, false);
+
+    // Localised inward skin-to-air cliff right on the hinge band: masked skin cells are unreachable in the DP,
+    // so the contour cannot bridge across the masked region at y = 15 mm.
+    const pinched = new Float32Array(pixels);
+    for (let y = 0; y < rows; y++) {
+      const yMm = (y - mid[1]) * mm[1];
+      if (yMm < 13.5 || yMm > 16.5) continue;
+      for (let x = 0; x < columns; x++) {
+        const xLatMm = -(x - mid[0]) * mm[0];
+        if (xLatMm > 32) pinched[y * columns + x] = 10;
+        else if (xLatMm > 26) pinched[y * columns + x] = 65;
+      }
+    }
+    const pinchedLat = snapLateralTibialCortex(pinched, columns, rows, mid, [0, 1], [-1, 0], mm, 0, 15, 44, 380, 35.2);
+    assert.ok(pinchedLat === null || pinchedLat <= 29, `Expected hinge not to land behind the masked skin cliff at 32 mm, got ${pinchedLat}`);
+
     const flatSnap = snapTibialCutCortices({
       pixels: flat, columns, rows, mmPerPixel: mm,
       plateauMedial: pm, plateauLateral: pl, ankle, lateral: [-1, 0],

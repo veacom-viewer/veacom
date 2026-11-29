@@ -67,6 +67,8 @@ export const LATERAL_CONTOUR = {
   outStepPenalty: 2.5,
   rimOutStepPenalty: 0.25,
   minMeanScore: 0.05,
+  maxGridRows: 256,
+  maxGridColumns: 2048,
 } as const;
 
 export interface TibialCortexSnap {
@@ -240,7 +242,9 @@ export function snapEdge(
 /**
  * Tracks the outer lateral tibial cortex from just below the lateral plateau down to the proximal lateral shaft by 2D
  * dynamic programming, returning the cortex offset (mm lateral of `midImg`) interpolated at `yHingeMm`, or null when
- * no connected tibial cortex signal is present. Affine-invariant in brightness and exact under MONOCHROME1 inversion.
+ * no connected tibial cortex signal is present or the geometry/bounds are invalid. Affine-invariant in brightness
+ * while bone-to-soft-tissue contrast stays above `contrastFloor` (below that floor the tracker abstains), and exact
+ * under MONOCHROME1 inversion.
  */
 export function snapLateralTibialCortex(
   pixels: ArrayLike<number>,
@@ -260,8 +264,10 @@ export function snapLateralTibialCortex(
   const [sx, sy] = mmPerPixel;
   if (columns < 2 || rows < 2 || pixels.length < columns * rows) return null;
   if (!(sx > 0 && sy > 0 && Number.isFinite(sx) && Number.isFinite(sy))) return null;
-  if (!Number.isFinite(yPlateauLateralMm) || !Number.isFinite(yHingeMm) || !(jointWidthMm > 0)
-    || !(boneLenMm > 0) || !Number.isFinite(xFarDefaultMm)) return null;
+  if (!Number.isFinite(yPlateauLateralMm) || !Number.isFinite(yHingeMm)
+    || !(jointWidthMm > 0 && Number.isFinite(jointWidthMm))
+    || !(boneLenMm > 0 && Number.isFinite(boneLenMm))
+    || !Number.isFinite(xFarDefaultMm)) return null;
 
   const cfg = LATERAL_CONTOUR;
   const dy = cfg.dyMm;
@@ -269,10 +275,7 @@ export function snapLateralTibialCortex(
   const yStart = Math.min(yPlateauLateralMm + cfg.yStartBelowPlateauMm, yHingeMm - cfg.yStartAboveHingeMm);
   const yEnd = Math.min(cfg.yEndMaxMm, Math.max(yHingeMm + cfg.yEndMinBelowHingeMm, boneLenMm * cfg.yEndBoneRatio));
   const ny = Math.floor((yEnd - yStart + 1e-6) / dy) + 1;
-  if (ny < 2) return null;
-
-  const ys = new Float64Array(ny);
-  for (let r = 0; r < ny; r++) ys[r] = yStart + r * dy;
+  if (!Number.isFinite(ny) || ny < 2 || ny > cfg.maxGridRows) return null;
 
   const xMin = Math.max(cfg.xMinMm, cfg.xMinJointRatio * jointWidthMm);
   const xMax = Math.max(xFarDefaultMm + cfg.xMaxExtraMm, cfg.xMaxJointRatio * jointWidthMm);
@@ -287,7 +290,11 @@ export function snapLateralTibialCortex(
   const i0 = Math.round((xMin - xSampleStart) / dx);
   const i1 = Math.round((xMax - xSampleStart) / dx) + 1;
   const nx = i1 - i0;
-  if (i0 < winN || i1 + winN > nFull || nx < 2) return null;
+  if (!Number.isFinite(nFull) || !Number.isFinite(nx)
+    || i0 < winN || i1 + winN > nFull || nx < 2 || nFull > cfg.maxGridColumns) return null;
+
+  const ys = new Float64Array(ny);
+  for (let r = 0; r < ny; r++) ys[r] = yStart + r * dy;
 
   const iZero = Math.round((0.0 - xSampleStart) / dx);
   const iCoreEnd = Math.min(
@@ -369,6 +376,7 @@ export function snapLateralTibialCortex(
   const f0 = cfg.fallHalfSatRatio * contrast;
 
   const score = new Float64Array(ny * nx);
+  const masked = new Uint8Array(ny * nx);
   const xCliff = new Float64Array(ny);
   xCliff.fill(xMax + 10.0);
   const cmin = new Float64Array(nFull - iZero);
@@ -414,14 +422,20 @@ export function snapLateralTibialCortex(
     const cliffLimit = cliff - cfg.skinPadMm;
     const rowOff = r * nx;
     for (let j = 0; j < nx; j++) {
-      if (xsGrid[j] >= cliffLimit) continue;
+      if (xsGrid[j] >= cliffLimit) {
+        masked[rowOff + j] = 1;
+        continue;
+      }
       const idx = i0 + j;
       const iIn = (prefix[idx] - prefix[idx - inN]) / inN;
       const e2 = Math.min(nFull, idx + out2N);
       const iOut2 = (prefix[e2] - prefix[idx]) / Math.max(1, e2 - idx);
       const finAir = (iIn - air) / airC;
       const foutAir = (iOut2 - air) / airC;
-      if (finAir < cfg.skinInsideMax && foutAir < cfg.skinOutsideMax) continue;
+      if (finAir < cfg.skinInsideMax && foutAir < cfg.skinOutsideMax) {
+        masked[rowOff + j] = 1;
+        continue;
+      }
 
       const cminBefore = cmin[Math.max(0, (idx - iZero) - inN)];
       const wConn = clamp01(((cminBefore - soft) / rowC - cfg.connFloor) / cfg.connSpan);
@@ -442,20 +456,20 @@ export function snapLateralTibialCortex(
   const initMax = xCliff[0] - cfg.skinPadMm;
   let anyInit = false;
   for (let j = 0; j < nx; j++) {
-    if (xsGrid[j] >= initMin && xsGrid[j] < initMax) {
+    if (!masked[j] && xsGrid[j] >= initMin && xsGrid[j] < initMax) {
       dp[j] = score[j];
       anyInit = true;
     }
   }
   if (!anyInit) {
     for (let j = 0; j < nx; j++) {
-      if (xsGrid[j] >= initMin) {
+      if (!masked[j] && xsGrid[j] >= initMin) {
         dp[j] = score[j];
         anyInit = true;
       }
     }
-    if (!anyInit) dp[nx - 1] = score[nx - 1];
   }
+  if (!anyInit) return null;
 
   const maxInK = Math.round(cfg.maxInStepMm / dx);
   const maxOutK = Math.round(cfg.maxOutStepMm / dx);
@@ -469,6 +483,8 @@ export function snapLateralTibialCortex(
     const curOff = r * nx;
 
     for (let j = 0; j < nx; j++) {
+      // Masked skin-to-air states remain unreachable (NEG_INF) so the contour cannot bridge across skin.
+      if (masked[curOff + j]) continue;
       let bestVal = NEG_INF;
       let bestPrev = 0;
       for (let k = -maxInK; k <= outK; k++) {
@@ -530,7 +546,11 @@ export function snapLateralTibialCortex(
     xInterp = xsGrid[pathIdx[rH]] * (1 - t) + xsGrid[pathIdx[rH + 1]] * t;
   }
   // Subtract half a grid step to place the Haar step response at the exact midpoint between inner and outer windows.
-  return xInterp - 0.5 * dx;
+  const xHinge = xInterp - 0.5 * dx;
+  const hingePx = midImg[0] + (xHinge * lateralPlane[0] + yHingeMm * axisPlane[0]) / sx;
+  const hingePy = midImg[1] + (xHinge * lateralPlane[1] + yHingeMm * axisPlane[1]) / sy;
+  if (!(hingePx >= 0 && hingePx <= columns - 1 && hingePy >= 0 && hingePy <= rows - 1)) return null;
+  return xHinge;
 }
 
 /**
