@@ -70,22 +70,23 @@ export function createSoftwareSliceState(w: number, h: number, rgba32: Uint32Arr
   };
 }
 
-/** Exact integer pixel span `[lo, hi)` whose pixel centres `start + step * (i + 0.5)` lie within `[-0.5, dim - 0.5]`. */
+/** Exact integer pixel span `[lo, hi)` whose float32 pixel centres `start + step * (i + 0.5)` lie within `[-0.5, dim - 0.5]`. */
 export function axisBounds(start: number, step: number, len: number, dim: number): [number, number] {
-  if (step === 0) return start >= -0.5 && start <= dim - 0.5 ? [0, len] : [0, 0];
-  const a = (-0.5 - start) / step - 0.5;
-  const b = (dim - 0.5 - start) / step - 0.5;
+  const s = Math.fround(start), d = Math.fround(step), lim = Math.fround(dim - 0.5);
+  if (d === 0) return s >= -0.5 && s <= lim ? [0, len] : [0, 0];
+  const a = (-0.5 - s) / d - 0.5;
+  const b = (lim - s) / d - 0.5;
   let lo = Math.max(0, Math.floor(Math.min(a, b)));
   let hi = Math.min(len, Math.ceil(Math.max(a, b)) + 1);
   if (hi <= lo) return [0, 0];
   while (lo < hi) {
-    const p = start + step * (lo + 0.5);
-    if (p >= -0.5 && p <= dim - 0.5) break;
+    const p = Math.fround(s + Math.fround(d * Math.fround(lo + 0.5)));
+    if (p >= -0.5 && p <= lim) break;
     lo++;
   }
   while (hi > lo) {
-    const p = start + step * (hi - 0.5);
-    if (p >= -0.5 && p <= dim - 0.5) break;
+    const p = Math.fround(s + Math.fround(d * Math.fround(hi - 0.5)));
+    if (p >= -0.5 && p <= lim) break;
     hi--;
   }
   return lo < hi ? [lo, hi] : [0, 0];
@@ -188,12 +189,14 @@ export function rasterizeSoftwareSlice2D(
       const col0 = scratch.col0, col1 = scratch.col1, colF = scratch.colF;
       if (storedPixels) {
         for (let i = 0; i < rw; i++) {
-          const ix = Math.floor(ox + rx * (left + i + 0.5) + 0.5);
+          const px = Math.fround(ox + Math.fround(rx * Math.fround(left + i + 0.5)));
+          const ix = Math.floor(Math.fround(px + 0.5));
           col0[i] = ix < 0 ? 0 : ix > maxX ? maxX : ix;
         }
         for (let row = 0; row < rh; row++) {
           const sy = top + row;
-          const iyRaw = Math.floor(oy + dy * (sy + 0.5) + 0.5);
+          const py = Math.fround(oy + Math.fround(dy * Math.fround(sy + 0.5)));
+          const iyRaw = Math.floor(Math.fround(py + 0.5));
           const rowOff = (iyRaw < 0 ? 0 : iyRaw > maxY ? maxY : iyRaw) * nx;
           const dst = sy * w + left;
           const sampleOff = row * rw;
@@ -214,18 +217,18 @@ export function rasterizeSoftwareSlice2D(
         }
       } else {
         for (let i = 0; i < rw; i++) {
-          const px = ox + rx * (left + i + 0.5);
+          const px = Math.fround(ox + Math.fround(rx * Math.fround(left + i + 0.5)));
           const bx = Math.floor(px);
-          colF[i] = px - bx;
+          colF[i] = Math.fround(px - bx);
           col0[i] = bx < 0 ? 0 : bx > maxX ? maxX : bx;
           const bx1 = bx + 1;
           col1[i] = bx1 < 0 ? 0 : bx1 > maxX ? maxX : bx1;
         }
         for (let row = 0; row < rh; row++) {
           const sy = top + row;
-          const py = oy + dy * (sy + 0.5);
+          const py = Math.fround(oy + Math.fround(dy * Math.fround(sy + 0.5)));
           const by = Math.floor(py);
-          const fy = py - by, fy0 = 1 - fy;
+          const fy = Math.fround(py - by), fy0 = 1 - fy;
           const rowOff0 = (by < 0 ? 0 : by > maxY ? maxY : by) * nx;
           const by1 = by + 1;
           const rowOff1 = (by1 < 0 ? 0 : by1 > maxY ? maxY : by1) * nx;
@@ -263,15 +266,20 @@ export function rasterizeSoftwareSlice2D(
         }
       }
     } else {
-      // Rotated 2D source frame (90/270 deg or arbitrary angle).
-      const limX = nx - 0.5, limY = ny - 0.5;
+      // Rotated 2D source frame (90/270 deg or arbitrary angle). Evaluate pixel coordinates directly in
+      // float32 left-to-right order to match the WebGL2 shader (uIndexTopLeft + uIndexRight*x + uIndexDown*y).
+      const limX = Math.fround(nx - 0.5), limY = Math.fround(ny - 0.5);
       for (let sy = 0; sy < h; sy++) {
-        const fyStep = sy + 0.5;
-        let px = ox + dx * fyStep + rx * 0.5;
-        let py = oy + dy * fyStep + ry * 0.5;
-        let pz = oz + dz * fyStep + rz * 0.5;
+        const fyStep = Math.fround(sy + 0.5);
+        const dyx = Math.fround(dx * fyStep);
+        const dyy = Math.fround(dy * fyStep);
+        const dyz = Math.fround(dz * fyStep);
         const rowDst = sy * w;
-        for (let sx = 0; sx < w; sx++, px += rx, py += ry, pz += rz) {
+        for (let sx = 0; sx < w; sx++) {
+          const fxStep = Math.fround(sx + 0.5);
+          const px = Math.fround(Math.fround(ox + Math.fround(rx * fxStep)) + dyx);
+          const py = Math.fround(Math.fround(oy + Math.fround(ry * fxStep)) + dyy);
+          const pz = Math.fround(Math.fround(oz + Math.fround(rz * fxStep)) + dyz);
           const dst = rowDst + sx;
           if (px < -0.5 || py < -0.5 || pz < -0.5 || px > limX || py > limY || pz > 0.5) {
             if (samples) samples[dst] = Number.NaN;
@@ -280,11 +288,11 @@ export function rasterizeSoftwareSlice2D(
           }
           let v: number;
           if (storedPixels) {
-            const ix = Math.floor(px + 0.5), iy = Math.floor(py + 0.5);
+            const ix = Math.floor(Math.fround(px + 0.5)), iy = Math.floor(Math.fround(py + 0.5));
             v = pixels[(iy < 0 ? 0 : iy > maxY ? maxY : iy) * nx + (ix < 0 ? 0 : ix > maxX ? maxX : ix)];
           } else {
             const bx = Math.floor(px), by = Math.floor(py);
-            const fx = px - bx, fy = py - by;
+            const fx = Math.fround(px - bx), fy = Math.fround(py - by);
             const x0 = bx < 0 ? 0 : bx > maxX ? maxX : bx;
             const x1 = bx + 1 < 0 ? 0 : bx + 1 > maxX ? maxX : bx + 1;
             const y0 = (by < 0 ? 0 : by > maxY ? maxY : by) * nx;

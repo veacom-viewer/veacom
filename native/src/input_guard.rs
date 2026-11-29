@@ -266,6 +266,17 @@ fn read_meta_ascii(reader: &mut impl Read, length: u32) -> Result<Option<String>
         .then(|| String::from_utf8(bytes).expect("ASCII bytes are valid UTF-8")))
 }
 
+fn read_meta_uid(reader: &mut impl Read, length: u32) -> Result<Option<String>> {
+    let mut bytes = vec![0; length as usize];
+    reader.read_exact(&mut bytes)?;
+    // Matches dicom-object 0.10.1 FileMetaTable::read_from (read_str_body): returning None falls
+    // back to OpenFileOptions so invalid UIDs are rejected identically on both paths.
+    Ok(bytes
+        .iter()
+        .all(|&b| b == b'.' || b.is_ascii_digit() || b == 0 || b.is_ascii_whitespace())
+        .then(|| String::from_utf8(bytes).expect("UID bytes are valid ASCII")))
+}
+
 fn file_meta(
     reader: &mut (impl Read + Seek),
     file_length: u64,
@@ -335,17 +346,17 @@ fn file_meta(
             reader.read_exact(&mut value)?;
             version = Some(value);
         } else if meta_valid && tag == Tag(2, 0x02) && length <= 64 && sop_class.is_none() {
-            match read_meta_ascii(reader, length)? {
+            match read_meta_uid(reader, length)? {
                 Some(value) => sop_class = Some(value),
                 None => meta_valid = false,
             }
         } else if meta_valid && tag == Tag(2, 0x03) && length <= 64 && sop_instance.is_none() {
-            match read_meta_ascii(reader, length)? {
+            match read_meta_uid(reader, length)? {
                 Some(value) => sop_instance = Some(value),
                 None => meta_valid = false,
             }
         } else if meta_valid && tag == Tag(2, 0x12) && length <= 64 && impl_class.is_none() {
-            match read_meta_ascii(reader, length)? {
+            match read_meta_uid(reader, length)? {
                 Some(value) => impl_class = Some(value),
                 None => meta_valid = false,
             }
@@ -1811,5 +1822,53 @@ mod tests {
         )
         .unwrap();
         assert!(multi_info.fast_object.is_none());
+
+        // Invalid UID characters in (0002,0002), (0002,0003), or (0002,0012) must fall back to
+        // OpenFileOptions so single-frame CT files are rejected identically to files with sequences.
+        for bad_tag in [Tag(2, 2), Tag(2, 3), Tag(2, 0x12)] {
+            let mut meta = element(Tag(2, 1), b"OB", &[0, 1]);
+            for (tag, value) in [
+                (Tag(2, 2), "1.2.840.10008.5.1.4.1.1.2"),
+                (Tag(2, 3), "2.25.42"),
+                (Tag(2, 0x10), "1.2.840.10008.1.2.1"),
+                (Tag(2, 0x12), "2.25.43"),
+            ] {
+                let raw = if tag == bad_tag {
+                    "1.2.3.4.5.A1"
+                } else {
+                    value
+                };
+                let mut padded = raw.as_bytes().to_vec();
+                if padded.len() % 2 != 0 {
+                    padded.push(0);
+                }
+                meta.extend(element(tag, b"UI", &padded));
+            }
+            let mut bad_bytes = vec![0; 128];
+            bad_bytes.extend(b"DICM");
+            bad_bytes.extend(element(
+                Tag(2, 0),
+                b"UL",
+                &(meta.len() as u32).to_le_bytes(),
+            ));
+            bad_bytes.extend(meta);
+            bad_bytes.extend(image("1", &[1, 0]));
+            let bad_info = inspect_reader_with_object(
+                io::Cursor::new(bad_bytes.clone()),
+                bad_bytes.len() as u64,
+            )
+            .unwrap();
+            assert!(
+                bad_info.fast_object.is_none(),
+                "invalid UID in {bad_tag} must not build fast_object"
+            );
+            assert!(
+                dicom_object::OpenFileOptions::new()
+                    .read_until(Tag(0x7fe0, 0x0008))
+                    .from_reader(io::Cursor::new(bad_bytes))
+                    .is_err(),
+                "OpenFileOptions must reject invalid UID in {bad_tag}"
+            );
+        }
     }
 }

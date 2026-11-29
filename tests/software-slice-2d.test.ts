@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { multiply, screenMapping, screenToWorld, sub, worldToIndex, worldToIndexMatrix } from '../src/imaging/geometry.ts';
+import type { Series, ViewState } from '../src/model.ts';
 import {
   axisBounds,
   createSoftwareSliceScratch,
@@ -214,5 +216,67 @@ describe('softwareSlice2D', () => {
     const rot3 = readGray(rgba32, 1, 0, 0);
     assert.equal(rot1, rot3);
     assert.equal(rot2, rot3);
+  });
+
+  it('matches GLSL float32 coordinate rounding on a rotated 270 deg oblique 1:1 frame', () => {
+    // 256x256 oblique frame (10 deg tilt), spacing 1.2182, 256x693 pane at 1:1, rotation 270:
+    // float64 accumulation kept ~1e-14 cross terms that dropped stored column 128 and shifted rows.
+    const nx = 256, ny = 256, w = 256, h = 693;
+    const pixels = new Uint16Array(nx * ny);
+    for (let y = 0; y < ny; y++) {
+      for (let x = 0; x < nx; x++) pixels[y * nx + x] = x;
+    }
+    const tilt = (10 * Math.PI) / 180;
+    const c = Math.cos(tilt), s = Math.sin(tilt);
+    const series: Series = {
+      id: 'oblique-270', uid: '1', studyUid: '2', patientId: 'TEST', patientName: 'Synthetic',
+      studyDate: '', description: '', modality: 'MR', seriesNumber: 1,
+      dimensions: [nx, ny, 1], spacing: [1.2182, 1.2182, 1.2182], origin: [0, 0, 0],
+      direction: [c, 0, s, 0, 1, 0, -s, 0, c], windowCenter: 128, windowWidth: 256,
+      valueUnit: '', suvFactor: null, canReconstruct: true, warnings: [], photometricInterpretation: 'MONOCHROME2',
+    };
+    const view: ViewState = {
+      mode: 'source', plane: 'axial', slice: 0, zoom: 1, pan: [0, 0],
+      rotation: 270, flipX: false, flipY: false, inverted: false, windowCenter: 128, windowWidth: 256,
+    };
+    const mapping = screenMapping(series, view, w, h);
+    const topLeft = screenToWorld(mapping, 0, 0);
+    const right = sub(screenToWorld(mapping, 1, 0), topLeft);
+    const down = sub(screenToWorld(mapping, 0, 1), topLeft);
+    const matrix = worldToIndexMatrix(series);
+    const topLeftIndex = worldToIndex(series, topLeft);
+    const indexRight = multiply(matrix, right);
+    const indexDown = multiply(matrix, down);
+
+    const rgba32 = new Uint32Array(w * h);
+    const state = createSoftwareSliceState(w, h, rgba32);
+    const scratch = createSoftwareSliceScratch();
+    rasterizeSoftwareSlice2D(state, scratch, {
+      pixels, nx, ny, sourceKey: 'oblique:270',
+      windowCenter: 128, windowWidth: 256, invert: false,
+      topLeftIndex, indexRight, indexDown,
+      storedPixels: true, sampleBudget: 0,
+    }, true);
+    // Compare every rendered pixel against the exact GLSL float32 formula and verify all 256 columns appear.
+    const ox = Math.fround(topLeftIndex[0]), oy = Math.fround(topLeftIndex[1]), oz = Math.fround(topLeftIndex[2]);
+    const rx = Math.fround(indexRight[0]), ry = Math.fround(indexRight[1]), rz = Math.fround(indexRight[2]);
+    const dx = Math.fround(indexDown[0]), dy = Math.fround(indexDown[1]), dz = Math.fround(indexDown[2]);
+    const seen = new Set<number>();
+    for (let sy = 0; sy < h; sy++) {
+      const fy = Math.fround(sy + 0.5);
+      const px = Math.fround(Math.fround(ox + Math.fround(rx * Math.fround(128.5))) + Math.fround(dx * fy));
+      const py = Math.fround(Math.fround(oy + Math.fround(ry * Math.fround(128.5))) + Math.fround(dy * fy));
+      const pz = Math.fround(Math.fround(oz + Math.fround(rz * Math.fround(128.5))) + Math.fround(dz * fy));
+      const inside = px >= -0.5 && py >= -0.5 && pz >= -0.5 && px <= Math.fround(nx - 0.5) && py <= Math.fround(ny - 0.5) && pz <= 0.5;
+      if (inside) {
+        const clamped = Math.min(255, Math.max(0, Math.floor(Math.fround(px + 0.5))));
+        assert.equal(readGray(rgba32, w, 128, sy), clamped);
+        seen.add(clamped);
+      } else {
+        assert.equal(readGray(rgba32, w, 128, sy), 0);
+      }
+    }
+    assert.equal(seen.size, 256);
+    assert.ok(seen.has(128));
   });
 });

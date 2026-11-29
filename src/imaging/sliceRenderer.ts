@@ -1035,7 +1035,13 @@ class SharedSliceRenderer {
       topLeftIndex, indexRight, indexDown, storedPixels,
       sampleBudget: SAMPLE_BUDGET,
     }, newBuffer);
-    if (dirty) context.putImageData(entry.imageData, 0, 0, dirty.x, dirty.y, dirty.width, dirty.height);
+    if (context.getContextAttributes().alpha !== false) {
+      // Alpha canvases (such as deformity plan layers) mask pixels in place with destination-in/out, so
+      // repaint the full opaque frame instead of assuming prior pixels outside the dirty rect survived.
+      context.putImageData(entry.imageData, 0, 0);
+    } else if (dirty) {
+      context.putImageData(entry.imageData, 0, 0, dirty.x, dirty.y, dirty.width, dirty.height);
+    }
 
     if (target.dataset.textureTarget !== 'TEXTURE_2D') target.dataset.textureTarget = 'TEXTURE_2D';
     if (target.dataset.bricked !== undefined) delete target.dataset.bricked;

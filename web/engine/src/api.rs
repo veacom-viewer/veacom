@@ -103,16 +103,16 @@ fn publish_progress() {
 /// Worker's own thread to the page's listener; on any thread into the shared record).
 fn read_hook() {
     cancel(SHARED_CANCEL.load(Ordering::Acquire));
-    let tick = READ_HOOK_TICK.get();
-    READ_HOOK_TICK.set(tick.wrapping_add(1));
-    if tick & 15 != 0 {
-        return;
-    }
     WATCH.with_borrow(|watch| {
         if let Some((_, flag)) = watch {
             cancel(js_sys::Atomics::load(flag, 0).unwrap_or(0));
         }
     });
+    let tick = READ_HOOK_TICK.get();
+    READ_HOOK_TICK.set(tick.wrapping_add(1));
+    if tick & 15 != 0 {
+        return;
+    }
     publish_progress();
 }
 

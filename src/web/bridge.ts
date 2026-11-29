@@ -4,7 +4,7 @@
 //
 // As on the desktop, a file choice becomes a one-time capability the page passes back to import, series carry the
 // engine generation they belong to, and a crashed engine is replaced by a fresh one with the next generation.
-import type { CoreState, DesktopBridge, ImportResult, LabelFolderBridge, Series, UpdateStatus } from '../model';
+import type { CoreState, DesktopBridge, ImportResult, LabelFolderBridge, Series, UpdateStatus, Volume } from '../model';
 import { coreErrorText, coreText } from '../i18n/core';
 import { t } from '../i18n';
 import { handOverPixels } from '../imaging/pixelHandoff';
@@ -42,6 +42,7 @@ const REVIEW_PAGE = 12;
 const HELPER_START_MS = 15_000;
 /** Matches THREADS in engine.worker.ts so helper Workers pre-spawn in parallel with the engine Worker. */
 const HELPER_THREADS = Math.max(1, Math.min(4, Math.floor((navigator.hardwareConcurrency || 2) / 2))) - 1;
+const DEFAULT_WASM_CACHE_LIMIT = 256 * 1024 * 1024;
 
 let threadedWasmPromise: Promise<WebAssembly.Module> | null = null;
 async function compileThreadedWasm(): Promise<WebAssembly.Module> {
@@ -64,6 +65,16 @@ const loadMp4 = () => (mp4Module ??= import('./mp4').catch(error => { mp4Module 
 let zipModule: Promise<typeof import('./zip')> | null = null;
 const loadZip = () => (zipModule ??= import('./zip').catch(error => { zipModule = null; throw error; }));
 let landmarkModule: Promise<typeof import('./landmarkModel')> | null = null;
+const loadLandmarkModel = () => (landmarkModule ??= import('./landmarkModel').catch(error => { landmarkModule = null; throw error; }));
+
+function pixelTypeOf(data: Volume['data']): string | null {
+  if (data instanceof Int16Array) return 'int16';
+  if (data instanceof Uint16Array) return 'uint16';
+  if (data instanceof Uint8Array) return 'uint8';
+  if (data instanceof Float32Array) return 'float32';
+  if (data instanceof Float64Array) return 'float64';
+  return null;
+}
 
 function storedLocale(): 'tr' | 'en' {
   try {
@@ -153,6 +164,26 @@ export function createWebBridge(): DesktopBridge {
   const selections = new Map<string, Selection>();
   /** The current engine's series, including their revisions and the details shown for export review. */
   const openSeries = new Map<string, Series>();
+  // Mirrors Session::cache (LRU by decoded byte size) so whole-volume sample() seeds Wasm once per cached volume.
+  let wasmCacheLimit = DEFAULT_WASM_CACHE_LIMIT;
+  const wasmCached = new Map<string, { revision: number; bytes: number }>();
+  let wasmCachedBytes = 0;
+  function forgetWasmCached(seriesId: string): void {
+    const existing = wasmCached.get(seriesId);
+    if (!existing) return;
+    wasmCached.delete(seriesId);
+    wasmCachedBytes -= existing.bytes;
+  }
+  function markWasmCached(seriesId: string, revision: number, bytes: number): void {
+    if (bytes <= 0 || bytes > wasmCacheLimit) return;
+    forgetWasmCached(seriesId);
+    while (wasmCachedBytes + bytes > wasmCacheLimit && wasmCached.size) {
+      const oldest = wasmCached.keys().next().value!;
+      forgetWasmCached(oldest);
+    }
+    wasmCached.set(seriesId, { revision, bytes });
+    wasmCachedBytes += bytes;
+  }
   // The cancel flag the engine reads while it works: the bridge request id, or zero. Only a cross-origin
   // isolated page has shared memory. Elsewhere (a host without the site's headers) the single-thread engine runs and
   // cannot see a flag while it works, so a Cancel there replaces the engine once CANCEL_GRACE_MS have passed.
@@ -269,7 +300,8 @@ export function createWebBridge(): DesktopBridge {
     helpers = [];
     prewarmed = null;
     queue = []; inFlight = null; inFlightQuick = null;
-    openSeries.clear(); clearTimeout(cancelTimer); cancelTimer = undefined; shared = null; setCancel(0);
+    openSeries.clear(); wasmCached.clear(); wasmCachedBytes = 0; wasmCacheLimit = DEFAULT_WASM_CACHE_LIMIT;
+    clearTimeout(cancelTimer); cancelTimer = undefined; shared = null; setCancel(0);
     progress = { running: false, stage: '', completed: 0, total: 0, cancelled: false };
   }
 
@@ -468,7 +500,10 @@ export function createWebBridge(): DesktopBridge {
 
   function catalog(result: ImportResult): ImportResult {
     const series = result.series.map(item => ({ ...item, engineGeneration: generation }) as Series);
-    for (const item of series) openSeries.set(item.id, item);
+    for (const item of series) {
+      if (openSeries.get(item.id)?.sourceRevision !== item.sourceRevision) forgetWasmCached(item.id);
+      openSeries.set(item.id, item);
+    }
     return { ...result, series };
   }
 
@@ -619,9 +654,27 @@ export function createWebBridge(): DesktopBridge {
       return call({ op: 'tags', seriesId, ...(revision === undefined ? {} : { revision }), ...(frame === undefined ? {} : { frame }) });
     },
     // A region's statistics or a window from the source pixels (imaging/nativeMeasurements.ts).
-    async measure(seriesId, requestGeneration, revision, operation) {
+    async measure(seriesId, requestGeneration, revision, operation, volume) {
       requireGeneration(requestGeneration);
-      return call({ op: 'sample', seriesId, revision, operation: JSON.stringify(operation) });
+      const cachedEntry = wasmCached.get(seriesId);
+      const alreadyCached = cachedEntry?.revision === revision;
+      const pixelType = volume && volume.sourceFrameIndex === undefined ? pixelTypeOf(volume.data) : null;
+      const shouldSeed = !alreadyCached && operation.frame === undefined && Boolean(volume && pixelType)
+        && volume!.series.id === seriesId && volume!.series.sourceRevision === revision
+        && volume!.data.byteLength <= wasmCacheLimit;
+      const seed = shouldSeed
+        ? {
+          bytes: new Uint8Array(volume!.data.buffer, volume!.data.byteOffset, volume!.data.byteLength),
+          pixelType: pixelType!,
+          catalogRevision: volume!.series.catalogRevision,
+        }
+        : undefined;
+      const result = await call({ op: 'sample', seriesId, revision, operation: JSON.stringify(operation), ...(seed ? { seed } : {}) });
+      if (requestGeneration === generation && operation.frame === undefined) {
+        if (seed) markWasmCached(seriesId, revision, volume!.data.byteLength);
+        else if (cachedEntry?.revision === revision) markWasmCached(seriesId, revision, cachedEntry.bytes);
+      }
+      return result;
     },
     async removeSeries(ids, requestGeneration) {
       requireGeneration(requestGeneration);
@@ -629,7 +682,7 @@ export function createWebBridge(): DesktopBridge {
       if (!mine.length) return { removed: 0 };
       const result = await call<{ removed: number; remaining: number }>({ op: 'remove', ids: mine });
       if (requestGeneration !== generation) return result;
-      for (const id of mine) openSeries.delete(id);
+      for (const id of mine) { openSeries.delete(id); forgetWasmCached(id); }
       if (result.remaining === 0) releaseMemory();
       return result;
     },
@@ -642,6 +695,12 @@ export function createWebBridge(): DesktopBridge {
         ? call<EnginePixels>({ op: 'volume', seriesId, revision }, { busy: true, signal })
         : call<EnginePixels>({ op: 'frame', seriesId, index, revision }, { signal }));
       performance.mark(index === undefined ? 'veacom:volume-done' : 'veacom:frame-done');
+      if (index === undefined && requestGeneration === generation) {
+        if (pixels.cacheLimit !== undefined) wasmCacheLimit = pixels.cacheLimit;
+        const sourceRevision = openSeries.get(seriesId)?.sourceRevision;
+        if (pixels.cached && sourceRevision !== undefined) markWasmCached(seriesId, sourceRevision, pixels.bytes.byteLength);
+        else forgetWasmCached(seriesId);
+      }
       const headers = new Headers({
         'Content-Type': 'application/octet-stream', 'Content-Length': String(pixels.bytes.byteLength),
         'X-Pixel-Type': pixels.pixelType, 'X-Components': String(pixels.components),
@@ -658,8 +717,8 @@ export function createWebBridge(): DesktopBridge {
 
     openExternal: async url => { window.open(url, '_blank', 'noopener,noreferrer'); },
     async saveFile(suggestedName, data) { download(suggestedName, new Blob([data])); return suggestedName; },
-    landmarkModel: (part, onProgress) => (landmarkModule ??= import('./landmarkModel')).then(module => module.landmarkModel(part, onProgress)),
-    async cancelLandmarkModel() { if (landmarkModule) (await landmarkModule).cancelLandmarkModel(); },
+    landmarkModel: (part, onProgress) => loadLandmarkModel().then(module => module.landmarkModel(part, onProgress)),
+    async cancelLandmarkModel() { if (landmarkModule) await landmarkModule.then(module => module.cancelLandmarkModel(), () => {}); },
     copyText: text => navigator.clipboard.writeText(text),
 
     // Exports end in the browser's downloads: DICOM (with a DICOMDIR when asked) and pictures as one ZIP, video as MP4.
@@ -675,14 +734,14 @@ export function createWebBridge(): DesktopBridge {
       const isCancelled = () => job.cancelled;
       exporting = job;
       try {
+        const { zipStored } = await loadZip();
+        if (isCancelled()) throw new Error(t('export.cancelled'));
         const exported = await call<EngineExport>({ op: 'export', ids, ...(options.frame === undefined ? {} : { frame: options.frame }),
           options: { anonymize: options.anonymize, full: Boolean(options.full), dicomdir: options.dicomdir, decompress: Boolean(options.decompress) }, reviewed },
           { onQueued: id => { job.id = id; } });
         // Cancelled as the engine finished: nothing is downloaded, as a cancelled desktop export leaves nothing behind.
         if (isCancelled()) throw new Error(t('export.cancelled'));
         const name = `${exported.result.directory.split('/').pop() || 'VEACOM'}.zip`;
-        const { zipStored } = await loadZip();
-        if (isCancelled()) throw new Error(t('export.cancelled'));
         download(name, zipStored(exported.files));
         return { ...exported.result, directory: name };
       } finally {
@@ -700,6 +759,7 @@ export function createWebBridge(): DesktopBridge {
     async beginImages(suggestedName) {
       const id = crypto.randomUUID();
       pictures.set(id, { name: `${safeName(suggestedName)}.zip`, files: [] });
+      void loadZip().catch(() => {});
       return { id, directory: `${safeName(suggestedName)}.zip` };
     },
     async appendImage(id, name, data) {
@@ -709,9 +769,13 @@ export function createWebBridge(): DesktopBridge {
     },
     async finishImages(id) {
       const job = pictures.get(id);
-      pictures.delete(id);
-      if (!job?.files.length) throw new Error(t('video.noFrames'));
+      if (!job?.files.length) {
+        pictures.delete(id);
+        throw new Error(t('video.noFrames'));
+      }
       const { zipStored } = await loadZip();
+      if (pictures.get(id) !== job) throw new Error(t('export.cancelled'));
+      pictures.delete(id);
       download(job.name, zipStored(job.files));
       return job.name;
     },

@@ -198,7 +198,7 @@ export type EngineRequest =
   | { id: number; op: 'volume'; seriesId: string; revision?: number }
   | { id: number; op: 'frame'; seriesId: string; index: number; revision?: number }
   | { id: number; op: 'tags'; seriesId: string; frame?: number; revision?: number }
-  | { id: number; op: 'sample'; seriesId: string; revision: number; operation: string }
+  | { id: number; op: 'sample'; seriesId: string; revision: number; operation: string; seed?: { bytes: Uint8Array; pixelType: string; catalogRevision?: number } }
   // `reviewed`: the catalog revision of each series whose pixels the reader reviewed (a full cleanup needs it).
   | { id: number; op: 'export'; ids: string[]; frame?: number; options: { anonymize: boolean; full?: boolean; dicomdir: boolean; decompress?: boolean }; reviewed: Record<string, number> };
 
@@ -206,7 +206,7 @@ export type EngineRequest =
  * are (byte addresses in the module's shared memory). */
 export interface EngineInfo { threads: number; shared?: { buffer: SharedArrayBuffer; cancel: number; progress: number } }
 export interface EngineExport { result: { directory: string; files: number; warnings: string[] }; files: { name: string; bytes: Uint8Array }[] }
-export interface EnginePixels { bytes: Uint8Array; pixelType: string; components: number; index?: number; sopInstanceUid?: string; sourceFrameNumber?: number }
+export interface EnginePixels { bytes: Uint8Array; pixelType: string; components: number; index?: number; sopInstanceUid?: string; sourceFrameNumber?: number; cached?: boolean; cacheLimit?: number }
 
 const ready = load().then(loaded => {
   engine = loaded.engine;
@@ -353,7 +353,18 @@ async function answer(data: EngineRequest): Promise<void> {
       case 'list': value = JSON.parse(engine.listSeries()); break;
       case 'remove': value = JSON.parse(engine.removeSeries(data.ids)); forgetUnlisted(); break;
       case 'tags': value = JSON.parse(engine.tags(data.seriesId, data.frame, data.revision)); break;
-      case 'sample': value = JSON.parse(engine.sample(data.seriesId, data.revision, data.operation)); break;
+      case 'sample': {
+        if (data.seed) {
+          try {
+            engine.cacheVolume(data.seriesId, data.seed.bytes, data.seed.pixelType, data.seed.catalogRevision);
+          } catch (error) {
+            if (!(error instanceof Error && error.constructor === Error)) throw error;
+            // Best-effort cache seed: engine.sample below falls back to decoding from files if anything changed.
+          }
+        }
+        value = JSON.parse(engine.sample(data.seriesId, data.revision, data.operation));
+        break;
+      }
       case 'export': {
         const exported = engine.exportDicom(data.ids, data.frame, JSON.stringify(data.options), JSON.stringify(data.reviewed)) as { result: string; files: { name: string; bytes: Uint8Array }[] };
         value = { result: JSON.parse(exported.result), files: exported.files };
@@ -406,10 +417,11 @@ async function answer(data: EngineRequest): Promise<void> {
                 onRestart: total => engine.beginVolumeProgress(total),
               });
               const cacheCap = Math.min(plan.cacheLimit ?? 0, BROWSER_CACHE_VOLUME_MAX_BYTES);
-              if (cacheCap > 0 && assembled.bytes.byteLength <= cacheCap) {
-                engine.cacheVolume(data.seriesId, assembled.bytes, assembled.pixelType, data.revision);
-              }
-              value = assembled; transfer = [assembled.bytes.buffer];
+              const cached = cacheCap > 0 && assembled.bytes.byteLength <= cacheCap
+                ? engine.cacheVolume(data.seriesId, assembled.bytes, assembled.pixelType, data.revision)
+                : false;
+              value = { ...assembled, cached, cacheLimit: plan.cacheLimit };
+              transfer = [assembled.bytes.buffer];
             } finally {
               engine.endVolumeProgress();
             }
@@ -419,7 +431,9 @@ async function answer(data: EngineRequest): Promise<void> {
               throw new Error(JSON.stringify({ code: 'job.cancelled', text: 'Operation cancelled' }));
             }
             const pixels = engine.volume(data.seriesId, data.revision) as EnginePixels;
-            value = pixels; transfer = [pixels.bytes.buffer];
+            const cached = Boolean(plan.cacheLimit && pixels.bytes.byteLength <= plan.cacheLimit);
+            value = { ...pixels, cached, cacheLimit: plan.cacheLimit };
+            transfer = [pixels.bytes.buffer];
           }
         } finally {
           volumeWaitingAsync = false;

@@ -563,6 +563,7 @@ export default function App() {
   const volumeAccess = useRef(new Map<string, number>());
   const accessClock = useRef(0);
   const requestedPins = useRef(new Set<string>());
+  const seededOpeningPreview = useRef<string | null>(null);
   const { gridRef, gridTall, attachGrid } = useViewportGrid();
   // Space: a quick menu where the pointer is (VEAcom Next): the left button's function, the measuring tools and colours.
   const [quick, setQuick] = useState<{ x: number; y: number } | null>(null);
@@ -1119,6 +1120,7 @@ export default function App() {
       volumeGenerations.current.set(id, (volumeGenerations.current.get(id) ?? 0) + 1);
       next.delete(id); fullyLoaded.current.delete(id); pending.current.delete(id);
       volumeAccess.current.delete(id); requestedPins.current.delete(id);
+      if (seededOpeningPreview.current === id) seededOpeningPreview.current = null;
     }
     const aligned = alignmentsRef.current;
     if (aligned.some(item => changed.has(item.fixedSeriesId) || changed.has(item.movingSeriesId))) changeAlignments(aligned);
@@ -1240,8 +1242,9 @@ export default function App() {
             waitForPaint = true;
           }
         }
-      } else if (cached?.sourceFrameIndex !== undefined && window.veacom?.web) {
+      } else if (seededOpeningPreview.current === item.id && cached?.sourceFrameIndex !== undefined && window.veacom?.web) {
         // Opening preview was seeded before workspace mount; let its first canvas draw present before full decode.
+        seededOpeningPreview.current = null;
         waitForPaint = true;
       }
       if (waitForPaint) {
@@ -1567,6 +1570,7 @@ export default function App() {
       // in the series list; an import of nothing but a reference image opens that image's stack.
       const { firstImage, stackOf } = selectOpeningSeries(result.series, session);
       if (openingPreview && firstImage && firstImage.id === openingSeriesId && seriesRef.current.length === 0 && !volumesRef.current.has(firstImage.id)) {
+        seededOpeningPreview.current = firstImage.id;
         requestedPins.current.add(firstImage.id);
         volumeAccess.current.set(firstImage.id, ++accessClock.current);
         const next = new Map(volumesRef.current);
@@ -2893,7 +2897,7 @@ export default function App() {
     try {
       const reconstruction = !usesSourceFrames(activeVolume.series, view) && !isProjection(activeVolume.series, view) && !view.slab;
       const range = reconstruction ? await reconstructedWindow(activeVolume, view, automatic, current)
-        : activeVolume.series.sourceRevision ? await measureWindow(activeVolume.series, view, automatic)
+        : activeVolume.series.sourceRevision ? await measureWindow(activeVolume.series, view, automatic, activeVolume)
         : (automatic ? autoWindow : fullRangeWindow)(activeVolume, usesSourceFrames(activeVolume.series, view) ? view.slice : undefined);
       if (!range || !current()) return;
       if (automatic) autoWindows.current.set(id, `${Math.round(range.windowWidth)}/${Math.round(range.windowCenter)}`);

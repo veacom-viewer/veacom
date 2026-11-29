@@ -432,7 +432,7 @@ export interface DesktopBridge {
   /** Stops the DICOM, USB or folder export under way. */
   cancelExport?: () => Promise<void>;
   /** The tags of the file holding frame `frame` (the slice shown), or of the series' first frame. */
-  measure(id: string, generation: number, revision: number, operation: import('./imaging/nativeMeasurements').SamplingOperation): Promise<unknown>;
+  measure(id: string, generation: number, revision: number, operation: import('./imaging/nativeMeasurements').SamplingOperation, volume?: Volume): Promise<unknown>;
   /** The rigid transform laying one series over another acquired apart (native/src/registration.rs). */
   register?(request: { fixedId: string; movingId: string; generation: number; fixedRevision: number; movingRevision: number }): Promise<EngineRegistration>;
   getTags(seriesId: string, generation: number, frame?: number, revision?: number): Promise<Record<string, unknown>[]>;
