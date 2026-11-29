@@ -68,16 +68,16 @@ describe('Pose v3 ray-to-cabin geometry (film_geometry parity)', () => {
 
 describe('Pose v3 256 x 256 knee crop sampling', () => {
   it('produces a [0, 1] windowed 256 x 256 crop, mirrored for the image right leg', () => {
-    const w = 400, h = 600;
+    const w = 640, h = 800;
     const film = new Float32Array(w * h);
-    // Horizontal ramp + bright distal marker at knee + 15 mm (30 px at 0.5 mm/px) on the lateral side.
+    // Horizontal ramp spanning wider than the 240 mm (480 px at 0.5 mm/px) Pose v3 FOV.
     for (let y = 0; y < h; y++) {
       for (let x = 0; x < w; x++) {
         film[y * w + x] = 0.1 + 0.7 * (x / (w - 1));
       }
     }
-    const unmirrored = samplePoseKneeCrop(film, w, h, [200, 280], [0.5, 0.5], false);
-    const mirrored = samplePoseKneeCrop(film, w, h, [200, 280], [0.5, 0.5], true);
+    const unmirrored = samplePoseKneeCrop(film, w, h, [320, 360], [0.5, 0.5], false);
+    const mirrored = samplePoseKneeCrop(film, w, h, [320, 360], [0.5, 0.5], true);
     assert.equal(unmirrored.length, 256 * 256);
     assert.equal(mirrored.length, 256 * 256);
     // Unmirrored ramp increases left to right; mirrored decreases left to right symmetrically.

@@ -52,18 +52,87 @@ function boneFrame(bone: Osteotomy['bone'], leg: Leg, input: Pick<LegInput, 'mmP
 }
 
 /**
- * The fragment outline a new cut gets: the cut carried 40% further on each side (25 mm at least), then down the bone
- * to 60 mm past the ankle centre. The reader can move its corners, insert vertices or trace a custom cutout.
+ * The fragment outline a new cut gets: 4 corners starting across the cut and tracking down past the ankle and foot
+ * along the distal leg axis. Uses wider lateral soft-tissue coverage and a tighter medial margin when joint lines
+ * establish laterality so the entire shin and foot swing cleanly as one unit without slicing into the opposite leg.
  */
 export function fragmentFor(cut: [Point, Point], bone: Osteotomy['bone'], leg: Leg, mm: LegInput['mmPerPixel']): Point[] | null {
   const axis = boneAxis(bone, leg, mm);
   if (!axis || !leg.ankle) return null;
   const a = toPlane(cut[0], mm), b = toPlane(cut[1], mm), across = unit(sub(b, a));
   if (!across) return null;
-  const reach = Math.max(25, distance(a, b) * 0.4), ankle = toPlane(leg.ankle, mm);
-  const depth = Math.max(60, dot(sub(ankle, a), axis) + 60);
-  const start = sub(a, scale(across, reach)), end = add(b, scale(across, reach));
-  return [start, end, add(end, scale(axis, depth)), add(start, scale(axis, depth))].map(p => toImage(p, mm));
+  const ankle = toPlane(leg.ankle, mm), cutMid = midpoint(a, b);
+  const cutWidth = distance(a, b);
+  const distalAxis = (bone === 'femur' && leg.knee ? unit(sub(ankle, toPlane(leg.knee, mm))) : null) ?? axis;
+  const jointRef = leg.tibialLine ?? leg.femoralLine ?? leg.plafondLine;
+  const latHint = jointRef ? unit(sub(toPlane(jointRef[1], mm), toPlane(jointRef[0], mm))) : null;
+  // Scale physical mm constants when working on uncalibrated pixel films.
+  const k = mm ? 1 : Math.max(1, (leg.knee ? distance(toPlane(leg.knee, mm), ankle) : distance(cutMid, ankle)) / 380);
+  let reachA = Math.max(25 * k, cutWidth * 0.4);
+  let reachB = reachA;
+  if (latHint) {
+    const aIsLateral = dot(sub(a, b), latHint) >= 0;
+    const latReach = Math.max(48 * k, cutWidth * 0.72);
+    const medReach = Math.max(24 * k, cutWidth * 0.36);
+    reachA = aIsLateral ? latReach : medReach;
+    reachB = aIsLateral ? medReach : latReach;
+  }
+  const start = sub(a, scale(across, reachA)), end = add(b, scale(across, reachB));
+  const distToAnkle = dot(sub(ankle, cutMid), distalAxis);
+  if (distToAnkle < 20 * k) {
+    // Cut placed at or below the ankle: fall back to a plain 60 mm box along the bone axis.
+    const depth = 60 * k;
+    return [start, end, add(end, scale(axis, depth)), add(start, scale(axis, depth))].map(p => toImage(p, mm));
+  }
+  const perp: Point = [-distalAxis[1], distalAxis[0]];
+  const bottomAcross = dot(perp, across) >= 0 ? perp : scale(perp, -1);
+  // Carry ~120 mm below the ankle centre so the entire foot and toes move intact with the distal tibia.
+  const ankleMargin = 120 * k;
+  const bottomCentre = add(ankle, scale(distalAxis, ankleMargin));
+  let bottomPos = Math.max(36 * k, Math.min(54 * k, distance(start, end) * 0.42));
+  let bottomNeg = bottomPos;
+  if (latHint) {
+    const posIsLateral = dot(bottomAcross, latHint) >= 0;
+    bottomPos = (posIsLateral ? 64 : 35) * k;
+    bottomNeg = (posIsLateral ? 35 : 64) * k;
+  }
+  const bottomEnd = add(bottomCentre, scale(bottomAcross, bottomPos));
+  const bottomStart = sub(bottomCentre, scale(bottomAcross, bottomNeg));
+  return [start, end, bottomEnd, bottomStart].map(p => toImage(p, mm));
+}
+
+/**
+ * Clips a polygon in image pixels to the proximal side of `cut` (Sutherland-Hodgman half-plane clip).
+ * Used on multi-level osteotomies so a proximal segment's cutout stops cleanly at the next distal cut line
+ * instead of extending behind the distal segment and double-drawing the lower leg.
+ */
+export function clipFragmentProximal(
+  polygon: readonly Point[],
+  cut: readonly [Point, Point],
+  axis: Point,
+  mm: LegInput['mmPerPixel'],
+): Point[] {
+  if (polygon.length < 3) return [...polygon];
+  const a = toPlane(cut[0], mm), b = toPlane(cut[1], mm), along = unit(sub(b, a));
+  const normal: Point | null = along && [-along[1], along[0]];
+  const distalSide = normal ? (dot(normal, axis) >= 0 ? normal : scale(normal, -1)) : axis;
+  // Keep points with signed distance along distalSide <= 0 (proximal side of the cut line).
+  const signed = (p: Point) => dot(sub(p, a), distalSide);
+  const input = polygon.map(p => toPlane(p, mm));
+  const output: Point[] = [];
+  for (let i = 0; i < input.length; i++) {
+    const curr = input[i];
+    const prev = input[(i + input.length - 1) % input.length];
+    const dCurr = signed(curr), dPrev = signed(prev);
+    const currIn = dCurr <= 1e-6, prevIn = dPrev <= 1e-6;
+    if (currIn !== prevIn) {
+      const denom = dPrev - dCurr;
+      const t = Math.abs(denom) > 1e-12 ? dPrev / denom : 0.5;
+      output.push([prev[0] + (curr[0] - prev[0]) * t, prev[1] + (curr[1] - prev[1]) * t]);
+    }
+    if (currIn) output.push(curr);
+  }
+  return output.length >= 3 ? output.map(p => toImage(p, mm)) : [];
 }
 
 /** The fragment's local motion on the plane (mm, or px without a calibration): a turn about the hinge, then the shifts. */
@@ -423,9 +492,9 @@ export function rotationHandlePoint(cut: CutSimulation, leg: Leg, mm: LegInput['
     lever = Math.max(65 * k, Math.min(160 * k, span * 0.52));
   }
   let preOp = add(cutMid, scale(cut.axis, lever));
-  // Keep the handle clear of the knee landmarks and joint lines when a femoral cut lands near the knee.
-  if (leg.knee && distance(preOp, toPlane(leg.knee, mm)) < 40 * k) {
-    preOp = add(preOp, scale(cut.lateral, 42 * k));
+  // Keep the handle clear of the knee landmarks and lateral knee-angle chips when a femoral cut lands near the knee.
+  if (leg.knee && distance(preOp, toPlane(leg.knee, mm)) < 45 * k) {
+    preOp = add(sub(toPlane(leg.knee, mm), scale(cut.axis, 55 * k)), scale(cut.lateral, 38 * k));
   }
   return toImage(applyRigid(cut.totalMotion, preOp), mm);
 }

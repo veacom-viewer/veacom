@@ -7,8 +7,8 @@ import { millimetresPerPixel, projectionOf } from '../imaging/radiograph';
 import { coras, malalignmentTest, type Cora, type Step } from '../imaging/deformity/analysis';
 import { lateralOnImage, measureLeg, toImage, type Leg, type LegInput, type Value } from '../imaging/deformity/measure';
 import {
-  coraCut, fragmentFor, insertFragmentVertex, MAX_OSTEOTOMIES, moved, paleyRule, removeFragmentVertex,
-  simulateMany, type CutSimulation, type MultiSimulation, type Osteotomy,
+  clipFragmentProximal, coraCut, fragmentFor, insertFragmentVertex, MAX_OSTEOTOMIES, moved, paleyRule,
+  removeFragmentVertex, simulateMany, type CutSimulation, type MultiSimulation, type Osteotomy,
 } from '../imaging/deformity/osteotomy';
 import { kneeJointLineObliquity, simulatedKneeJointLineObliquity } from '../imaging/deformity/autoplan';
 import { CONTOUR_MAXIMUM, CONTOUR_MINIMUM, isContour, LANDMARKS, type LandmarkName } from '../imaging/deformity/landmarks';
@@ -47,7 +47,10 @@ export function planView(film: FilmPlans, series: Series, plan: LegPlan = active
   const simulation = plan.osteotomies.length ? simulateMany(input, leg, plan.osteotomies) : null;
   const rules = plan.osteotomies.map(cut => {
     const boneCora = cora[cut.bone];
-    return boneCora ? paleyRule(cut, boneCora, mm) : null;
+    // Paley rules 1-3 apply only to a true intra-osseous / juxta-articular CORA (ignore near-parallel far-off-bone intersections).
+    return boneCora && boneCora.magnitude >= 1.5 && boneCora.level >= -0.15 && boneCora.level <= 1.15
+      ? paleyRule(cut, boneCora, mm)
+      : null;
   });
   const selected = activeCutIndex(plan);
   const jloBefore = kneeJointLineObliquity(leg, mm, lateral);
@@ -99,6 +102,8 @@ export const pixelToScreen = (frame: Series, mapping: ScreenMapping, p: Point): 
 
 export interface FragmentLayer {
   cut: CutSimulation;
+  /** Pre-op cutout polygon clipped at any more-distal moving cut line so intercalary segments never overlap distal ones. */
+  segment: Point[];
   hinge: Point;
   hingeMoved: Point;
   degrees: number;
@@ -112,12 +117,20 @@ export interface FragmentLayer {
 export function fragmentViews(view: PlanView): FragmentLayer[] {
   const simulation = view.simulation;
   if (!simulation) return [];
-  return simulation.cuts.map(cut => {
+  const cuts = simulation.cuts;
+  const localMovingFlags = cuts.map(cut => !isIdentityRigid(cut.localMotion));
+  return cuts.map((cut, i) => {
+    let segment: Point[] = cut.osteotomy.fragment;
+    for (let j = i + 1; j < cuts.length; j++) {
+      if (!localMovingFlags[j]) continue;
+      const clipped = clipFragmentProximal(segment, cuts[j].osteotomy.cut, cuts[j].axis, view.mm);
+      if (clipped.length >= 3) segment = clipped;
+    }
     const hinge = toImage(cut.totalMotion.pivot, view.mm);
     const hingeMoved = moved(cut.totalMotion, hinge, view.mm);
     return {
-      cut, hinge, hingeMoved, degrees: cut.totalMotion.degrees,
-      localMoving: !isIdentityRigid(cut.localMotion),
+      cut, segment, hinge, hingeMoved, degrees: cut.totalMotion.degrees,
+      localMoving: localMovingFlags[i],
       moving: !isIdentityRigid(cut.totalMotion),
     };
   });

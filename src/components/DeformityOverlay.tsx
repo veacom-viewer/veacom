@@ -119,7 +119,7 @@ function drawPlanLayers(
     if (active.length === 1) {
       const layer = active[0];
       sliceRenderer().render(target, volume, movedView(frame, view, size, layer.hinge, layer.hingeMoved, layer.degrees));
-      const corners = layer.cut.osteotomy.fragment.map(p => pixelToScreen(frame, mapping, moved(layer.cut.totalMotion, p, plan.mm)));
+      const corners = layer.segment.map(p => pixelToScreen(frame, mapping, moved(layer.cut.totalMotion, p, plan.mm)));
       context.save();
       context.globalCompositeOperation = 'destination-in';
       context.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -134,17 +134,16 @@ function drawPlanLayers(
       for (let i = 0; i < active.length; i++) {
         const layer = active[i];
         sliceRenderer().render(off, volume, movedView(frame, view, size, layer.hinge, layer.hingeMoved, layer.degrees));
-        const corners = layer.cut.osteotomy.fragment.map(p => pixelToScreen(frame, mapping, moved(layer.cut.totalMotion, p, plan.mm)));
+        const corners = layer.segment.map(p => pixelToScreen(frame, mapping, moved(layer.cut.totalMotion, p, plan.mm)));
         offContext.save();
         offContext.globalCompositeOperation = 'destination-in';
         offContext.setTransform(dpr, 0, 0, dpr, 0, 0);
         tracePolygon(offContext, corners);
         offContext.fill();
-        // Subtract more distal moving fragments in this segment's moved frame so proximal segments never double-draw
-        // behind distal ones.
+        // Also subtract any more-distal custom cutout polygons in this segment's moved frame so layers never double-draw.
         offContext.globalCompositeOperation = 'destination-out';
         for (let j = i + 1; j < active.length; j++) {
-          const distalCorners = active[j].cut.osteotomy.fragment.map(p => pixelToScreen(frame, mapping, moved(layer.cut.totalMotion, p, plan.mm)));
+          const distalCorners = active[j].segment.map(p => pixelToScreen(frame, mapping, moved(layer.cut.totalMotion, p, plan.mm)));
           tracePolygon(offContext, distalCorners);
           offContext.fill();
         }
@@ -205,14 +204,14 @@ export function PlanLayers({ volume, view, size, mapping }: Props) {
   }, [volume, view, size[0], size[1], mapping, found, plan, label, active]);
   if (!found || !plan || !active.length) return null;
   const outline = (points: readonly Point[]) => points.map(p => pixelToScreen(found.frame, mapping, p).join(',')).join(' ');
-  const firstMoved = active[0].cut.osteotomy.fragment.map(p => moved(active[0].cut.totalMotion, p, plan.mm));
+  const firstMoved = active[0].segment.map(p => moved(active[0].cut.totalMotion, p, plan.mm));
   return <>
     <svg style={layerStyle} viewBox={`0 0 ${size[0]} ${size[1]}`} aria-hidden="true">
-      {/* Group opacity dims the union of all vacated regions uniformly without double-darkening overlapping polygons. */}
-      <g opacity={0.6}>
-        {active.map(layer => <polygon key={`dim-${layer.cut.index}`} points={outline(layer.cut.osteotomy.fragment)} fill="#000" />)}
+      {/* Mask vacated pre-op segments cleanly into the dark film background without leaving a ghost ankle behind. */}
+      <g opacity={0.98}>
+        {active.map(layer => <polygon key={`dim-${layer.cut.index}`} points={outline(layer.segment)} fill="#000" />)}
       </g>
-      {active.map(layer => <polygon key={`rim-${layer.cut.index}`} points={outline(layer.cut.osteotomy.fragment)} fill="none" stroke={COLOUR.cut} strokeWidth={1} strokeDasharray="4 4" />)}
+      {state.editCutout && active.map(layer => <polygon key={`rim-${layer.cut.index}`} points={outline(layer.segment)} fill="none" stroke={COLOUR.cut} strokeWidth={1} strokeDasharray="4 4" />)}
     </svg>
     <canvas ref={attachCanvas} style={layerStyle} data-testid="deformity-fragment" data-outline={outline(firstMoved)} data-cut-count={active.length} data-label={label} role="img" aria-label={label} />
   </>;
@@ -505,9 +504,9 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
   const chip = (anchor: Point | null, lines: string[], colour: string, side: number, id: string, yOffset = 0) => {
     if (!anchor || !lines.length) return null;
     const [x, rawY] = at(anchor), y = rawY + yOffset;
-    const width = Math.ceil(Math.max(...lines.map(text => text.length)) * 6.1 + 12), left = side >= 0 ? x + 14 : x - 14 - width;
-    return <g key={id} data-plan-label={id}><rect x={left} y={y - 9} width={width} height={lines.length * 15 + 5} rx={3} fill="rgba(11, 13, 17, 0.84)" />
-      <text x={left + 6} y={y + 3} fill={colour} fontSize={12} fontWeight={500} fontFamily="var(--font-ui)">{lines.map((text, index) => <tspan key={index} x={left + 6} dy={index ? 15 : 0}>{text}</tspan>)}</text></g>;
+    const width = Math.ceil(Math.max(...lines.map(text => text.length)) * 6.95 + 14), left = side >= 0 ? x + 14 : x - 14 - width;
+    return <g key={id} data-plan-label={id}><rect x={left} y={y - 9} width={width} height={lines.length * 15 + 5} rx={3} fill="rgba(11, 13, 17, 0.86)" />
+      <text x={left + 7} y={y + 3} fill={colour} fontSize={12} fontWeight={500} fontFamily="var(--font-ui)">{lines.map((text, index) => <tspan key={index} x={left + 7} dy={index ? 15 : 0}>{text}</tspan>)}</text></g>;
   };
   const v = leg.values, number = (value: number | null, digits = 1) => value === null ? '–' : value.toFixed(digits);
   // A value measured from the model's unchecked point, accepted as it was, says so on the image too (the panel's caution).
@@ -529,7 +528,7 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
   // Subtle CORA & transverse bisector reference while simulating so dragging the hinge visibly tracks Paley Rules 1–3.
   const simulatedCoraRef = (cutSim: CutSimulation) => {
     const cora = plan.cora[cutSim.osteotomy.bone];
-    if (!cora || cora.magnitude < 1.5) return null;
+    if (!cora || cora.magnitude < 1.5 || cora.level < -0.15 || cora.level > 1.15) return null;
     const core = moved(cutSim.parentMotion, cora.point, plan.mm);
     const bisectorA = moved(cutSim.parentMotion, sub(cora.point, reach(cora.bisector, 40)), plan.mm);
     const bisectorB = moved(cutSim.parentMotion, add(cora.point, reach(cora.bisector, 40)), plan.mm);
@@ -635,15 +634,28 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
       ].filter(Boolean).join(' · ');
       lines.push(`${parts} ${leg.unit}`);
     }
-    // Place on the opening/closing cortex side (away from the hinge) and avoid colliding with knee / MAD chips.
+    // Place on the opening/closing cortex side (away from the hinge) and avoid colliding with knee, MAD, and target WBL chips.
     const [cx, cy] = at(cutSim.cortexMoved), [hx] = at(cutSim.hingeMoved);
     const side = cx >= hx ? 1 : -1;
     let yOffset = 0;
     const kneeY = leg.knee ? at(leg.knee)[1] : null;
     const madY = leg.madFoot ? at(leg.madFoot)[1] : null;
-    const sameAsKnee = side === outward && kneeY !== null && Math.abs(cy - kneeY) < 52;
-    const sameAsMad = side === -outward && madY !== null && Math.abs(cy - madY) < 34;
-    if (sameAsKnee || sameAsMad) yOffset = o.bone === 'femur' ? -40 : 40;
+    const hudHeight = lines.length * 15 + 8;
+    if (side === outward && kneeY !== null) {
+      // Knee chip spans roughly [kneeY - 10, kneeY + 62] on the outward side.
+      if (o.bone === 'femur' && cy + hudHeight > kneeY - 14) {
+        yOffset = (kneeY - 16 - hudHeight) - cy;
+      } else if (o.bone === 'tibia' && cy - 10 < kneeY + 66) {
+        yOffset = (kneeY + 74) - cy;
+      }
+    } else if (side === -outward && madY !== null) {
+      // Target WBL sits above MAD (madY - 36); MAD spans [madY - 10, madY + 14].
+      if (o.bone === 'femur' && cy + hudHeight > madY - 42) {
+        yOffset = (madY - 46 - hudHeight) - cy;
+      } else if (o.bone === 'tibia' && cy - 10 < madY + 22) {
+        yOffset = (madY + 28) - cy;
+      }
+    }
     return chip(cutSim.cortexMoved, lines, isSelected ? COLOUR.corrected : COLOUR.cut, side, `osteotomy-${cutSim.index}`, yOffset);
   };
 
@@ -672,14 +684,15 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
       {marker.points.map((p, index) => <circle key={index} cx={at(p)[0]} cy={at(p)[1]} r={4} fill={COLOUR.marker} stroke="#000" {...handleProps({ kind: 'marker', index })} />)}
     </g>}
     {/* Direct drag-to-translate hit areas on moved bone segments (under all lines and handles so handles keep priority). */}
-    {simulating && !state.editCutout && !placing && simOrder.map(cutSim => {
-      const movedPoly = cutSim.osteotomy.fragment.map(p => at(moved(cutSim.totalMotion, p, plan.mm)));
+    {simulating && !state.editCutout && !placing && fragmentViews(plan).map(layer => {
+      const cutSim = layer.cut;
+      const movedPoly = layer.segment.map(p => at(moved(cutSim.totalMotion, p, plan.mm)));
       const isSelected = cutSim.index === selectedCut;
       return <polygon key={`body-${cutSim.index}`} data-fragment-body={cutSim.index}
         points={movedPoly.map(p => p.join(',')).join(' ')}
         fill="transparent"
-        stroke={isSelected && (cuts.length > 1 || dragKind === 'translate') ? COLOUR.corrected : 'none'}
-        strokeWidth={1} strokeOpacity={dragKind === 'translate' && isSelected ? 0.75 : 0.35} strokeDasharray="3 3"
+        stroke={isSelected && dragKind === 'translate' ? COLOUR.corrected : 'none'}
+        strokeWidth={1} strokeOpacity={0.75} strokeDasharray="3 3"
         onPointerDown={grabTranslate(cutSim)}
         style={{ pointerEvents: 'all', cursor: dragKind === 'translate' ? 'grabbing' : 'grab' }} />;
     })}
