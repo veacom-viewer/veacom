@@ -419,10 +419,8 @@ pub(crate) fn track_wall(cyl: &CylinderGrid, r_rw: f64, p: &Params, vox_mm: f64)
     let (rs, zs) = (&cyl.rs, &cyl.zs);
     let nz = zs.len();
     let prominence = p.prominence_vox * vox_mm;
-    ensure!(
-        (0..360).contains(&p.start_deg) && p.max_deg >= p.start_deg,
-        "start_deg must be 0..360 and below max_deg"
-    );
+    // The Python would take a negative start through numpy's negative indexing; it is refused here.
+    ensure!((0..360).contains(&p.start_deg), "start_deg must be 0..360");
     let start = p.start_deg;
     let mut slices = Slices {
         cyl,
@@ -451,7 +449,7 @@ pub(crate) fn track_wall(cyl: &CylinderGrid, r_rw: f64, p: &Params, vox_mm: f64)
     };
     let st0 = blob_stats(&best, start_val, rs, zs);
     // Wall by angle, for the lap-to-lap check.
-    let mut seen: Vec<Option<(f64, f64)>> = vec![None; p.max_deg as usize + 1];
+    let mut seen: Vec<Option<(f64, f64)>> = vec![None; p.max_deg.max(start) as usize + 1];
     seen[start as usize] = Some((st0.r_out, st0.z_out));
 
     // Backward.
