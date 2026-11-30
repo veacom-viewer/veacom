@@ -12,9 +12,9 @@ const { buildInfo } = require('../electron/crash-schema.cjs');
 const { keepAnswers, unacknowledged } = require('../tools/lib/crash-delivery.cjs');
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'crash-delivery-test-'));
-let origin = '';
+let origin = '', taken = () => {};
 // Answers a report by the process it is from: a GPU's is acknowledged, an engine's cannot be stored, a main process's
-// gets no answer, and every other is refused, as a receiver with an older schema refuses what it does not know.
+// is taken and gets no answer, and every other is refused, as a receiver with an older schema refuses what it does not know.
 const receiver = http.createServer(async (req, res) => {
   let body = '';
   for await (const chunk of req) body += chunk;
@@ -23,7 +23,8 @@ const receiver = http.createServer(async (req, res) => {
   if (from === 'gpu') res.writeHead(204).end();
   // The status at once and the end of the body later, as an error page can arrive.
   else if (from === 'engine') { res.writeHead(503); res.write('not stored'); setTimeout(() => res.end(), 300).unref(); }
-  else if (from !== 'main') res.writeHead(400).end();
+  else if (from === 'main') taken();
+  else res.writeHead(400).end();
 });
 before(async () => {
   receiver.listen(0, '127.0.0.1'); await once(receiver, 'listening');
@@ -72,8 +73,13 @@ it('keeps the error in place of a status that never came', async () => {
   const unsent = await post(nowhere, 'refused', reports => reports.record('gpu', 'killed'));
   assert.deepEqual(answers, ['ECONNREFUSED']);
   assert.deepEqual(unsent.map(r => r.process), ['gpu']);
-  // A receiver that does not answer within the time the post allows; the viewer's own posts allow 6 s.
-  await assert.rejects(fetch(origin + '/v1/crashes', { method: 'POST', body: JSON.stringify({ process: 'main' }), signal: AbortSignal.timeout(100) }));
+  // A receiver that has the post and does not answer. The viewer's own posts end after 6 s, with the error AbortSignal.timeout
+  // gives; here the post ends with that error as soon as the receiver has it, so that no time limit decides the test.
+  const arrived = new Promise<void>(resolve => { taken = resolve; }), limit = new AbortController();
+  const unanswered = fetch(origin + '/v1/crashes', { method: 'POST', body: JSON.stringify({ process: 'main' }), signal: limit.signal });
+  await arrived;
+  limit.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+  await assert.rejects(unanswered);
   assert.deepEqual(answers, ['ECONNREFUSED', 'TimeoutError']);
 });
 
