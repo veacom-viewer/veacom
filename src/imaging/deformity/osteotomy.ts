@@ -14,6 +14,9 @@ import {
 export const MAX_FRAGMENT_POINTS = 32;
 export const MAX_OSTEOTOMIES = 6;
 
+/** How an osteotomy cut came to be: placed by hand, an automatic cut kept untouched, or an automatic cut moved/edited. */
+export type CutProvenance = 'placed' | 'accepted' | 'moved';
+
 export interface Osteotomy {
   /** Stable identifier within a plan (optional for legacy objects and unit tests). */
   id?: string;
@@ -36,6 +39,10 @@ export interface Osteotomy {
   cortexMarked?: [boolean, boolean];
   /** Per-cut record of which tibial ends actually applied film-snapped cortices during auto-planning. */
   cortexSnapped?: { medial: boolean; lateral: boolean };
+  /** Whether this cut was placed by hand, accepted untouched from an automatic tool, or edited after automatic placement. */
+  provenance?: CutProvenance;
+  /** Whether Auto-plan had been shown on screen for this leg before the cut was saved. */
+  autoPlanShown?: boolean;
 }
 
 /** The bone's distal direction on the plane: hip to femoral knee for the femur, tibial knee to ankle for the tibia. */

@@ -48,12 +48,24 @@ export interface LandmarkLabel {
   sigmaMm?: [number, number];
 }
 
-export type SerializedOsteotomy = Omit<Osteotomy, 'id'>;
+export type SerializedOsteotomy = Omit<Osteotomy, 'id' | 'cortexMarked' | 'cortexSnapped'>;
+
+/** Per-film activity timing written by the labelling queue; omitted outside a queue run and ignored by older readers. */
+export interface PlanTiming {
+  /** ISO 8601 timestamp when the film was first opened in the labelling queue. */
+  openedAt: string;
+  /** Seconds of pointer or keyboard activity on the pane or panel across visits (gaps longer than 60 s excluded). */
+  activeSeconds: number;
+}
 
 export interface PlanFile {
   schema: typeof PLAN_SCHEMA; version: 1 | 2;
   software: { name: 'VEAcom'; version: string; kernel: number };
   savedAt: string;
+  /** Written by the labelling queue: when the film was first opened in the queue. */
+  openedAt?: string;
+  /** Written by the labelling queue: cumulative seconds of activity on the film across visits. */
+  activeSeconds?: number;
   coordinates: 'dicom-image-relative';
   film: { sopInstanceSha256: string; frame: number; columns: number; rows: number; modality: string; patientOrientation?: [string, string]; laterality?: string;
     /** The reader's answer when the film records no Patient Orientation. */
@@ -75,13 +87,15 @@ export interface PlanFile {
     values: Record<string, { value: number | null; unit: string }> }>;
 }
 
-function serializeOsteotomy(o: Osteotomy): SerializedOsteotomy {
+function serializeOsteotomy(o: Osteotomy, autoPlanShown: boolean): SerializedOsteotomy {
   return {
     bone: o.bone, cut: [[o.cut[0][0], o.cut[0][1]], [o.cut[1][0], o.cut[1][1]]], hinge: [o.hinge[0], o.hinge[1]],
     wedge: o.wedge, degrees: o.degrees, direction: o.direction,
     shiftLateral: o.shiftLateral, shiftDistal: o.shiftDistal, lengthen: o.lengthen,
     fragment: o.fragment.map(p => [p[0], p[1]]),
     ...(o.wedgeApproximate ? { wedgeApproximate: true } : {}),
+    provenance: o.provenance ?? 'placed',
+    autoPlanShown: Boolean(autoPlanShown || o.autoPlanShown),
   };
 }
 
@@ -93,12 +107,13 @@ export async function sha256(text: string): Promise<string> {
 const software = () => (typeof window !== 'undefined' && window.veacom?.getVersion()) || 'unknown';
 
 /** The plan file of a film. `frame` is the film's frame series (sourceFrameSeries). */
-export async function planFile(film: FilmPlans, frame: Series, now = new Date()): Promise<PlanFile> {
+export async function planFile(film: FilmPlans, frame: Series, now = new Date(), timing?: PlanTiming): Promise<PlanFile> {
   if (!film.sopInstanceUid) throw new Error(t('deformity.noFilmIdentity'));
   const projection = projectionOf(frame), state = calibrationState(frame, 'auto'), version = software(), applied = manualCalibration(frame);
   const fileVersion = film.plans.some(plan => plan.osteotomies.length > 1) ? 2 : 1;
   return {
     schema: PLAN_SCHEMA, version: fileVersion, software: { name: 'VEAcom', version, kernel: KERNEL_VERSION }, savedAt: now.toISOString(),
+    ...(timing ? { openedAt: timing.openedAt, activeSeconds: Math.round(Math.max(0, timing.activeSeconds) * 10) / 10 } : {}),
     coordinates: 'dicom-image-relative',
     film: { sopInstanceSha256: await sha256(film.sopInstanceUid), frame: film.frameNumber, columns: frame.dimensions[0], rows: frame.dimensions[1], modality: frame.modality,
       ...(projection?.patientOrientation ? { patientOrientation: projection.patientOrientation } : {}), ...(projection?.laterality ? { laterality: projection.laterality } : {}),
@@ -123,7 +138,7 @@ export async function planFile(film: FilmPlans, frame: Series, now = new Date())
       };
       const landmarks = LANDMARKS.filter(name => plan.points[name]?.length).map(name => label(name, plan.points[name]!, plan.provenance[name] ?? plan.points[name]!.map(() => 'placed' as const)));
       if (view.leg.hip) landmarks.push({ ...label('hipCentre', [view.leg.hip.centre], ['derived']), derivedFrom: 'femoralHeadContour' });
-      const serialized = plan.osteotomies.map(serializeOsteotomy);
+      const serialized = plan.osteotomies.map(cut => serializeOsteotomy(cut, Boolean(plan.autoPlanShown)));
       return { name: plan.name, side: plan.side, landmarks,
         ...(plan.kneeCentreConvention ? { kneeCentreConvention: plan.kneeCentreConvention } : {}),
         ...(plan.tibialCortices ? {
@@ -143,11 +158,13 @@ export async function planFile(film: FilmPlans, frame: Series, now = new Date())
 export type ParseError = 'size' | 'json' | 'schema' | 'version' | 'film' | 'content';
 const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+const MAX_ACTIVE_SECONDS = 31_536_000;
 
 /** Reads a plan file for this film: its plans and marker, or why it cannot be used. Points must lie within the film
  * or half its size around it; text is bounded; unknown fields are ignored. Accepts both multi-level `osteotomies` and
  * legacy single-cut `osteotomy` schemas. */
-export async function parsePlanFile(text: string, film: FilmPlans, frame: Series): Promise<{ plans: LegPlan[]; active: number; marker: Marker | null; calibration: FilmCalibration; patientRight?: 'left' | 'right' } | { error: ParseError }> {
+export async function parsePlanFile(text: string, film: FilmPlans, frame: Series): Promise<{ plans: LegPlan[]; active: number; marker: Marker | null; calibration: FilmCalibration; patientRight?: 'left' | 'right'; openedAt?: string; activeSeconds?: number } | { error: ParseError }> {
   if (text.length > MAX_BYTES) return { error: 'size' };
   let value: unknown;
   try { value = JSON.parse(text); } catch { return { error: 'json' }; }
@@ -156,6 +173,18 @@ export async function parsePlanFile(text: string, film: FilmPlans, frame: Series
   const recorded = value.film;
   if (!film.sopInstanceUid || !isObject(recorded) || recorded.sopInstanceSha256 !== await sha256(film.sopInstanceUid) || recorded.frame !== film.frameNumber
     || recorded.columns !== frame.dimensions[0] || recorded.rows !== frame.dimensions[1]) return { error: 'film' };
+  let openedAt: string | undefined;
+  if (value.openedAt !== undefined) {
+    if (typeof value.openedAt !== 'string' || value.openedAt.length > 64 || !ISO_TIMESTAMP.test(value.openedAt) || !Number.isFinite(Date.parse(value.openedAt))) {
+      return { error: 'content' };
+    }
+    openedAt = value.openedAt;
+  }
+  let activeSeconds: number | undefined;
+  if (value.activeSeconds !== undefined) {
+    if (!finite(value.activeSeconds) || value.activeSeconds < 0 || value.activeSeconds > MAX_ACTIVE_SECONDS) return { error: 'content' };
+    activeSeconds = value.activeSeconds;
+  }
   const [columns, rows] = frame.dimensions;
   const point = (p: unknown): Point | null => Array.isArray(p) && p.length === 2 && finite(p[0]) && finite(p[1])
     && p[0] >= -columns / 2 && p[0] <= columns * 1.5 && p[1] >= -rows / 2 && p[1] <= rows * 1.5 ? [p[0], p[1]] : null;
@@ -164,6 +193,7 @@ export async function parsePlanFile(text: string, film: FilmPlans, frame: Series
     const parsed = list.map(point);
     return parsed.every(Boolean) ? parsed as Point[] : null;
   };
+  const PROVENANCE: readonly unknown[] = ['placed', 'accepted', 'moved'] satisfies Provenance[];
   const parseCut = (o: unknown): Osteotomy | null => {
     if (!isObject(o)) return null;
     const cut = points(o.cut, 2), hinge = point(o.hinge), fragment = points(o.fragment, MAX_FRAGMENT_POINTS);
@@ -172,18 +202,21 @@ export async function parsePlanFile(text: string, film: FilmPlans, frame: Series
       || (o.bone !== 'femur' && o.bone !== 'tibia') || (o.wedge !== 'opening' && o.wedge !== 'closing')
       || (o.direction !== 'valgus' && o.direction !== 'varus') || Math.abs(o.degrees as number) > 45
       || numbers.slice(1).some(n => Math.abs(n) > 200)) return null;
+    if (o.provenance !== undefined && !PROVENANCE.includes(o.provenance)) return null;
+    if (o.autoPlanShown !== undefined && typeof o.autoPlanShown !== 'boolean') return null;
     return {
       id: newCutId(), bone: o.bone, cut: [cut[0], cut[1]], hinge, wedge: o.wedge,
       degrees: Math.abs(o.degrees as number), direction: o.direction,
       shiftLateral: o.shiftLateral as number, shiftDistal: o.shiftDistal as number, lengthen: o.lengthen as number, fragment,
       ...(o.wedgeApproximate === true ? { wedgeApproximate: true } : {}),
+      ...(o.provenance !== undefined ? { provenance: o.provenance as Provenance } : {}),
+      ...(o.autoPlanShown !== undefined ? { autoPlanShown: o.autoPlanShown } : {}),
     };
   };
   const text64 = (s: unknown) => typeof s === 'string' ? s.slice(0, 64) : '';
   const hash = (h: unknown) => typeof h === 'string' && /^[0-9a-f]{64}$/.test(h);
   const model = (c: unknown): ModelRef | undefined => isObject(c) && typeof c.model === 'string' && c.model && isObject(c.sha256) && hash(c.sha256.stageA) && hash(c.sha256.stageB)
     ? { model: text64(c.model), sha256: { stageA: c.sha256.stageA as string, stageB: c.sha256.stageB as string } } : undefined;
-  const PROVENANCE: readonly unknown[] = ['placed', 'accepted', 'moved'] satisfies Provenance[];
   if (!Array.isArray(value.plans) || !value.plans.length || value.plans.length > MAX_PLANS) return { error: 'content' };
   const plans: LegPlan[] = [];
   for (const entry of value.plans) {
@@ -266,6 +299,7 @@ export async function parsePlanFile(text: string, film: FilmPlans, frame: Series
       if (!cut) return { error: 'content' };
       plan.osteotomies = [cut];
     }
+    if (plan.osteotomies.some(cut => cut.autoPlanShown === true)) plan.autoPlanShown = true;
     plans.push(plan);
   }
   let marker: Marker | null = null;
@@ -296,7 +330,12 @@ export async function parsePlanFile(text: string, film: FilmPlans, frame: Series
       calibration = { method: applied.method, knownMm: applied.knownMm, depthConfirmed: applied.depthConfirmed === true, scale };
     }
   } else if (typeof saved.state !== 'string' || !['detector', 'scanned', 'calibrated', 'unstated', 'magnification', 'pixels', 'patient'].includes(saved.state)) return { error: 'content' };
-  return { plans, active, marker, calibration, ...(right ? { patientRight: right } : {}) };
+  return {
+    plans, active, marker, calibration,
+    ...(right ? { patientRight: right } : {}),
+    ...(openedAt ? { openedAt } : {}),
+    ...(activeSeconds !== undefined ? { activeSeconds } : {}),
+  };
 }
 
 export { activePlan };

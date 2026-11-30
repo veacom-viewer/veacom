@@ -243,8 +243,7 @@ write beside the films; other browsers download each plan instead.
   2 MB). The run starts at the first film without a plan, so a run stopped halfway goes on where it was. With patient
   data hidden, the folder's and the files' names are not shown: file names can name the patient.
 - **Above the plan**, the queue shows the film, Previous and Next, a list to go to any film, and two settings:
-  - **Suggestions** on or off. Off, Suggest landmarks cannot be pressed on the queue's films, so a film labelled with
-    them off records no suggestion shown (`suggestionShown` false).
+  - **Suggestions** on or off. Off disables Suggest landmarks, Auto-plan (including its plateau target marker) and Place at CORA on the queue's films, so an unaided run records no suggestion or automatic plan shown (`suggestionShown` and `autoPlanShown` stay false).
   - **Legs**: right, left or both, for each film that has no plan yet (among those the film shows). A film whose
     laterality names only the other leg gets that leg: a film is never given a leg it does not show.
 - **Opening a film** imports it, opens the plan on it, and takes the film shown before off the list (its files are not
@@ -254,7 +253,7 @@ write beside the films; other browsers download each plan instead.
   Save and next waits, and the queue says why. A file that does not open as an image, opens into the series of a film
   opened before it in the run, or holds several frames (a plan file holds one), is the queue's place with nothing to
   save, so Next goes past it. While pictures or a video are made from the pane, the queue waits.
-- **Save and next** is the only control that writes. It writes the film's plans (docs/deformity-labels.md) beside the
+- **Save and next** is the only control that writes. It writes the film's plans (docs/deformity-labels.md), together with the film's queue open time and active seconds (pointer or key activity on the pane or panel, excluding gaps over 60 s and summed across revisits), beside the
   film, then opens the next. The desktop's main process keeps the folder's paths and writes only beside the folder's
   own films, given by their place in the list; in the browser the page writes through the folder handle it was given.
   Either way it writes only a deformity plan, only over the plan file it read when the folder was opened (or wrote

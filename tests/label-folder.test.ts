@@ -5,7 +5,7 @@ import path from 'node:path';
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import { createLabelFolder as createWebLabelFolder, isDicom, listFilms as listWebFilms, PLAN_SUFFIX, type FileEntry, type FolderEntry } from '../src/web/labelFolder';
-import { filmSides, labelQueue, planState, sidesFor } from '../src/ui/labelQueue';
+import { ACTIVE_GAP_LIMIT_MS, filmSides, labelQueue, planState, sidesFor } from '../src/ui/labelQueue';
 import type { LabelFolder } from '../src/model';
 
 const require = createRequire(import.meta.url);
@@ -186,9 +186,63 @@ describe('the labelling queue', () => {
     assert.equal(planState({ name: 'a', plan: null, unreadable: true }), 'unreadable');
   });
 
-  it('recognises the labels in a multi-cut plan file', () => {
-    const plan = JSON.stringify({ schema: 'veacom.deformity-plan', version: 2, plans: [{ landmarks: [{ suggestionShown: false }], osteotomies: [] }] });
-    assert.equal(planState({ name: 'synthetic', plan }), 'saved');
+  it('recognises the labels and cut autoPlanShown in single- and multi-cut plan files', () => {
+    const manualCut = JSON.stringify({ schema: 'veacom.deformity-plan', version: 1, plans: [{ landmarks: [{ suggestionShown: false }], osteotomy: { autoPlanShown: false } }] });
+    const autoCutV1 = JSON.stringify({ schema: 'veacom.deformity-plan', version: 1, plans: [{ landmarks: [{ suggestionShown: false }], osteotomy: { autoPlanShown: true } }] });
+    const autoCutV2 = JSON.stringify({ schema: 'veacom.deformity-plan', version: 2, plans: [{ landmarks: [{ suggestionShown: false }], osteotomies: [{ autoPlanShown: false }, { autoPlanShown: true }] }] });
+    const multiEmpty = JSON.stringify({ schema: 'veacom.deformity-plan', version: 2, plans: [{ landmarks: [{ suggestionShown: false }], osteotomies: [] }] });
+    assert.equal(planState({ name: 'synthetic', plan: manualCut }), 'saved');
+    assert.equal(planState({ name: 'synthetic', plan: autoCutV1 }), 'shown');
+    assert.equal(planState({ name: 'synthetic', plan: autoCutV2 }), 'shown');
+    assert.equal(planState({ name: 'synthetic', plan: multiEmpty }), 'saved');
+  });
+
+  it('tracks per-film open time and active seconds, excluding idle gaps over 60 s and summing revisits', () => {
+    labelQueue.start(folder);
+    const t0 = Date.UTC(2026, 10, 30, 10, 0, 0);
+    labelQueue.shown(0, ['series-a']);
+    labelQueue.loaded(0, undefined, undefined, t0);
+    assert.deepEqual(labelQueue.timingFor(0, t0), { openedAt: '2026-11-30T10:00:00.000Z', activeSeconds: 0 });
+    // Active bursts within 60 s count; a 90 s idle gap does not.
+    labelQueue.recordActivity(t0 + 10_000);
+    labelQueue.recordActivity(t0 + 35_000);
+    labelQueue.recordActivity(t0 + 35_000 + ACTIVE_GAP_LIMIT_MS + 30_000);
+    labelQueue.recordActivity(t0 + 35_000 + ACTIVE_GAP_LIMIT_MS + 45_000);
+    assert.deepEqual(labelQueue.timingFor(0, t0 + 35_000 + ACTIVE_GAP_LIMIT_MS + 45_000), { openedAt: '2026-11-30T10:00:00.000Z', activeSeconds: 50 });
+
+    // Switching to another film pauses film 0; film 1 inherits timing from its saved plan file when present.
+    assert.equal(labelQueue.begin(), true);
+    labelQueue.shown(1, ['series-b']);
+    labelQueue.end();
+    const t1 = t0 + 300_000;
+    labelQueue.loaded(1, undefined, { openedAt: '2026-11-29T09:00:00.000Z', activeSeconds: 120.4 }, t1);
+    labelQueue.recordActivity(t1 + 15_200);
+    assert.deepEqual(labelQueue.timingFor(1, t1 + 15_200), { openedAt: '2026-11-29T09:00:00.000Z', activeSeconds: 135.6 });
+
+    // Pausing when hidden excludes even short away intervals (< 60 s), then resumes on the next event.
+    labelQueue.pauseTiming();
+    labelQueue.recordActivity(t1 + 45_200);
+    labelQueue.recordActivity(t1 + 50_200);
+    assert.deepEqual(labelQueue.timingFor(1, t1 + 50_200), { openedAt: '2026-11-29T09:00:00.000Z', activeSeconds: 140.6 });
+
+    // Revisiting film 0 preserves its original openedAt and sums new activity onto the previous 50 s.
+    assert.equal(labelQueue.begin(), true);
+    labelQueue.shown(0, ['series-a']);
+    labelQueue.end();
+    const t2 = t0 + 600_000;
+    labelQueue.loaded(0, undefined, undefined, t2);
+    labelQueue.recordActivity(t2 + 12_500);
+    assert.deepEqual(labelQueue.timingFor(0, t2 + 12_500), { openedAt: '2026-11-30T10:00:00.000Z', activeSeconds: 62.5 });
+
+    // Failed save pauses via begin(), then resumeTiming() continues from the new timestamp without counting save latency.
+    assert.equal(labelQueue.begin(), true);
+    labelQueue.end('failed');
+    labelQueue.resumeTiming(0, t2 + 20_000);
+    labelQueue.recordActivity(t2 + 25_000);
+    assert.deepEqual(labelQueue.timingFor(0, t2 + 25_000), { openedAt: '2026-11-30T10:00:00.000Z', activeSeconds: 67.5 });
+
+    labelQueue.stop();
+    assert.equal(labelQueue.timingFor(0), undefined);
   });
   it('plans the run\'s legs among those a film shows', () => {
     assert.deepEqual(filmSides('R'), ['R']); assert.deepEqual(filmSides('B'), ['R', 'L']); assert.deepEqual(filmSides(undefined), ['R', 'L']);
