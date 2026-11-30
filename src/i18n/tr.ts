@@ -1270,6 +1270,7 @@ export const tr: Record<keyof typeof en, string> = {
   'innerEar.needsCt': 'İç kulak, Hounsfield biriminde bir BT ister.',
   'innerEar.noOutline': 'Model bu BT’de iç kulak bulamadı.',
   'innerEar.noCochlea': 'Koklea, modelin çizdiği sınırda ölçülemedi: {detail}',
+  'innerEar.noValues': 'Modelin sınırındaki ölçüm {names} için değer vermedi.',
   'caliper.name.cochleaA': 'Koklea A',
   'caliper.name.cochleaB': 'Koklea B',
   'caliper.cochleaA.1': 'Yuvarlak pencerenin merkezine tıklayın',

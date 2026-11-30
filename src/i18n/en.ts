@@ -1267,6 +1267,7 @@ export const en = {
   'innerEar.needsCt': 'The inner ear needs a CT in Hounsfield units.',
   'innerEar.noOutline': 'The model found no inner ear in this CT.',
   'innerEar.noCochlea': 'The cochlea could not be measured on the model’s outline: {detail}',
+  'innerEar.noValues': 'The measurement on the model’s outline gave no value for {names}.',
   'caliper.name.cochleaA': 'Cochlea A',
   'caliper.name.cochleaB': 'Cochlea B',
   'caliper.cochleaA.1': 'Click the centre of the round window',

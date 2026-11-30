@@ -164,6 +164,9 @@ const PreopChecklist = lazy(() => import('./components/PreopChecklist').then(mod
 const AssessmentPanel = lazy(() => import('./components/AssessmentPanel').then(module => ({ default: module.AssessmentPanel })));
 const DeformityPanel = lazy(() => import('./components/DeformityPanel').then(module => ({ default: module.DeformityPanel })));
 const LabelQueue = lazy(() => import('./components/LabelQueue').then(module => ({ default: module.LabelQueue })));
+// The research inner-ear model's controller, for the cochlea checks. Out here because the React Compiler leaves a
+// component holding an import() uncompiled, and App relies on its memoization (resolvedSlots, mprPrev).
+const loadInnerEar = () => import('./ui/innerEar3d');
 
 const errorText = errorMessage;
 
@@ -3072,6 +3075,18 @@ export default function App() {
   const setTestView = useEffectEvent((patch: Partial<ViewState>) => updateView(liveActiveSlot().id, patch));
   const runTestImport = useEffectEvent((paths: string[]) => importStudies(paths));
   const runTestSelectSeries = useEffectEvent((id: string) => { const item = seriesRef.current.find(value => value.id === id); if (item) selectSeries(item); });
+  // The research inner-ear model for the cochlea checks, refused while its Research switch is off. Loaded on first use.
+  const runTestInnerEar = useEffectEvent(async (kind: 'vectors' | 'run') => {
+    if (!settings.research.includes('cochlea')) throw new Error('The cochlea research feature is off.');
+    const innerEar = await loadInnerEar();
+    if (kind === 'vectors') return innerEar.innerEarVectors();
+    const volume = volumeForSlot(liveActiveSlot());
+    if (!volume) throw new Error('No volume is open.');
+    const { scene, surface, ...result } = await innerEar.runInnerEar(volume, { signal: new AbortController().signal });
+    return { ...result, cropAffine: undefined, measures: scene.measures, frame: scene.frame, roundWindow: scene.round_window.point,
+      tips: scene.electrode.lengths.map(length => ({ length: length.length_mm, degrees: length.tip_deg })),
+      surface: { vertices: surface.positions.length / 3, triangles: surface.indices.length / 3, volumeMm3: surface.volumeMm3, closed: surface.closed } };
+  });
   useEffect(() => {
     const harness = {
       state: testState,
@@ -3079,6 +3094,8 @@ export default function App() {
       selectSeries: runTestSelectSeries,
       setView: setTestView,
       setTool: (next: Tool) => { if (isTool(next)) setTool(next); },
+      innerEarVectors: () => runTestInnerEar('vectors'),
+      innerEar: () => runTestInnerEar('run'),
       /** Usage events recorded in this window, after closing the action still settling (desktop click budgets). */
       usage: () => { usage.settle(); return usage.events(); },
     };

@@ -155,18 +155,22 @@ export function volumeAffine(volume: Volume): Affine {
 }
 
 /** The part of a CT the model can reach, as a grid of its own: every voxel the locator's canvas (blurred, so with the
- * blur's reach) and a measurer's crop about any point of that canvas may read, and the middle of the whole scan's array,
- * where the canvas lies. A scan wider than the canvas is cut to it: the model was made for one temporal bone. */
-export function modelBlock(volume: Volume): { scan: Grid; centre: Vec3 } {
+ * blur's reach) and a measurer's crop about any point of that canvas may read, and the middle of the scan's array, where
+ * the canvas lies. A scan wider than the canvas is cut to it: the model was made for one temporal bone. `crop` (inclusive
+ * voxel bounds, as the 3D view's crop) is taken as the scan: the canvas lies on its middle and outside it reads as air,
+ * as outside a scan does in the research code. So a reader can point the model at one ear of a CT holding both. */
+export function modelBlock(volume: Volume, crop?: { min: readonly number[]; max: readonly number[] }): { scan: Grid; centre: Vec3 } {
   const affine = volumeAffine(volume), shape = volume.series.dimensions, spacing = spacingOf(affine);
-  const centre = toWorld(affine, shape.map(n => (n - 1) / 2));
+  const first = [0, 1, 2].map(axis => Math.max(0, Math.min(shape[axis] - 1, Math.round(crop?.min[axis] ?? 0))));
+  const last = [0, 1, 2].map(axis => Math.max(first[axis], Math.min(shape[axis] - 1, Math.round(crop?.max[axis] ?? shape[axis] - 1))));
+  const centre = toWorld(affine, [0, 1, 2].map(axis => (first[axis] + last[axis]) / 2));
   // Half the canvas, half a crop beyond it, the blur's kernel and the trilinear neighbours, per axis in voxels.
   const reachMm = LOCATOR.n * LOCATOR.mm / 2 + MEASURER.n * MEASURER.mm / 2;
   const low: Vec3 = [0, 0, 0], high: Vec3 = [0, 0, 0];
   for (let axis = 0; axis < 3; axis++) {
     const sigma = Math.sqrt(Math.max((0.5 * LOCATOR.mm) ** 2 - (0.5 * spacing[axis]) ** 2, 0)) / spacing[axis];
-    const margin = Math.ceil(reachMm / spacing[axis]) + Math.max(1, Math.ceil(3 * sigma)) + 2, middle = (shape[axis] - 1) / 2;
-    low[axis] = Math.max(0, Math.floor(middle - margin)); high[axis] = Math.min(shape[axis], Math.ceil(middle + margin) + 1);
+    const margin = Math.ceil(reachMm / spacing[axis]) + Math.max(1, Math.ceil(3 * sigma)) + 2, middle = (first[axis] + last[axis]) / 2;
+    low[axis] = Math.max(first[axis], Math.floor(middle - margin)); high[axis] = Math.min(last[axis] + 1, Math.ceil(middle + margin) + 1);
   }
   const size: Vec3 = [high[0] - low[0], high[1] - low[1], high[2] - low[2]], data = new Float32Array(size[0] * size[1] * size[2]);
   const [nx, ny] = shape;

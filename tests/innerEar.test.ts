@@ -46,6 +46,22 @@ describe('inner ear model inputs and outputs (sim.py and t1_post.py port)', () =
     const whole: Grid = { data, shape: dims, strides: [1, dims[0], dims[0] * dims[1]], affine: volumeAffine(volume) };
     const block = modelBlock(volume);
     assert.ok(block.scan.shape[0] < dims[0] && block.scan.shape[1] < dims[1], `cut to ${block.scan.shape}`);
+    // The block is handed to the worker by transfer, so it must never share the viewer's pixels, even when it is all
+    // of a small scan.
+    const small = { ...volume, series: { ...volume.series, dimensions: [20, 20, 10] as Vec3 }, data: data.subarray(0, 4000) } as Volume;
+    assert.notEqual((modelBlock(small).scan.data as Float32Array).buffer, data.buffer);
+    assert.notEqual((block.scan.data as Float32Array).buffer, data.buffer);
+    // A crop is taken as the scan: the model sees what it would see in a scan holding only those voxels.
+    const crop = { min: [70, 10, 4], max: [119, 74, 45] }, cut: Vec3 = [50, 65, 42];
+    const cutData = new Float32Array(cut[0] * cut[1] * cut[2]);
+    for (let k = 0; k < cut[2]; k++) for (let j = 0; j < cut[1]; j++) for (let i = 0; i < cut[0]; i++) cutData[(k * cut[1] + j) * cut[0] + i] = data[((k + 4) * dims[1] + j + 10) * dims[0] + i + 70];
+    const cutOrigin = toWorld(volumeAffine(volume), crop.min);
+    const alone = modelBlock({ series: { ...volume.series, dimensions: cut, origin: cutOrigin }, data: cutData }), inCrop = modelBlock(volume, crop);
+    inCrop.centre.forEach((value, axis) => assert.ok(Math.abs(value - alone.centre[axis]) < 1e-9, 'the canvas lies on the crop’s middle'));
+    const aloneInput = locatorInput(alone.scan, alone.centre).input, cropInput = locatorInput(inCrop.scan, inCrop.centre).input;
+    let cropLargest = 0;
+    for (let index = 0; index < aloneInput.length; index++) cropLargest = Math.max(cropLargest, Math.abs(aloneInput[index] - cropInput[index]));
+    assert.ok(cropLargest < 1e-6, `cropped canvas differs by ${cropLargest}`);
     const centre = toWorld(whole.affine, dims.map(n => (n - 1) / 2));
     block.centre.forEach((value, axis) => assert.ok(Math.abs(value - centre[axis]) < 1e-9, 'the canvas lies on the whole scan’s middle'));
     const fromWhole = locatorInput(whole, centre).input, fromBlock = locatorInput(block.scan, block.centre).input;
