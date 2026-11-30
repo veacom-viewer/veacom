@@ -110,8 +110,12 @@ The button is off, with the reason on hover, unless:
   millimetres; it never assumes one);
 - the patient's right is known (Patient Orientation, or the reader's answer), and the film is upright: its rows run
   across the patient and its columns towards the feet;
-- the film fits stage A v3's canvas, 576 × 1,728 mm (tall standing cassettes fit cleanly without clipping ankles);
 - a landmark the model suggests is still unplaced.
+
+Stage A v3's canvas is 576 × 1,728 mm, which holds a tall standing cassette whole. A film larger than that at its
+pixel spacing (a wide detector with both legs in its middle, say) is read through canvas-sized windows at five offsets
+along each axis it overflows; the window in which stage A is surest of both legs is kept, and stage B works on the
+whole film as before.
 
 Nothing is suggested when stage A did not find two legs (`hip_y < knee_y < ankle_y` and hip separation > 50 mm), or when
 stage A v3 is not sure of the leg. On v3 graphs, each leg's `presence` is the minimum `sigmoid(presence_logits)` across

@@ -50,8 +50,9 @@ async function suggest(request: SuggestRequest): Promise<SuggestReply> {
   // A film that fits the canvas is one window, read as before; a larger film is read through several (`stageAWindows`).
   const windows = stageAWindows(columns, rows, mm), read: Array<{ window: FilmWindow; legs: Record<ImageLeg, Anchors> }> = [];
   let window = 0, stageA = 0;
+  const part0 = windows[0], buffer = windows.length > 1 ? new Float32Array(part0.columns * part0.rows) : undefined;
   for (const part of windows) {
-    const { canvas, scale } = stageACanvas(windows.length === 1 ? film : cropFilm(film, columns, part), part.columns, part.rows, mm);
+    const { canvas, scale } = stageACanvas(buffer ? cropFilm(film, columns, part, buffer) : film, part.columns, part.rows, mm);
     window += lap();
     const coarse = await a.run({ canvas: new ort.Tensor('float32', canvas, [1, 1, STAGE_A.rows, STAGE_A.columns]) });
     const logits = coarse.heatmap_logits;
