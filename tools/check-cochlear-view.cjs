@@ -5,9 +5,12 @@
 // axis; two Shift-snapped handle drags turn the coronal plane into the plane of the basal turn; the slab menu gives it a
 // 1 mm MinIP; A and B are measured from the checklist by clicking the outer wall where the fixture's manifest puts it;
 // and the readout under them gives the estimates the manifest computed independently. Screenshots in English and Turkish.
-// Last: a line whose two points are moved onto each other says Unavailable in its cell and does not count as measured.
+// Then: a line whose two points are moved onto each other says Unavailable in its cell and does not count as measured.
 // "Copied" holds only while Copy would give the copied text, so it goes with the language and with the switch.
 // Turning the feature off ends a caliper under way for one of its rows.
+// Last, the 3D view offers the research inner-ear model only with the switch on, and says so when the model's files are
+// not on the computer, as on every computer VEAcom installs on: the model's own run needs those files and is not
+// checked here (docs/cochlear-view.md).
 // usage: node tools/check-cochlear-view.cjs TEMPORAL_STUDY [OUTPUT_DIR]
 const { _electron: electron } = require('playwright');
 const fs = require('node:fs/promises');
@@ -42,7 +45,7 @@ async function main() {
   /** Starts VEAcom on this check's own profile, which keeps its settings from one start to the next. */
   const launch = async () => {
     desktop = await electron.launch({ args: [path.resolve(__dirname, '..')], timeout: 90_000,
-      env: { ...process.env, VEACOM_USER_DATA: userData, VEACOM_LOCALE: 'en', VEACOM_TELEMETRY_CONSENT: 'denied', VEACOM_USAGE_CHECK_LOCAL: '1', VEACOM_TEST_MODE: '1' } });
+      env: { ...process.env, VEACOM_USER_DATA: userData, VEACOM_LOCALE: 'en', VEACOM_TELEMETRY_CONSENT: 'denied', VEACOM_USAGE_CHECK_LOCAL: '1', VEACOM_TEST_MODE: '1', VEACOM_COCHLEA_MODEL_DIR: '' } });
     page = await desktop.firstWindow();
     await ignoreOutsideInput(desktop);
     // The copy goes to a clipboard in memory, so the check neither reads nor changes the machine's own.
@@ -456,6 +459,27 @@ async function main() {
     await page.getByTestId('notice-dismiss').click();
     await page.getByTestId('tool-inspector').click();
     check('Turning the feature off ends a caliper under way for one of its rows');
+
+    // The 3D view offers the research inner-ear model with the switch on. Without the model's files it says so, under
+    // the research notice, and does not suggest a crop: the model never ran.
+    const innerEarButton = page.locator('.v3d-toolbar button', { hasText: 'Inner ear' }), innerEarPanel = page.locator('.v3d-inner-ear');
+    await page.getByTestId('tool-3d').click();
+    await page.getByTestId('volume-view').waitFor();
+    await innerEarButton.click();
+    await innerEarPanel.locator('[role="alert"]').waitFor();
+    assert.equal(await innerEarPanel.locator('.v3d-research').textContent(), 'Research only, not for clinical use');
+    assert.equal(await innerEarPanel.locator('[role="alert"]').textContent(), 'The research inner-ear model is not on this computer.');
+    await settled();
+    await page.screenshot({ path: path.join(output, 'inner-ear-no-model-en.png') });
+    await page.getByTestId('volume-close').click();
+    await displayPanel();
+    await researchSwitch('Cochlea measurement').uncheck();
+    await page.getByTestId('tool-inspector').click();
+    await page.getByTestId('tool-3d').click();
+    await page.getByTestId('volume-view').waitFor();
+    assert.equal(await innerEarButton.count(), 0, 'No inner ear with the switch off.');
+    await page.getByTestId('volume-close').click();
+    check('The 3D view offers the inner ear only with the switch on, and says so when its model is not on this computer');
 
     assert.deepEqual(errors, [], 'No page errors.');
     await fs.writeFile(path.join(output, 'cochlear-view-checks.json'), JSON.stringify({ checks, errors }, null, 2));

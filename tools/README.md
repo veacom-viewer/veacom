@@ -237,7 +237,9 @@ itself. The check:
 - copies for the report, then changes the language and unticks the switch: "Copied" goes each time, because Copy now
   gives another text;
 - starts a caliper from a cochlea row and unticks the switch: the caliper ends, and the left button has its tool back;
-- takes screenshots in English and Turkish, the switch's among them.
+- takes screenshots in English and Turkish, the switch's among them;
+- in the 3D view, finds the Inner ear button only with the switch on, and the panel saying the research model is not on
+  this computer. CI has no model files, so the model's own run is checked by hand ([cochlear view](../docs/cochlear-view.md#the-inner-ear-in-3d)).
 
 CI's desktop job (screens shard) and `tools/verify.sh` run it.
 

@@ -330,6 +330,8 @@ export interface VolumeViewProps {
   viewportSize?: [number, number];
   /** Shown segmentations, drawn in their colours inside the volume. */
   segmentations?: SegmentationOverlay[];
+  /** The cochlea research feature is on: the view offers the research inner-ear model (docs/cochlear-view.md). */
+  research?: boolean;
   onCrosshairChange: (point: Vec3) => void;
   onClose: () => void;
 }

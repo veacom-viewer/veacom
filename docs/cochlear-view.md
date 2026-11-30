@@ -1,7 +1,8 @@
 # Cochlear view (research)
 
 A first view for cochlear implant planning on a temporal-bone CT. The reader measures the cochlea's basal turn and VEAcom
-computes from it. Nothing is placed automatically, and no model runs.
+computes from it. Nothing is placed automatically. Only in the 3D view, and only when asked, a research model outlines the
+inner ear and VEAcom measures the cochlea on that outline ([The inner ear in 3D](#the-inner-ear-in-3d)).
 
 It is a research feature, off by default. To turn it on, open the display panel (the side panel button at the top right)
 and tick **Cochlea measurement** under **Research**. VEAcom then says once that it is a research feature, not for
@@ -10,7 +11,8 @@ computer, from one start to the next. With it off, VEAcom is unchanged.
 
 Code: `src/imaging/cochlea.ts` (formulas), `src/ui/cochleaReading.ts` and `src/components/CochleaReadout.tsx` (the
 readout), the `cochleaA` and `cochleaB` calipers in `src/imaging/calipers.ts`, `src/ui/research.ts` (the switch, a workspace setting). Check:
-`tools/check-cochlear-view.cjs` on the synthetic temporal-bone CT of `tools/fixtures/make-temporal-study.mjs`.
+`tools/check-cochlear-view.cjs` on the synthetic temporal-bone CT of `tools/fixtures/make-temporal-study.mjs`. The 3D
+inner ear's code is listed in its section.
 
 ## The view
 
@@ -128,6 +130,72 @@ contact moves with the array's own tip and base radius, never folded into the es
 **Words.** Past 900° a contact reads "Over 900°, beyond the fitted range"; before the fit's start (about 0.8 mm in) "At the
 round window"; left outside "Outside the cochlea". The choice of array lives in the readout while the study is open, and
 Copy for the report and the theatre card do not give it.
+
+## The inner ear in 3D
+
+With the switch on, the desktop app's 3D view of a CT has an **Inner ear** button. It runs the research model f0s0 of the
+cochlea research repository (`cochlea-autoresearch/view3d`), measures the cochlea on the model's outline, and draws both
+in front of the volume. Its panel says "Research only, not for clinical use" while it is open. Each step is a port of the
+research code:
+
+1. The locator network finds the cochlea on a 64³ canvas of 0.8 mm at the middle of the scan, or of the 3D view's crop.
+2. The measurer network reads a 96³ crop of 0.2 mm about it: the shares of cochlea and of the rest of the labyrinth, and
+   heat-maps of the round window and the apex.
+3. The outline is the 0.5 level of the summed shares, upsampled to 0.1 mm. Its surface: marching tetrahedra, then Taubin
+   smoothing that moves no vertex more than 0.1 mm.
+4. The engine measures the cochlea on the outline (`native/src/cochlea`, the Rust port of `reference.py` with its parity
+   fixtures), from the round window heat-map's raw peak.
+5. The scene: the axis, the round window, A and B, the first turn's outer wall by angle, the wall past 360° and a 2 mm
+   electrode ruler.
+
+The networks run in onnxruntime-web's WebAssembly build, in a worker. It does not use the research repository's head
+finder, whose training marks have an open licence question. Code: `src/imaging/innerEar.ts` (inputs and outputs),
+`src/imaging/innerEar.worker.ts` (the networks, the outline and its surface), `src/imaging/innerEarMesh.ts`,
+`src/imaging/cochleaScene.ts`, `src/ui/innerEar3d.ts` (the run), `src/ui/innerEarScene.ts` and
+`src/components/InnerEarPanel.tsx` (the drawing and its panel), `electron/cochlea-model.cjs` (the model's files).
+
+**Measured and estimated.** Solid means measured on this scan's model outline: the axis, the round window, A, B and the
+outer wall from 0° to 360°, coloured by angle. On clinical CT only the first turn is measured, so the wall past 360° is
+dotted in the estimate colour (Schurzig 2018, Eq. 7). The ruler's beads are estimates from A and B, hollow where they sit
+on the estimated wall, and the tip reads "≈" with its range: ± 1.645 standard deviations of the formula's error and of
+the model's error in A and B (0.246 and 0.109 mm mean absolute error on 15 cadaver ears it never saw). These A and B are
+the model's and stay apart from the reader's in the checklist.
+
+**When it fails.** As the research code's failure rule says: no outline, a measurement that raises, or no A, B or
+first-turn length. The panel gives the reason. The locator looks only within 25.6 mm of the middle, so on a CT of both
+ears the reader crops the 3D view around one ear first (Crop, or Around point). On the synthetic temporal-bone CT the
+measurement gives no first-turn length, and the panel says so. The measurer sees a 19.2 mm cube, so the semicircular
+canals end in a flat cut at its edges (3 to 8% of the labelled labyrinth on six Wimmer CTs).
+
+**Export.** Inner ear STL writes the surface in patient LPS mm, with "research only, not for clinical use" in its header
+and "research" in its file name.
+
+**The model's files** are not in the repository, and VEAcom never downloads them. The desktop app reads
+`userData/cochlea-model/<sha256>.onnx`, or for development the folder that `VEACOM_COCHLEA_MODEL_DIR` names
+(`f0s0_loc.onnx`, `f0s0_fine.onnx`), and checks each file's size and SHA-256 first. They are the f0s0 copy, trained on
+the Stebani set (CC BY 4.0), exported with `view3d/onnx_check.py`. Without them the panel says the model is not on this
+computer.
+
+**Checks.** Unit tests compare the inputs with the research functions (`tests/innerEar.test.ts`) and the surface and the
+scene with the hand-over's vectors (`tests/innerEarMesh.test.ts`, `tests/cochleaScene.test.ts`), and check the drawing
+(`tests/innerEarScene.test.ts`) and the file loader (`tests/cochlea-model.test.ts`). `tools/check-cochlear-view.cjs`
+checks the button and the missing-model message only: CI has no model files and never runs the model. With the files,
+in the desktop app on 30 Nov 2026:
+
+- The hand-over's model vectors: the locator's channel sums within 2.6 × 10⁻⁵ of torch, the measurer's within
+  3.6 × 10⁻⁴. That misses the hand-over's 10⁻⁴ mark. ONNX Runtime on the CPU meets it on the same inputs (1.2 × 10⁻⁵),
+  so the gap is in the WebAssembly kernels.
+- End to end on the open Wimmer F11 clinical CT, against the research pipeline: 156,466 outline voxels against 156,487;
+  the round window 0.001 mm and the frame's origin 0.002 mm apart; A 8.3746 against 8.3760 mm, B 6.4329 against
+  6.4331 mm, the first turn 21.1536 against 21.1515 mm.
+- The export check records one outline voxel in 884,736 that flips between torch and ONNX Runtime on a real crop.
+- A run takes about 12 s, 8.9 s of it the measurer, on one thread: the app is not cross-origin isolated, so
+  onnxruntime-web runs single-threaded. The first run adds about 0.2 s to load the networks.
+
+**Before a release** the model's files need the owner's decision to publish them, a pinned download (address, size and
+SHA-256, as for the landmark model), and a ruling on the attribution the Stebani set's CC BY 4.0 licence asks of a model
+trained on it. The vectors' gap needs a look, a run needs threads to be fast, and nothing here has been tried on a
+patient's CT.
 
 ## Known limits
 

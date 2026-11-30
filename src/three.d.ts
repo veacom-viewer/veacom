@@ -1,4 +1,4 @@
-// Types for the part of three.js that src/components/VolumeView.tsx uses. @types/three would add seven packages to the
+// Types for the part of three.js that src/components/VolumeView.tsx and the inner ear's drawing (src/ui/innerEarScene.ts) use. @types/three would add seven packages to the
 // install, a physics engine among them, for these few classes. Signatures follow @types/three 0.187; when the volume
 // view uses more of three, declare it here.
 declare module 'three' {
@@ -11,6 +11,17 @@ declare module 'three' {
   export const NearestFilter: number;
   export const LinearFilter: number;
   export const GLSL3: string;
+  export const DoubleSide: number;
+  export const SRGBColorSpace: 'srgb';
+
+  export class Color {
+    constructor(hex?: number);
+    r: number;
+    g: number;
+    b: number;
+    setRGB(r: number, g: number, b: number, colorSpace?: string): this;
+    lerp(color: Color, alpha: number): this;
+  }
 
   export namespace MathUtils {
     function degToRad(degrees: number): number;
@@ -28,6 +39,14 @@ declare module 'three' {
     sub(v: Vector3): this;
     addScalar(s: number): this;
     addScaledVector(v: Vector3, s: number): this;
+    subVectors(a: Vector3, b: Vector3): this;
+    crossVectors(a: Vector3, b: Vector3): this;
+    multiplyScalar(s: number): this;
+    divideScalar(s: number): this;
+    setScalar(s: number): this;
+    negate(): this;
+    dot(v: Vector3): number;
+    applyAxisAngle(axis: Vector3, angle: number): this;
     applyMatrix4(m: Matrix4): this;
     project(camera: Camera): this;
     unproject(camera: Camera): this;
@@ -56,10 +75,14 @@ declare module 'three' {
 
   export class Object3D {
     position: Vector3;
+    scale: Vector3;
     up: Vector3;
     matrixWorld: Matrix4;
     frustumCulled: boolean;
+    visible: boolean;
+    renderOrder: number;
     add(...objects: Object3D[]): this;
+    remove(...objects: Object3D[]): this;
     lookAt(vector: Vector3): void;
     updateMatrixWorld(force?: boolean): void;
   }
@@ -76,9 +99,31 @@ declare module 'three' {
     updateProjectionMatrix(): void;
   }
 
+  export class OrthographicCamera extends Camera {
+    constructor(left?: number, right?: number, top?: number, bottom?: number, near?: number, far?: number);
+  }
+
   export class Scene extends Object3D {}
 
+  export class Group extends Object3D {}
+
+  export class DirectionalLight extends Object3D {
+    constructor(color?: number, intensity?: number);
+    target: Object3D;
+  }
+
+  export class HemisphereLight extends Object3D {
+    constructor(skyColor?: number, groundColor?: number, intensity?: number);
+  }
+
+  export class BufferAttribute {
+    constructor(array: Float32Array | Uint32Array | Uint16Array | Int8Array, itemSize: number, normalized?: boolean);
+  }
+
   export class BufferGeometry {
+    setAttribute(name: string, attribute: BufferAttribute): this;
+    setIndex(index: BufferAttribute | number[] | null): this;
+    computeVertexNormals(): void;
     dispose(): void;
   }
 
@@ -86,8 +131,46 @@ declare module 'three' {
     constructor(width?: number, height?: number);
   }
 
+  export class SphereGeometry extends BufferGeometry {
+    constructor(radius?: number, widthSegments?: number, heightSegments?: number);
+  }
+
   export class Material {
+    opacity: number;
+    transparent: boolean;
+    depthWrite: boolean;
+    set needsUpdate(value: boolean);
     dispose(): void;
+  }
+
+  export interface MeshBasicMaterialParameters {
+    color?: number | Color;
+    wireframe?: boolean;
+    transparent?: boolean;
+    opacity?: number;
+    depthTest?: boolean;
+    depthWrite?: boolean;
+  }
+
+  export class MeshBasicMaterial extends Material {
+    constructor(parameters?: MeshBasicMaterialParameters);
+  }
+
+  export interface MeshStandardMaterialParameters {
+    color?: number | Color;
+    roughness?: number;
+    metalness?: number;
+    emissive?: number | Color;
+    emissiveIntensity?: number;
+    side?: number;
+    vertexColors?: boolean;
+    transparent?: boolean;
+    opacity?: number;
+    depthWrite?: boolean;
+  }
+
+  export class MeshStandardMaterial extends Material {
+    constructor(parameters?: MeshStandardMaterialParameters);
   }
 
   export interface IUniform<T = unknown> {
@@ -136,7 +219,11 @@ declare module 'three' {
         | ((gl: WebGLRenderingContext, program: WebGLProgram, glVertexShader: WebGLShader, glFragmentShader: WebGLShader) => void)
         | null;
     };
+    autoClear: boolean;
     getContext(): WebGLRenderingContext | WebGL2RenderingContext;
+    setClearColor(color: Color | number | string, alpha?: number): void;
+    clear(color?: boolean, depth?: boolean, stencil?: boolean): void;
+    clearDepth(): void;
     setPixelRatio(value: number): void;
     setSize(width: number, height: number, updateStyle?: boolean): void;
     render(scene: Object3D, camera: Camera): void;

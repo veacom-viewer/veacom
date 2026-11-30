@@ -14,11 +14,15 @@ import {
 import { buildDisplayVolume, downsampleLabelSubbox, fullToDisplayCoord, syncDisplayMaskBox } from '../imaging/volumeBricks';
 import { residencyManager } from '../domain/residencyManager';
 import { X } from './icons';
-import { errorMessage } from '../i18n';
+import { errorMessage, LocalizedError } from '../i18n';
 import { useTranslation } from '../i18n/react';
 import { focusOnMount } from '../ui/navigation';
 import { warningTexts } from '../i18n/core';
 import { usage, type GestureHandle } from '../usage/tracker';
+import { InnerEarPanel } from './InnerEarPanel';
+import type { CochleaScene } from '../imaging/cochleaScene';
+import { runInnerEar, SEARCH_MM, type InnerEarResult, type InnerEarStage } from '../ui/innerEar3d';
+import { axisView, innerEarDrawing, innerEarStl, WALL_MARKS, type InnerEarDrawing } from '../ui/innerEarScene';
 
 type InteractionMode = 'orbit' | 'burr' | 'pick';
 type Stroke = Uint32Array[];
@@ -39,8 +43,28 @@ interface SurgerySession {
   showSegmentations: (texture: SegmentationTexture | null) => void;
   /** Aims the camera at the middle of the crop, at a distance that shows all of it. */
   frameCrop: () => void;
+  /** The inner ear (research): its drawing, in front of the volume, replacing and disposing the last; null removes it. */
+  setInnerEar: (drawing: InnerEarDrawing | null) => void;
+  /** Whether the inner ear shows, how much bone shows behind it (0 none, 1 all), its opacity and which ruler it shows. */
+  innerEarLook: (look: { shown?: boolean; bone?: number; opacity?: number; ruler?: number }) => void;
+  /** Aims the camera down the cochlea's axis from the apex, at the axis 1.6 mm above the round window's level. */
+  lookDownAxis: (frame: CochleaScene['frame']) => void;
 }
+/** A word placed beside the inner ear's drawing, in canvas pixels. */
+interface EarLabel { key: string; x: number; y: number }
+/** The research inner-ear model in this view: not run, running, failed with a reason, or drawn (and shown or hidden). */
+type InnerEarState = { phase: 'idle' } | { phase: 'running'; stage: InnerEarStage } | { phase: 'failed'; message: string; searched: boolean } | { phase: 'ready'; result: InnerEarResult; shown: boolean };
 const MAX_SEGMENT_COLORS = 64;
+/** The 3D view's background, as the ray march writes it. */
+const BACKGROUND_RGB = [0.025, 0.035, 0.045] as const;
+/** The inner ear's look when it first shows: the bone dimmed, the surface as glass, the 28 mm ruler (as the demo opens). */
+const EAR_BONE = 0.3, EAR_OPACITY = 0.35, EAR_RULER = 2;
+/** Above this opacity the surface hides the lines, the wall and the beads inside it, so their words go too. */
+const SOLID_OPACITY = 0.85;
+/** The longest each inner-ear word runs, in characters (English or Turkish), for keeping words apart. */
+const LABEL_CHARACTERS: Partial<Record<string, number>> = { roundWindow: 22, A: 11, B: 11, tip: 17 };
+/** Failures after the model ran: the cochlea may lie outside the cube it searched. */
+const SEARCH_FAILURES = new Set<string>(['innerEar.noOutline', 'innerEar.noCochlea', 'innerEar.noValues']);
 
 const vertexShader = /* glsl */ `
   out vec2 vNdc;
@@ -449,7 +473,7 @@ function VoiEditor({ volume, initialView, annotations, disabled, onApply }: {
 /** The burr's pointer: a ring with an empty middle, so the spot being cut is not covered. */
 const BURR_CURSOR = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="7" fill="none" stroke="#000" stroke-width="3.5" stroke-opacity=".7"/><circle cx="12" cy="12" r="7" fill="none" stroke="#fff" stroke-width="1.5"/></svg>')}") 12 12, crosshair`;
 
-export default function VolumeView({ volume, crosshair, onCrosshairChange, onClose, annotations = [], initialView, viewportSize, segmentations }: VolumeViewProps) {
+export default function VolumeView({ volume, crosshair, onCrosshairChange, onClose, annotations = [], initialView, viewportSize, segmentations, research = false }: VolumeViewProps) {
   const { locale, t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -476,6 +500,13 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [status, setStatus] = useState('');
+  // The inner ear (research, the cochlea feature): the model's run, its drawing's look and the words placed beside it.
+  const innerEarRef = useRef<AbortController | null>(null);
+  const [innerEar, setInnerEar] = useState<InnerEarState>({ phase: 'idle' });
+  const [earBone, setEarBone] = useState(EAR_BONE);
+  const [earOpacity, setEarOpacity] = useState(EAR_OPACITY);
+  const [earRuler, setEarRuler] = useState(EAR_RULER);
+  const [earLabels, setEarLabels] = useState<EarLabel[]>([]);
   const minimumDiameter = voxelDiagonal(volume);
   const segmentTexture = segmentations?.length ? segmentationTexture(volume.series, segmentations) : null;
   const legend = (segmentations ?? []).flatMap(overlay => segmentTexture && overlay.labels ? overlay.labels.segments : []);
@@ -495,12 +526,14 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
     let labelTexture: THREE.Data3DTexture | null = null;
     let coarseTexture: THREE.Data3DTexture | null = null;
     let removeEvents = () => {};
+    let disposeEar = () => {};
     let unregisterResidency = () => {};
     let gpuBytes = 0;
     delete canvas.dataset.renderer; delete canvas.dataset.renderBackend; delete canvas.dataset.displayPrecision; delete canvas.dataset.displayLevel;
     setRendererName(null); setDisplayLevel(null);
     setError(null); setStatus(''); setDepth(null); setUndoCount(0); setRemovedCount(0); setExporting(false); setSelectionLabel('');
     setMode('orbit'); setFine(false); setDiameter(2); setMarker({ x: 0, y: 0, visible: false, outsideCrop: false });
+    setInnerEar({ phase: 'idle' }); setEarLabels([]); setEarBone(EAR_BONE); setEarOpacity(EAR_OPACITY); setEarRuler(EAR_RULER);
     function initializeScene(canvas: HTMLCanvasElement, host: HTMLDivElement) {
       const selectedCrop = fullCrop(volume);
       setCrop(selectedCrop);
@@ -650,6 +683,20 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       const quad = new THREE.Mesh(geometry, material);
       quad.frustumCulled = false;
       scene.add(quad);
+      // The inner ear (research): meshes in patient mm drawn after the volume with the same camera, in front of it (no depth
+      // is shared), so the bone behind is dimmed by a quad of the background's colour or not drawn at all.
+      const earScene = new THREE.Scene(), earPlace = new THREE.Group();
+      earPlace.position.copy(center).negate();
+      const keyLight = new THREE.DirectionalLight(0xffffff, 1.35), rimLight = new THREE.DirectionalLight(0xbcd4ff, 0.55);
+      earScene.add(new THREE.HemisphereLight(0xffffff, 0x30343c, 1.15), keyLight, keyLight.target, rimLight, rimLight.target, earPlace);
+      const background = new THREE.Color().setRGB(...BACKGROUND_RGB, THREE.SRGBColorSpace);
+      const dimGeometry = new THREE.PlaneGeometry(2, 2), dimMaterial = new THREE.MeshBasicMaterial({ color: background, transparent: true, depthTest: false, depthWrite: false });
+      const dimScene = new THREE.Scene(), dimCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+      dimCamera.position.z = 0.5;
+      dimScene.add(new THREE.Mesh(dimGeometry, dimMaterial));
+      const ear = { drawing: null as InnerEarDrawing | null, shown: true, bone: EAR_BONE, opacity: EAR_OPACITY, ruler: EAR_RULER };
+      const lightRight = new THREE.Vector3(), lightUp = new THREE.Vector3();
+      disposeEar = () => { ear.drawing?.dispose(); ear.drawing = null; dimGeometry.dispose(); dimMaterial.dispose(); };
       const history: Stroke[] = [];
       let historyBytes = 0, removed = 0, interactive = false;
       let stroke: Stroke | null = null, strokeDepth: number | null = null, strokeBytes = 0;
@@ -681,6 +728,28 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         setMarker(previous => previous.x === next.x && previous.y === next.y && previous.visible === next.visible && previous.outsideCrop === next.outsideCrop ? previous : next);
       }
 
+      /** Where the inner ear's words go on the canvas: the anchors in front of the camera and inside the view. Behind a
+       * solid surface only the round window, on it, is named; a word that would cover one placed before it is left out. */
+      function updateEarLabels(width: number, height: number, shown: boolean) {
+        const next: EarLabel[] = [], boxes: Array<[number, number, number, number]> = [];
+        if (shown && ear.drawing) {
+          const { anchors } = ear.drawing, solid = ear.opacity > SOLID_OPACITY;
+          const points: Array<[string, Vec3 | null | undefined]> = [['roundWindow', anchors.roundWindow], ['A', anchors.A], ['B', anchors.B], ['tip', anchors.tips[ear.ruler]],
+            ...WALL_MARKS.map((degrees): [string, Vec3 | undefined] => [`wall${degrees}`, anchors.wall[degrees]])];
+          for (const [key, point] of points) {
+            if (!point || (solid && key !== 'roundWindow')) continue;
+            worldPoint.set(...point).sub(center).project(camera);
+            if (worldPoint.z < -1 || worldPoint.z > 1 || Math.abs(worldPoint.x) > 1 || Math.abs(worldPoint.y) > 1) continue;
+            const x = Math.round((worldPoint.x + 1) * width / 2), y = Math.round((1 - worldPoint.y) * height / 2);
+            // The word's box as .v3d-ear-label draws it (centred, above the point), from a generous width per character.
+            const half = ((LABEL_CHARACTERS[key] ?? 5) * 7 + 14) / 2, box: [number, number, number, number] = [x - half, y - 29, x + half, y - 7];
+            if (boxes.some(other => box[0] < other[2] && other[0] < box[2] && box[1] < other[3] && other[1] < box[3])) continue;
+            boxes.push(box); next.push({ key, x, y });
+          }
+        }
+        setEarLabels(previous => previous.length === next.length && previous.every((label, index) => label.key === next[index].key && label.x === next[index].x && label.y === next[index].y) ? previous : next);
+      }
+
       function render() {
         drawing.requestId = 0;
         if (drawing.disposed || !renderer) return;
@@ -710,8 +779,24 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         uniforms.uRamp.value = session.ramp;
         uniforms.uIndexStep.value = interactive ? 1.5 : session.fine ? 0.5 : 1;
         uniforms.uStep.value = displaySpacing * uniforms.uIndexStep.value;
-        renderer.render(scene, camera);
+        const earShown = ear.drawing !== null && ear.shown;
+        if (!earShown || ear.bone > 0) renderer.render(scene, camera);
+        else { renderer.setClearColor(background, 1); renderer.clear(); }
+        if (earShown) {
+          renderer.autoClear = false;
+          if (ear.bone < 1) { dimMaterial.opacity = 1 - ear.bone; renderer.render(dimScene, dimCamera); }
+          renderer.clearDepth();
+          // A key light above and right of the eye and a rim light behind the target, as the demo lights the ear.
+          lightRight.setFromMatrixColumn(camera.matrixWorld, 0); lightUp.setFromMatrixColumn(camera.matrixWorld, 1);
+          keyLight.position.copy(camera.position).addScaledVector(lightUp, distance * 0.6).addScaledVector(lightRight, distance * 0.4);
+          keyLight.target.position.copy(target);
+          rimLight.position.copy(target).multiplyScalar(2).sub(camera.position);
+          rimLight.target.position.copy(target);
+          renderer.render(earScene, camera);
+          renderer.autoClear = true;
+        }
         updateMarker(width, height);
+        updateEarLabels(width, height, earShown);
         // The end of the "open 3D" task in usage timings: the first frame of the volume is on screen.
         if (!drawing.firstFrame) { drawing.firstFrame = true; usage.milestone('view3d-ready'); }
       }
@@ -809,6 +894,28 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
             half = Math.max(half, new THREE.Vector3(...indexToPatient(volume.series, index)).distanceTo(middle));
           }
           target.copy(middle).sub(center); distance = Math.max(radius * 0.15, Math.min(radius * 3.2, half * 3.2));
+          requestRender();
+        },
+        setInnerEar(next) {
+          if (ear.drawing) { earPlace.remove(ear.drawing.group); ear.drawing.dispose(); }
+          ear.drawing = next;
+          if (next) { next.setRuler(ear.ruler); next.setOpacity(ear.opacity); earPlace.add(next.group); }
+          requestRender();
+        },
+        innerEarLook(look) {
+          if (look.shown !== undefined) ear.shown = look.shown;
+          if (look.bone !== undefined) ear.bone = look.bone;
+          if (look.ruler !== undefined) { ear.ruler = look.ruler; ear.drawing?.setRuler(look.ruler); }
+          if (look.opacity !== undefined) { ear.opacity = look.opacity; ear.drawing?.setOpacity(look.opacity); }
+          requestRender();
+        },
+        lookDownAxis(frame) {
+          usage.touch('scene');
+          ({ azimuth, elevation } = axisView(frame.z));
+          // The hand-over's view: along the axis towards the base, at the axis 1.6 mm up from the round window's level,
+          // from 24 mm away, which shows about 15 mm across.
+          target.set(...frame.origin).addScaledVector(new THREE.Vector3(...frame.z).normalize(), 1.6).sub(center);
+          distance = Math.max(radius * 0.15, Math.min(radius * 20, 24));
           requestRender();
         },
       };
@@ -926,8 +1033,9 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
     try { initializeScene(canvas, host); } catch (caught) { setError(errorMessage(caught)); }
     return () => {
       exportRef.current?.abort(); exportRef.current = null;
+      innerEarRef.current?.abort(); innerEarRef.current = null;
       drawing.disposed = true; sessionRef.current = null; cancelAnimationFrame(drawing.requestId); clearTimeout(drawing.settledTimer);
-      observer?.disconnect(); removeEvents(); unregisterResidency();
+      observer?.disconnect(); removeEvents(); disposeEar(); unregisterResidency();
       scalarTexture?.dispose(); coarseTexture?.dispose(); maskTexture?.dispose(); maskUploadSource?.dispose(); labelTexture?.dispose(); material?.dispose(); geometry?.dispose(); renderer?.dispose();
     };
   }, [volume]);
@@ -983,17 +1091,70 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       });
       if (signal.aborted) return;
       if (data.byteLength === 84) { setStatus(t('view3d.noSurface')); return; }
-      const filename = `veacom-${volume.series.modality.toLowerCase()}-surface.stl`;
-      if (window.veacom) {
-        const path = await window.veacom.saveFile(filename, data);
-        setStatus(path ? t('view3d.saved', { count: (data.byteLength - 84) / 50 }) : t('view3d.exportCancelled'));
-      } else {
-        const url = URL.createObjectURL(new Blob([data], { type: 'model/stl' }));
-        const link = document.createElement('a'); link.href = url; link.download = filename; link.click();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-        setStatus(t('view3d.exported', { count: (data.byteLength - 84) / 50 }));
-      }
+      await saveStl(`veacom-${volume.series.modality.toLowerCase()}-surface.stl`, data);
     });
+  };
+
+  /** Saves an STL in the desktop's dialog, or downloads it in the browser, and says how many triangles it holds. */
+  const saveStl = async (filename: string, data: ArrayBuffer) => {
+    const count = (data.byteLength - 84) / 50;
+    if (window.veacom) {
+      const path = await window.veacom.saveFile(filename, data);
+      setStatus(path ? t('view3d.saved', { count }) : t('view3d.exportCancelled'));
+    } else {
+      const url = URL.createObjectURL(new Blob([data], { type: 'model/stl' }));
+      const link = document.createElement('a'); link.href = url; link.download = filename; link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setStatus(t('view3d.exported', { count }));
+    }
+  };
+
+  /** Runs the research model on the crop (the whole volume unless cropped), then draws what it found, down the axis. */
+  const findInnerEar = async () => {
+    const session = sessionRef.current;
+    if (!session || innerEarRef.current) return;
+    const controller = new AbortController();
+    innerEarRef.current = controller;
+    setInnerEar({ phase: 'running', stage: 'model' });
+    try {
+      const result = await runInnerEar(volume, { signal: controller.signal, crop: session.crop,
+        onStage: stage => { if (!controller.signal.aborted) setInnerEar({ phase: 'running', stage }); } });
+      if (sessionRef.current !== session) return;
+      session.innerEarLook({ shown: true, bone: earBone, opacity: earOpacity, ruler: earRuler });
+      session.setInnerEar(innerEarDrawing(result.surface, result.scene));
+      session.lookDownAxis(result.scene.frame);
+      setInnerEar({ phase: 'ready', result, shown: true });
+    } catch (error) {
+      if (sessionRef.current === session) setInnerEar(controller.signal.aborted ? { phase: 'idle' }
+        : { phase: 'failed', message: errorMessage(error), searched: error instanceof LocalizedError && SEARCH_FAILURES.has(error.messageKey) });
+    } finally {
+      if (innerEarRef.current === controller) innerEarRef.current = null;
+    }
+  };
+  const toggleInnerEar = () => {
+    if (innerEar.phase === 'ready') {
+      sessionRef.current?.innerEarLook({ shown: !innerEar.shown });
+      setInnerEar({ ...innerEar, shown: !innerEar.shown });
+    } else if (innerEar.phase !== 'running') void findInnerEar();
+  };
+  const changeEarBone = (value: number) => { setEarBone(value); sessionRef.current?.innerEarLook({ bone: value }); };
+  const changeEarOpacity = (value: number) => { setEarOpacity(value); sessionRef.current?.innerEarLook({ opacity: value }); };
+  const changeEarRuler = (value: number) => { setEarRuler(value); sessionRef.current?.innerEarLook({ ruler: value }); };
+  /** The word beside one of the inner ear's anchors. */
+  const earLabelText = (key: string): string => {
+    if (innerEar.phase !== 'ready') return '';
+    const { scene } = innerEar.result;
+    if (key === 'roundWindow') return t('innerEar.roundWindow');
+    if (key === 'A' || key === 'B') return t('innerEar.line', { name: key, value: (scene[key]?.value_mm ?? 0).toFixed(2) });
+    if (key === 'tip') {
+      const length = scene.electrode.lengths.at(earRuler);
+      return length?.tip_deg == null ? '' : t('innerEar.tipLabel', { degrees: Math.round(length.tip_deg), length: length.length_mm });
+    }
+    return `${key.slice(4)}°`;
+  };
+  const exportInnerEar = async () => {
+    if (innerEar.phase !== 'ready') return;
+    await saveStl('veacom-inner-ear-research.stl', innerEarStl(innerEar.result.surface.positions, innerEar.result.surface.indices));
   };
 
   const applyVoi = async (selection: VoiSelection | null) => {
@@ -1046,6 +1207,9 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         <button type="button" className="secondary-button compact" data-testid="volume-view-side" onClick={() => sessionRef.current?.resetCamera('side')}>{t('view3d.side')}</button>
         <button type="button" className="secondary-button compact" data-testid="volume-view-top" onClick={() => sessionRef.current?.resetCamera('top')}>{t('view3d.top')}</button>
       </div>
+      {/* Research: kept out of usage data, which names only VEAcom's own actions. */}
+      {research && canRender && volume.series.modality === 'CT' && <button type="button" className="secondary-button compact" data-usage-ignore
+        aria-pressed={innerEar.phase === 'ready' && innerEar.shown} disabled={innerEar.phase === 'running'} onClick={toggleInnerEar}>{t('innerEar.button')}</button>}
       <button type="button" className="secondary-button compact v3d-close" onClick={onClose} aria-label={t('view3d.close')} data-testid="volume-close"><X size={15} aria-hidden="true" />{t('view3d.closeButton')}<kbd className="button-kbd">Esc</kbd></button>
     </div>
     {!canRender ? <div role="alert" style={{ padding: 24 }}>
@@ -1081,6 +1245,15 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
             <span key={index} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><span style={{ width: 8, height: 8, borderRadius: 2, background: segment.color }} />{segment.label}</span>)}</div>}
           {crosshair && <div>{marker.outsideCrop ? t('view3d.outsideCrop') : t('view3d.markerHint')}</div>}
         </div>
+        {earLabels.map(label => <span key={label.key} className={label.key === 'tip' ? 'v3d-ear-label estimate' : 'v3d-ear-label'} style={{ left: label.x, top: label.y }}>{earLabelText(label.key)}</span>)}
+        {research && innerEar.phase !== 'idle' && <aside className="v3d-inner-ear" data-usage-ignore aria-label={t('innerEar.panel')}>
+          <p className="v3d-research">{t('innerEar.notice')}</p>
+          {innerEar.phase === 'running' && <p className="v3d-inner-ear-stage" role="status">{t(`innerEar.stage.${innerEar.stage}`)}
+            <button type="button" className="secondary-button compact" onClick={() => innerEarRef.current?.abort()}>{t('common.cancel')}</button></p>}
+          {innerEar.phase === 'failed' && <p role="alert" className="v3d-warning">{innerEar.message}{innerEar.searched && ` ${t('innerEar.searchHint', { radius: (SEARCH_MM / 2).toFixed(1) })}`}</p>}
+          {innerEar.phase === 'ready' && <InnerEarPanel result={innerEar.result} bone={earBone} opacity={earOpacity} ruler={earRuler} onBone={changeEarBone} onOpacity={changeEarOpacity}
+            onRuler={changeEarRuler} onDownAxis={() => sessionRef.current?.lookDownAxis(innerEar.result.scene.frame)} onExport={() => void exportInnerEar()} />}
+        </aside>}
         {error && <div role="alert" className="v3d-error">{error}</div>}
       </div>
       </div>
