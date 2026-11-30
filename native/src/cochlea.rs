@@ -12,11 +12,13 @@
 //! `tests/fixtures/cochlea` holds what the Python returns on six phantoms; `against_numpy.rs` checks each numpy and
 //! scipy routine against the libraries on random inputs written outside this repository.
 //!
-//! Not validated for clinical use. Nothing in the app calls it yet: no engine message reaches it.
+//! Not validated for clinical use. The engine's `cochlea` operation runs it on the inner-ear outline the app's research
+//! model draws (`request.rs`); nothing else reaches it.
 
 mod axis;
 mod curve;
 mod linalg;
+mod request;
 mod signal;
 mod volume;
 mod wall;
@@ -30,6 +32,7 @@ use anyhow::{Result, ensure};
 
 pub use axis::{FitDiagnostics, Frame, GateDiagnostics, StartDiagnostics};
 pub use curve::{Measures, WallCurve};
+pub use request::{MAX_SIDE, MeasureError, MeasureRequest, SceneInputs, measure_request};
 pub use volume::Affine;
 pub use wall::{CylinderGrid, Stop, Track};
 

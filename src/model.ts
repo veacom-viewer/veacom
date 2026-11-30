@@ -437,6 +437,9 @@ export interface DesktopBridge {
   measure(id: string, generation: number, revision: number, operation: import('./imaging/nativeMeasurements').SamplingOperation, volume?: Volume): Promise<unknown>;
   /** The rigid transform laying one series over another acquired apart (native/src/registration.rs). */
   register?(request: { fixedId: string; movingId: string; generation: number; fixedRevision: number; movingRevision: number }): Promise<EngineRegistration>;
+  /** The research cochlea measurement on an inner-ear outline (native/src/cochlea/request.rs): the frame, the outer wall
+   *  and the measures, as the 3D scene takes them (imaging/cochleaScene.ts). */
+  cochlea?(request: { generation: number; shape: [number, number, number]; affine: number[][]; mask: string; roundWindow: Vec3; apex: Vec3 }): Promise<import('./imaging/cochleaScene').SceneInputs>;
   getTags(seriesId: string, generation: number, frame?: number, revision?: number): Promise<Record<string, unknown>[]>;
   removeSeries(ids: string[], generation: number): Promise<{ removed: number; remaining?: number }>;
   getPixels(request: { seriesId: string; generation: number; index?: number; revision?: number }): Promise<{ url: string; generation: number }>;

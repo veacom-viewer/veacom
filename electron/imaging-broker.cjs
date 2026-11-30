@@ -200,6 +200,23 @@ class ImagingBroker {
       || !['similarity', 'similarityBefore', 'overlap', 'angle'].every(key => finite(result[key]))) throw new Error('Invalid registration result.');
     return result;
   }
+  /** The research cochlea measurement (the engine's cochlea operation) on the inner-ear outline the page's model drew:
+   * a mask on a grid of at most 256 voxels a side, packed as hexadecimal, its voxel-to-world affine and the round window
+   * and apex in world mm. Answers the cochlear frame, the outer wall by degree and the measures. */
+  async cochlea(request) {
+    const keys = ['generation', 'shape', 'affine', 'mask', 'roundWindow', 'apex'];
+    if (!request || typeof request !== 'object' || Object.keys(request).some(key => !keys.includes(key))) throw new Error('Invalid cochlea request.');
+    const { generation, shape, affine, mask, roundWindow, apex } = request;
+    const finite = value => typeof value === 'number' && Number.isFinite(value);
+    const point = value => Array.isArray(value) && value.length === 3 && value.every(finite);
+    if (!Array.isArray(shape) || shape.length !== 3 || !shape.every(side => Number.isInteger(side) && side >= 8 && side <= 256)
+      || !Array.isArray(affine) || affine.length !== 4 || !affine.every(row => Array.isArray(row) && row.length === 4 && row.every(finite))
+      || typeof mask !== 'string' || mask.length !== 2 * Math.ceil(shape[0] * shape[1] * shape[2] / 8) || !/^[0-9a-f]*$/.test(mask)
+      || !point(roundWindow) || !point(apex)) throw new Error('Invalid cochlea request.');
+    const result = (await this.requestJson('cochlea', { shape, affine, mask, roundWindow, apex }, generation)).value;
+    if (!result?.frame || !point(result.frame.origin) || !point(result.frame.z) || !Array.isArray(result.curve?.r) || !result.measures) throw new Error('Invalid cochlea result.');
+    return result;
+  }
   getPixels(request) {
     if (!request || typeof request !== 'object' || Object.keys(request).some(key => !['seriesId', 'generation', 'index', 'revision'].includes(key))) throw new Error('Invalid pixel request.');
     const series = this.requireSeries(request.seriesId, request.generation);

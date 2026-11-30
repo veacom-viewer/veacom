@@ -167,6 +167,24 @@ describe('main-only imaging broker', () => {
     await assert.rejects(f.broker.removeSeries(['study'], 0), { message: /Invalid series request\./ });
     f.broker.dispose();
   });
+  it('measures a cochlea outline only on a bounded grid with a mask that fills it, and checks the answer', async () => {
+    const f = fixture();
+    const answer = { frame: { origin: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1], r_rw: 5, ccw: true },
+      curve: { theta: [0], r: [5], z: [0], carried: [false], join_deg: 30, end_deg: 0 }, measures: { A: 9, B: 7, L360: 22, end_deg: 0, r_at_deg: {} }, round_window: [5, 0, 0] };
+    f.request.mock.mockImplementation(async () => Response.json(answer));
+    const request = { generation: 1, shape: [8, 8, 8], affine: [[0.1, 0, 0, 0], [0, 0.1, 0, 0], [0, 0, 0.1, 0], [0, 0, 0, 1]], mask: 'ff'.repeat(64), roundWindow: [0, 0, 0], apex: [1, 1, 1] };
+    assert.deepEqual(await f.broker.cochlea(request), answer);
+    assert.deepEqual(f.calls().at(-1), ['cochlea', { shape: request.shape, affine: request.affine, mask: request.mask, roundWindow: request.roundWindow, apex: request.apex }]);
+    const calls = f.request.mock.callCount();
+    for (const invalid of [null, { ...request, path: '/etc' }, { ...request, shape: [300, 8, 8] }, { ...request, shape: [8, 8] }, { ...request, mask: 'ff' },
+      { ...request, mask: 'FF'.repeat(64) }, { ...request, affine: [[1, 0, 0]] }, { ...request, roundWindow: [0, Number.NaN, 0] }]) {
+      await assert.rejects(f.broker.cochlea(invalid), { message: /Invalid cochlea request\./ });
+    }
+    assert.equal(f.request.mock.callCount(), calls, 'nothing invalid reaches the engine');
+    f.request.mock.mockImplementation(async () => Response.json({ frame: null }));
+    await assert.rejects(f.broker.cochlea(request), { message: /Invalid cochlea result\./ });
+    f.broker.dispose();
+  });
   it('registers only two different series it handed out, at the revisions shown, and checks the answer', async () => {
     const f = fixture();
     f.request.mock.mockImplementation(async () => Response.json({ series: [{ id: 'fixed', sourceRevision: 3 }, { id: 'moving', sourceRevision: 5 }], warnings: [] }));
