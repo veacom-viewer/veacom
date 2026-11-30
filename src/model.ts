@@ -461,6 +461,9 @@ export interface DesktopBridge {
   landmarkModel?: (part: 'stageA' | 'stageB' | 'poseV3', onProgress?: (received: number) => void) => Promise<ArrayBuffer>;
   /** Stops the model's download under way. */
   cancelLandmarkModel?: () => Promise<void>;
+  /** One of the research inner-ear model's graphs (electron/cochlea-model.cjs): read from this computer only, checked by
+   *  size and SHA-256; never downloaded. */
+  cochleaModel?: (part: 'loc' | 'fine') => Promise<ArrayBuffer>;
   /** A folder of films to label one after another (docs/deformity-planning.md, "Labelling a folder"): chosen in the
    * system's or the browser's own dialog; a film is named by the folder's token and its place in the list. */
   labelFolder?: LabelFolderBridge;
