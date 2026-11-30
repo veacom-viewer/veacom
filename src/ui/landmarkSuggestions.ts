@@ -5,7 +5,7 @@
 import manifest from '../../electron/landmark-model.json';
 import type { PixelArray, Series, Volume } from '../model';
 import { projectionOf } from '../imaging/radiograph';
-import { canvasSize, kitSuggestions, modelLeg, type Anchors, type ImageLeg, type Suggestion } from '../imaging/deformity/suggest';
+import { kitSuggestions, modelLeg, type Anchors, type ImageLeg, type Suggestion } from '../imaging/deformity/suggest';
 import type { Point } from '../imaging/deformity/plane';
 import { LANDMARKS, type LandmarkName } from '../imaging/deformity/landmarks';
 import type { SuggestReply, SuggestRequest } from '../imaging/deformity/suggest.worker';
@@ -18,9 +18,9 @@ const MODEL_PARTS = Object.keys(manifest.files) as ModelPart[];
 export const MODEL_BYTES = MODEL_PARTS.reduce((sum, part) => sum + manifest.files[part].bytes, 0);
 export const MODEL: ModelRef = { model: manifest.name, sha256: { stageA: manifest.files.stageA.sha256, stageB: manifest.files.stageB.sha256 } };
 
-/** Why the button is off: the side is not known, the film is not upright, it has no millimetres, it is larger than the
- * model's canvas, it is not greyscale (colour or a palette), or every landmark is placed. */
-type SuggestBlock = 'side' | 'upright' | 'spacing' | 'size' | 'colour' | 'placed';
+/** Why the button is off: the side is not known, the film is not upright, it has no millimetres, it is not greyscale
+ * (colour or a palette), or every landmark is placed. A film larger than the model's canvas is read through windows. */
+type SuggestBlock = 'side' | 'upright' | 'spacing' | 'colour' | 'placed';
 
 /** The film's leg for the active plan, or why the model cannot run on it. The model was trained on upright greyscale
  * films with their pixel spacing, hips at the top: its rows must run across the patient and its columns towards the
@@ -31,7 +31,6 @@ export function suggestionTarget(view: PlanView, frame: Series): { leg: ImageLeg
   if (!view.lateral) return { block: 'side' };
   const orientation = projectionOf(frame)?.patientOrientation, leg = modelLeg(view.lateral);
   if (!leg || (orientation && !/F/.test(orientation[1]))) return { block: 'upright' };
-  if (!canvasSize(frame.dimensions[0], frame.dimensions[1], view.mm).fits) return { block: 'size' };
   if (LANDMARKS.every(name => isPlaced(view.plan, name))) return { block: 'placed' };
   return { leg };
 }
@@ -48,22 +47,36 @@ export function framePixels(volume: Volume, frameIndex: number): PixelArray {
 
 const hex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 
+export type LoadedModels = Pick<Record<ModelPart, ArrayBuffer>, 'stageA' | 'stageB'> & Partial<Pick<Record<ModelPart, ArrayBuffer>, 'poseV3'>>;
+
 /** The model's graphs, fetched by the app (desktop: main process, cached in userData; browser: this site, cached in
  * Cache Storage) and checked here against the SHA-256 the app was built with. Kept for the session once checked. */
-interface Loading { loading: Promise<Record<ModelPart, ArrayBuffer>>; loaded: boolean }
+interface Loading { loading: Promise<LoadedModels>; loaded: boolean }
 let models: Loading | null = null;
 /** Fails with `unavailable` (no way to fetch them), `download` (not received) or `checksum` (not the files expected). */
-export function loadModel(onProgress: (received: number) => void): Promise<Record<ModelPart, ArrayBuffer>> {
+export function loadModel(onProgress: (received: number) => void): Promise<LoadedModels> {
   const fetchPart = window.veacom?.landmarkModel;
   if (!fetchPart) return Promise.reject(new Error('unavailable'));
   if (models) return models.loading;
-  const received: Record<ModelPart, number> = { stageA: 0, stageB: 0 };
-  const loading = Promise.all(MODEL_PARTS.map(async part => {
-    const bytes = await fetchPart(part, count => { received[part] = count; onProgress(received.stageA + received.stageB); })
+  const received = Object.fromEntries(MODEL_PARTS.map(part => [part, 0])) as Record<ModelPart, number>;
+  const fetchVerified = async (part: ModelPart): Promise<ArrayBuffer> => {
+    const bytes = await fetchPart(part, count => {
+      received[part] = count;
+      onProgress(MODEL_PARTS.reduce((sum, key) => sum + received[key], 0));
+    })
       .catch((error: unknown) => { throw new Error((error as Error | null)?.message === 'checksum' ? 'checksum' : 'download', { cause: error }); });
     if (bytes.byteLength !== manifest.files[part].bytes || hex(await crypto.subtle.digest('SHA-256', bytes)) !== manifest.files[part].sha256) throw new Error('checksum');
-    return [part, bytes] as const;
-  })).then(parts => Object.fromEntries(parts) as Record<ModelPart, ArrayBuffer>);
+    return bytes;
+  };
+  const loading = Promise.all([
+    fetchVerified('stageA'),
+    fetchVerified('stageB'),
+    'poseV3' in manifest.files ? fetchVerified('poseV3').catch(() => undefined) : Promise.resolve(undefined),
+  ]).then(([stageA, stageB, poseV3]): LoadedModels => ({
+    stageA,
+    stageB,
+    ...(poseV3 ? { poseV3 } : {}),
+  }));
   const entry: Loading = { loading, loaded: false };
   models = entry;
   // A load that failed is not kept: the next press tries again. The caller gets the failure from `loading` itself.
@@ -84,13 +97,18 @@ let requestId = 0;
 
 /** The model run on one leg of one frame, in its Worker. Aborted or failed, the Worker is stopped, so a failure while
  * the runtime or the graphs load is not kept: the next run starts another. */
-export async function runModel(film: SuggestRequest['film'], leg: ImageLeg, graphs: Record<ModelPart, ArrayBuffer>, signal: AbortSignal): Promise<Extract<SuggestReply, { ok: true }> & { total: number }> {
+export async function runModel(film: SuggestRequest['film'], leg: ImageLeg, graphs: Pick<Record<ModelPart, ArrayBuffer>, 'stageA' | 'stageB'> & Partial<Pick<Record<ModelPart, ArrayBuffer>, 'poseV3'>>, signal: AbortSignal): Promise<Extract<SuggestReply, { ok: true }> & { total: number }> {
   if (signal.aborted) throw signal.reason;
   const started = performance.now();
   const current = worker ??= { worker: new Worker(new URL('../imaging/deformity/suggest.worker.ts', import.meta.url), { type: 'module' }), loaded: false };
   const id = ++requestId;
   // The graphs go once to each Worker, as copies: the checked buffers stay here for a Worker started later.
-  const request: SuggestRequest = { id, film, leg, ...(current.loaded ? {} : { models: { stageA: graphs.stageA.slice(0), stageB: graphs.stageB.slice(0) } }) };
+  const models = current.loaded ? undefined : {
+    stageA: graphs.stageA.slice(0),
+    stageB: graphs.stageB.slice(0),
+    ...(graphs.poseV3 ? { poseV3: graphs.poseV3.slice(0) } : {}),
+  };
+  const request: SuggestRequest = { id, film, leg, ...(models ? { models } : {}) };
   current.loaded = true;
   return new Promise((resolve, reject) => {
     const end = () => { current.worker.terminate(); if (worker === current) worker = null; };
@@ -105,24 +123,33 @@ export async function runModel(film: SuggestRequest['film'], leg: ImageLeg, grap
       if (data.ok) resolve({ ...data, total: performance.now() - started });
       else { end(); console.error('The landmark model failed:', data.error); reject(new Error('run')); }
     };
-    const transfer = [film.pixels.buffer as ArrayBuffer, ...(request.models ? [request.models.stageA, request.models.stageB] : [])];
+    const transfer = [
+      film.pixels.buffer as ArrayBuffer,
+      ...(models ? [models.stageA, models.stageB, ...(models.poseV3 ? [models.poseV3] : [])] : []),
+    ];
     current.worker.postMessage(request, transfer);
   });
 }
 
-/** Stage A's least peak probability (`Anchors.peak`) below which the model is not sure of a leg and suggests nothing.
- * On real films of whole legs it was 0.041 or more (BMPLE test, Mendeley Data's 49_0); on a film that stops above the
- * ankles, and on the synthetic drawing, under 0.02 (docs/landmark-model.md). */
+/** Stage A's least peak probability (`Anchors.peak`) below which a v2 graph is not sure of a leg and suggests nothing. */
 export const UNSURE_PEAK = 0.02;
+/** Stage A v3 numerical-sanity floor on heatmap peak probability alongside calibrated `presence`. */
+export const UNSURE_PEAK_V3 = 0.005;
+/** Stage A v3 calibrated visibility/OOD threshold on `min(sigmoid(presence_logits))` across the leg's three joints. */
+export const UNSURE_PRESENCE = 0.15;
 
-/** The kit's suggestions from a run; 'unsure' when stage A is not sure of the leg (`UNSURE_PEAK`); or null when the
- * model did not find two legs: the leg's hip, knee and ankle must come down the film in that order, and the image's
- * left leg must lie left of its right leg (a film of one leg, or not a long-leg film, can fail either). A suggestion
- * with a point off the film is left out. */
+/** The kit's suggestions from a run; 'unsure' when stage A is not sure of the leg (`UNSURE_PRESENCE` and `UNSURE_PEAK_V3`
+ * on v3 graphs, `UNSURE_PEAK` on v2); or null when the model did not find two legs: the leg's hip, knee and ankle must
+ * come down the film in that order, and the image's left leg must lie left of its right leg (a film of one leg, or not a
+ * long-leg film, can fail either). A suggestion with a point off the film is left out. */
 export function suggestionsFrom(legs: Record<ImageLeg, Anchors>, leg: ImageLeg, channels: Extract<SuggestReply, { ok: true }>['channels'],
   mm: readonly [number, number], size: readonly [number, number]): Partial<Record<LandmarkName, Suggestion>> | 'unsure' | null {
-  const { hip, knee, ankle, peak } = legs[leg];
-  if (!(peak >= UNSURE_PEAK)) return 'unsure';
+  const { hip, knee, ankle, peak, presence } = legs[leg];
+  if (presence !== undefined) {
+    if (!(presence >= UNSURE_PRESENCE) || !(peak >= UNSURE_PEAK_V3)) return 'unsure';
+  } else if (!(peak >= UNSURE_PEAK)) {
+    return 'unsure';
+  }
   // Two femoral heads' centres lie a pelvis apart, far more than 50 mm even in a child: closer, both legs' points are
   // on one leg.
   if (!(hip[1] < knee[1] && knee[1] < ankle[1]) || !((legs.right.hip[0] - legs.left.hip[0]) * mm[0] > 50)) return null;

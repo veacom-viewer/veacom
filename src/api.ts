@@ -114,10 +114,12 @@ export async function prioritiseImport(capabilities: string[], planned: number):
 export interface CoreProgress { id?: number; running: boolean; stage: string; completed: number; total: number; cancelled: boolean; }
 export async function getProgress(): Promise<CoreProgress> { return brokerRequest(bridge => bridge.getProgress()); }
 export async function cancelOperation(id?: number): Promise<{ requested: boolean }> { return brokerRequest(bridge => bridge.cancelOperation(id)); }
-export async function sampleSeries(series: Series, operation: import('./imaging/nativeMeasurements').SamplingOperation): Promise<unknown> {
+export async function sampleSeries(series: Series, operation: import('./imaging/nativeMeasurements').SamplingOperation, volume?: Volume): Promise<unknown> {
   const revision = series.sourceRevision;
   if (!revision) throw new Error('Missing source revision.');
-  return brokerRequest((bridge, generation) => bridge.measure(series.id, generation, revision, operation), series.engineGeneration);
+  return brokerRequest((bridge, generation) => (bridge.web && volume
+    ? bridge.measure(series.id, generation, revision, operation, volume)
+    : bridge.measure(series.id, generation, revision, operation)), series.engineGeneration);
 }
 /** Lays `moving` over `fixed`, two series of one engine, without changing either (native/src/registration.rs). */
 export async function registerSeries(fixed: Series, moving: Series): Promise<EngineRegistration> {
@@ -196,8 +198,9 @@ async function decodePixels(response: Response, series: Series): Promise<Volume>
 
 const incompleteImage = (received: number, expected: number) => new Error(t('engine.incompleteImage', { received, expected }));
 
-/** Bytes read per step into a reused scratch buffer before they are copied into the image. */
-const READ_STEP = 4 << 20;
+/** Bytes read per step into a reused scratch buffer before they are copied into the image.
+ * Matches Chromium's 512 KiB Mojo data pipe delivery so the scratch buffer stays L2-cache resident. */
+const READ_STEP = 512 << 10;
 // Matches the decoded volume limit in native/src/decode.rs.
 const MAX_PIXEL_BYTES = 2 * 1024 ** 3;
 

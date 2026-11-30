@@ -14,7 +14,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -94,6 +94,36 @@ async function openStudy() {
   };
 }
 
+/** In the page: re-imports the study fresh, starts a full volume decode, and immediately requests an individual
+ * source frame. Chunked volume assembly must yield so the interactive frame finishes before the full volume. */
+async function checkPagingDuringVolumeLoad() {
+  const names = await (await fetch('/__study/files.json')).json();
+  const files = await Promise.all(names.map(async name => new File([await (await fetch(`/__study/${name}`)).arrayBuffer()], name.split('/').pop())));
+  const bridge = window.veacom;
+  const imported = await bridge.importSelected(await bridge.importFiles(files));
+  const [series] = imported.series;
+  const { generation } = await bridge.getCoreState();
+  const order = [];
+  const volumePromise = bridge.fetchPixels({ seriesId: series.id, generation, revision: series.catalogRevision }).then(res => {
+    order.push('volume');
+    return res;
+  });
+  // Let bridge.ts's setTimeout(dispatch) post the volume request so the Worker is actively assembling it first.
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const framePromise = bridge.fetchPixels({ seriesId: series.id, generation, revision: series.catalogRevision, index: 50 }).then(res => {
+    order.push('frame');
+    return res;
+  });
+  const [frame, volume] = await Promise.all([framePromise, volumePromise]);
+  return {
+    frameIndex: frame.headers.get('X-Source-Frame-Index'),
+    frameBytes: Number(frame.headers.get('Content-Length')),
+    volumeBytes: Number(volume.headers.get('Content-Length')),
+    frameFinishedBeforeVolume: order[0] === 'frame',
+    order,
+  };
+}
+
 /** In the page: makes a PNG, a JPEG and a BMP of one size and colour, opens them together, and asks for each frame's
  * samples. Returns their length, type and components, or the error. */
 async function openPictures() {
@@ -150,12 +180,29 @@ async function dropOnPage(devtools, files, x = 100, y = 120) {
 }
 
 async function checkDropDuringStartup(browser, url) {
-  const page = await browser.newPage(), release = Promise.withResolvers();
+  const page = await browser.newPage(), startBridge = Promise.withResolvers(), release = Promise.withResolvers();
   try {
+    const entry = /\/assets\/web-[^/]+\.js(?:\?.*)?$/;
     const reader = /\/assets\/main-[^/]+\.js(?:\?.*)?$/;
+    await page.route(entry, async route => { await startBridge.promise; await route.continue(); });
     await page.route(reader, async route => { await release.promise; await route.continue(); });
     const requested = page.waitForRequest(reader);
     await page.goto(url, { waitUntil: 'commit' });
+    await page.waitForFunction(() => document.getElementById('root') && !window.veacom);
+    // Chromium can acknowledge a native drag before its new document has a surface for hit testing.
+    await page.bringToFront();
+    await page.screenshot();
+    await page.evaluate(() => {
+      window.earlyDropNames = [];
+      document.addEventListener('drop', event => {
+        if (event.isTrusted && !window.veacom) window.earlyDropNames.push(event.dataTransfer.files[0]?.name);
+      }, { capture: true, passive: true });
+    });
+    const cdp = await page.context().newCDPSession(page);
+    await dropOnPage(cdp, [path.join(study, 'S01')]);
+    await dropOnPage(cdp, [path.join(mrStudy, studyFiles[0])]);
+    assert.deepEqual(await page.evaluate(() => window.earlyDropNames), ['S01', path.basename(studyFiles[0])]);
+    startBridge.resolve();
     await requested;
     await page.waitForFunction(() => window.veacom?.web);
     assert.equal(await page.getByTestId('welcome-open-folder').count(), 0);
@@ -171,10 +218,7 @@ async function checkDropDuringStartup(browser, url) {
         return result;
       };
     });
-    const cdp = await page.context().newCDPSession(page);
-    await dropOnPage(cdp, [path.join(study, 'S01')]);
     await dropOnPage(cdp, [mkdtempSync(path.join(scratch, 'empty-'))]);
-    await dropOnPage(cdp, [path.join(mrStudy, studyFiles[0])]);
     release.resolve();
     await page.waitForFunction(() => window.firstDropStarted);
     await dropOnPage(cdp, [path.join(mrStudy, 'S01')]);
@@ -186,7 +230,7 @@ async function checkDropDuringStartup(browser, url) {
       [['MR', 'SYNTHETIC-OTHER', 1, root + '.10.3.1']],
       [['MR', 'SYNTHETIC-OTHER', slices, root + '.10.3.1']],
     ]);
-  } finally { release.resolve(); await page.close(); }
+  } finally { startBridge.resolve(); release.resolve(); await page.close(); }
 }
 
 /** Hold the real engine requests so a file chooser can finish before startup or import does. */
@@ -465,6 +509,56 @@ async function checkChosenStudy(browser, url, files, modality, frameCount) {
   } finally { await page.close(); }
 }
 
+// Read the actual bitmap when the other patient's label commits, before a later animation frame can replace it.
+async function checkCachedPatientSwitches(page, series, sourceFrame) {
+  const references = new Map();
+  for (const { id } of series) {
+    await page.getByTestId('series-' + id).click();
+    const reference = await page.waitForFunction(({ id, sourceFrame }) => {
+      const state = window.__VEACOM_TEST__.state();
+      const canvas = document.querySelector('[data-testid="dicom-canvas"]');
+      // The complete volume can arrive while its middle preview slice is still on the canvas.
+      return state.activeSeriesId === id && state.fullVolumeLoaded && state.displayedView?.slice === sourceFrame
+        && canvas?.dataset.seriesId === id && canvas.dataset.sourceFrame === String(sourceFrame)
+        && { pixels: canvas.toDataURL(), size: [canvas.width, canvas.height], view: state.displayedView };
+    }, { id, sourceFrame });
+    references.set(id, await reference.jsonValue());
+    await reference.dispose();
+  }
+  assert.equal(new Set([...references.values()].map(reference => reference.pixels)).size, 2, 'The two source images must differ.');
+  for (const { id, modality } of series) {
+    const first = await page.getByTestId('series-' + id).evaluate((card, modality) => new Promise((resolve, reject) => {
+      const pane = document.querySelector('[data-testid="dicom-viewport"]');
+      const observer = new MutationObserver(() => {
+        const labels = pane.querySelectorAll('[data-testid="patient-overlay"] text');
+        if (![...labels].some(label => label.lastChild?.textContent === modality)) return;
+        observer.disconnect();
+        clearTimeout(timeout);
+        const canvas = pane.querySelector('canvas');
+        resolve({ pixels: canvas.toDataURL(), series: canvas.dataset.seriesId, frame: canvas.dataset.sourceFrame,
+          size: [canvas.width, canvas.height], view: window.__VEACOM_TEST__.state().displayedView, isolated: self.crossOriginIsolated });
+      });
+      const timeout = setTimeout(() => { observer.disconnect(); reject(new Error('The new patient overlay did not appear.')); }, 5000);
+      observer.observe(pane, { childList: true, characterData: true, subtree: true });
+      card.click();
+    }), modality);
+    const reference = references.get(id);
+    const evidence = process.env.VEACOM_SWITCH_EVIDENCE;
+    if (evidence && (first.series !== id || first.frame !== String(sourceFrame) || first.pixels !== reference.pixels)) {
+      const directory = path.join(evidence, first.isolated ? 'threaded' : 'single', modality);
+      mkdirSync(directory, { recursive: true });
+      for (const [name, image] of [['reference', reference], ['first', first]]) {
+        const { pixels, ...metadata } = image;
+        writeFileSync(path.join(directory, name + '.png'), Buffer.from(pixels.split(',')[1], 'base64'));
+        writeFileSync(path.join(directory, name + '.json'), JSON.stringify({ expectedSeries: id, expectedFrame: sourceFrame, ...metadata }, null, 2));
+      }
+    }
+    assert.equal(first.series, id, 'The first canvas under the new label must show the selected series.');
+    assert.equal(first.frame, String(sourceFrame), 'The first canvas under the new label must show the selected source frame.');
+    assert(first.pixels === reference.pixels, 'The first bitmap under the ' + modality + ' label must match that patient and source frame.');
+  }
+}
+
 /** The patients have identical folder and file names. Each export must contain only the active patient's sources. */
 async function checkPatientDrop(browser, url, folders) {
   const page = await browser.newPage();
@@ -495,6 +589,7 @@ async function checkPatientDrop(browser, url, folders) {
       ['MR', 'SYNTHETIC-OTHER', root + '.10.3.1', count, 0, 0],
     ]);
     const series = await page.evaluate(async () => (await window.veacom.listSeries()).series.map(({ id, modality }) => ({ id, modality })));
+    if (!folders) await checkCachedPatientSwitches(page, series, count - 1);
     const exports = folders ? [['CT'], ['MR']] : [['CT', 1], ['MR', 2], ['CT', 0]];
     for (const [modality, index] of exports) {
       const { id } = series.find(item => item.modality === modality);
@@ -787,6 +882,7 @@ try {
       await checkPatientDrop(browser, page.url(), true);
       await checkMeasurementTabs(browser, page.url());
       const opened = await page.evaluate(openStudy);
+      const preempted = await page.evaluate(checkPagingDuringVolumeLoad);
       const check = (ok, what) => { if (!ok) failures.push(`${mode}: ${what}`); };
       check(started.isolated === isolated, `crossOriginIsolated is ${started.isolated}`);
       check(started.threads === started.expected, `the engine runs on ${started.threads} threads, expected ${started.expected}`);
@@ -796,6 +892,8 @@ try {
       check(opened.dimensions.join('x') === `${columns}x${rows}x${slices}`, `dimensions ${opened.dimensions.join('x')}`);
       check(opened.frame.index === '0' && opened.frame.bytes === columns * rows * 2, `slice ${JSON.stringify(opened.frame)}`);
       check(opened.volume === columns * rows * slices * 2, `series of ${opened.volume} bytes`);
+      check(preempted.frameIndex === '50' && preempted.frameBytes === columns * rows * 2 && preempted.volumeBytes === columns * rows * slices * 2 && preempted.frameFinishedBeforeVolume,
+        `paging during volume load: ${JSON.stringify(preempted)}`);
       assert.deepEqual(opened.volumeHash, sourceVolumeHash, 'The decoded CT volume must match all 100 original pixel arrays.');
       check(opened.state.status === 'ready' && opened.state.restartCount === 0, `engine ${JSON.stringify(opened.state)}`);
       const workerFile = readdirSync(path.join(publicFolder, 'assets')).find(name => /^suggest\.worker-.*\.js$/.test(name));

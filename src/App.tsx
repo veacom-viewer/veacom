@@ -1,45 +1,46 @@
 import { studyKey } from './domain/patient';
 import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef, useState } from 'react';
-import type { CSSProperties, ReactNode } from 'react';
+import type { CSSProperties } from 'react';
 import {
-  ChevronRight, Circle, CircleHelp, Columns3, Contrast, Crosshair, FileArchive, Files, FlipHorizontal2,
-  FlipVertical2, FolderOpen, Globe, Hexagon, Languages, Layers, Link2, List, LoaderCircle, Maximize2, MessageSquare, Minimize2,
-  GripVertical, Move, MoveUpRight, PanelRightClose, PanelRightOpen, Pause, Pipette, Play, Plus, Radius, Redo2, RotateCcw, RotateCcwSquare, RotateCwSquare,
-  Ruler, ScanText, Stethoscope, SlidersHorizontal, Spline, Square, Tag, Trash2, TriangleRight, Type, Undo2, Upload, X, ZoomIn,
+  CircleHelp, Columns3, Contrast, Crosshair, FileArchive, Files, FlipHorizontal2,
+  FlipVertical2, FolderOpen, Languages, Layers, Link2, List, LoaderCircle, MessageSquare,
+  Move, PanelRightClose, PanelRightOpen, Pause, Play, Plus, Redo2, RotateCcw, RotateCcwSquare, RotateCwSquare,
+  Ruler, ScanText, Stethoscope, SlidersHorizontal, Tag, Trash2, Undo2, Upload, X, ZoomIn,
 } from './components/icons';
 import { ASSESSMENT_AVAILABLE } from './domain/clinical';
 import { bridgeCan, importEarly, importPaths, listSeries, loadVolume, getProgress, cancelOperation, prioritiseImport, removeSeries, type CoreProgress, type EarlyImport, registerSeries } from './api';
-import { PICK_MEASUREMENT, Viewport } from './components/Viewport';
+import { PICK_MEASUREMENT } from './components/Viewport';
+import { ViewportCell } from './components/ViewportCell';
+import { AnnotationSummary, MEASURE_ICONS, measureIcon, PanelSection, WindowInput } from './components/WorkspaceControls';
 import { PetAcquisitionPanel } from './components/PetAcquisitionPanel';
 import { panelPet } from './imaging/petAcquisition';
-import { adoptThumbnail, forgetThumbnail, hasThumbnail, keepThumbnail, SeriesBrowser, SeriesMenuItems, SERIES_LIST_DRAG, thumbnailFrame, useSeriesFilters, type WaitingSeries } from './components/SeriesBrowser';
-import { SliceBar } from './components/SliceBar';
-import { nearestTouchpadSpeed, TOUCHPAD_SPEED, TOUCHPAD_SPEEDS } from './imaging/interaction';
+import { adoptThumbnail, forgetThumbnail, hasThumbnail, keepThumbnail, SeriesBrowser, SeriesMenuItems, thumbnailFrame, useSeriesFilters, type WaitingSeries } from './components/SeriesBrowser';
+import { TOUCHPAD_SPEEDS } from './imaging/interaction';
 import { Inspector } from './components/Inspector';
 import { CineSpeed } from './components/CineSpeed';
 import { holdsFrame } from './ui/discPictures';
 import { carryAnnotations, holdingIn } from './ui/earlySeries';
 import { allowExternalDrop, externalDropEffect } from './ui/fileDrop';
 import { joinedWith, referenceImages } from './ui/referenceImages';
-import { measuredSlice, openingSlice, pageStep, pagesBackwards, pagingPlace, placeInSequence, shownSlice, stackSliceAt } from './imaging/paging';
+import { measuredSlice, openingSlice, pageStep, pagesBackwards, placeInSequence, shownSlice, stackSliceAt } from './imaging/paging';
 import { advanceCine, cineCycle, recordedFps } from './imaging/cine';
-import { acquiredPlane, autoWindow, fullRangeWindow, getPlaneFrame, indexToWorld, isProjection, planeAxes, projectionAngle, reconstructedWindow, scale, sliceAtWorld, sliceCount, sourceFrameSeries, stepSlice } from './imaging/geometry';
+import { acquiredPlane, autoWindow, fullRangeWindow, getPlaneFrame, indexToWorld, isProjection, planeAxes, reconstructedWindow, scale, sliceAtWorld, sliceCount, sourceFrameSeries, stepSlice } from './imaging/geometry';
 import { CALIPERS, caliperMmScale, caliperName, caliperRefusal, caliperResult, onCaliperPlane, planeView, showsPlane, snapCaliper } from './imaging/calipers';
 import { caliperRecorded, keepCaliper, keepChecklist, keptChecklist } from './ui/checklistStore';
-import { caliperNote, remeasureRecords, type Side, type SliceNote } from './ui/preopChecklist';
-import { filmKey, isLongLegFilm, pixelSpacingText, withFilmCalibrations, type FilmCalibration, type FilmCalibrations } from './imaging/radiograph';
+import { caliperNote, remeasureRecords, type SliceNote } from './ui/preopChecklist';
+import { filmKey, isLongLegFilm, pixelSpacingText, type FilmCalibration, type FilmCalibrations } from './imaging/radiograph';
 import { deformity, type FilmSelection } from './ui/deformityStore';
 import { labelQueue, useLabelQueue } from './ui/labelQueue';
 import { labelVolume, maskFrames, segmentationApplies, segmentationCenter } from './imaging/segmentation';
-import { clearSliceTextureCache, prepareSourceProgram, sliceRenderer, sourceFrameOnly, type RendererInfo } from './imaging/sliceRenderer';
+import { clearSliceTextureCache, prepareSourceProgram, sliceRenderer, type RendererInfo } from './imaging/sliceRenderer';
 import { isSoftwareWebglStatus } from './imaging/rendererInfo';
 import { patchView, renderedView, resolveView, usesSourceFrames } from './imaging/viewState';
 import { SourceFrameCache } from './sourceFrames';
 import { useEngineRecovery } from './useEngineRecovery';
-import { captureViewportCanvas, captureViewportPng } from './export-video';
 import { copyCanvas } from './ui/clipboard';
 import type { ExportDialogProps } from './components/ExportDialog';
-import { trimInactiveVolumes, VolumeIndex } from './domain/volumeCache';
+import { INACTIVE_VOLUME_BUDGET, trimInactiveVolumes, VolumeIndex } from './domain/volumeCache';
+import { residencyManager } from './domain/residencyManager';
 import { createVolumeDecorator } from './domain/decoratedVolumes';
 import { measureWindow } from './imaging/nativeMeasurements';
 import { annotationSourceIndex, distanceMm, quantitativeScale, shownOnView, storedUnit, viewOfAnnotation } from './imaging/annotations';
@@ -49,14 +50,13 @@ import { clearEditedScores } from './imaging/deauvilleReading';
 import { SphereDetails } from './components/SphereDetails';
 import { usePetRecords, usePetStudies } from './imaging/usePetStudies';
 import { useMeasurementRecovery } from './imaging/useMeasurementRecovery';
-import { calibrationEditId, measurementTools, type CalibrationEdit } from './domain/measurementRecovery';
+import { calibrationEditId, type CalibrationEdit } from './domain/measurementRecovery';
 import { WarningBox } from './components/WarningBox';
 import { compared, comparisonFlags, comparisonKey, comparisonText, keptCompared, type PetPrior } from './imaging/petComparison';
 import { nameLesions } from './imaging/lesions';
 import { LesionTable } from './components/LesionTable';
 import { PetReportCopy } from './components/PetReportCopy';
 import { priorLesions } from './imaging/priorLesions';
-import { useAnnotationSummary } from './imaging/useAnnotationSummary';
 import type { Annotation, CaliperKind, FusionSettings, Joined, Plane, SegmentationOverlay, Series, SuvNormalization, Tool, Vec3, ViewportProps, ViewState, Volume, WheelAction } from './model';
 import { chooseLocale, errorMessage, LOCALES, t, type MessageKey, type MessageParams } from './i18n';
 import { useTranslation } from './i18n/react';
@@ -68,21 +68,88 @@ import { usage, type Surface, type UsageSnapshot } from './usage/tracker';
 import { installUsageListeners } from './usage/actions';
 import { TooltipLayer } from './components/Tooltip';
 import { modifierKey, presetFor, PRESETS } from './ui/presets';
-import { anchorFor, coveredSlice, facesSame, inStep, levelSlice, linkedSlice, pairKey, patientMatch, samePatient, shareFrame, sharePlaneSpace, type Anchor, type Pane, placed } from './imaging/linking';
+import { anchorFor, coveredSlice, facesSame, inStep, linkedSlice, pairKey, patientMatch, placed, samePatient, shareFrame, sharePlaneSpace, type Anchor, type Pane } from './imaging/linking';
 import { contrastPair, DEVICE_LOOKS, deviceMaker, fusesAsOverlay, fusesOver, isEmission, mrPartner, overlayFor, SPECT_LOOK, studyOverlay } from './imaging/fusion';
-import { activeStudyContext, comparableSeries, deriveKept, findRole, KEPT_STORAGE, match, matchComparison, matchOnOpen, paneView, sharesSuvScale, readKept, withKept, type Kept, type KeptVariant, type Plan, alignmentPair } from './arrangements';
-import { BUILTIN_ARRANGEMENTS, COMPARE_WITH_LATER, COMPARE_WITH_PRIOR, FUSION, NUCLEAR_MEDICINE_SCREENS, PET_CT, PET_CT_READING, PET_FOLLOW_UP } from './arrangements/builtin';
+import { activeStudyContext, comparableSeries, deriveKept, findRole, KEPT_STORAGE, match, matchComparison, matchOnOpen, paneView, sharesSuvScale, withKept, type Kept, type KeptVariant, type Plan, alignmentPair } from './arrangements';
+import { BUILTIN_ARRANGEMENTS, COMPARE_WITH_LATER, COMPARE_WITH_PRIOR, FUSION, NUCLEAR_MEDICINE_SCREENS } from './arrangements/builtin';
 import { bestCounterpart } from './arrangements/counterpart';
 import { adjusted, alignedFusion, alignedTransform, alignmentFrom, alignmentOf, automatic, crosshairIn, currentAlignment, frameOf, mapPoint, movement, nudged, nudgeStep, placementOf, transformBetween, withAlignment, withoutAlignment, type Alignment, type Nudge } from './imaging/registration';
 import { applyPoint, IDENTITY } from './imaging/rigid';
 import { AlignmentSection } from './components/AlignmentSection';
-import { petLook, quantityScale, sameRangeWindow, SUV_PRESETS, suvPresetFor, suvWindowText, windowFor } from './imaging/quantity';
+import { quantityScale, sameRangeWindow, SUV_PRESETS, suvPresetFor, suvWindowText, windowFor } from './imaging/quantity';
+import { SlotViewStore } from './ui/slotViewStore';
+
+const FAST_VIEW_KEYS = new Set(['slice', 'windowWidth', 'windowCenter', 'windowMode', 'sharedWindow', 'zoom', 'pan', 'rotation']);
+const WINDOW_ONLY_KEYS = new Set(['windowWidth', 'windowCenter', 'windowMode', 'sharedWindow']);
+const volumeDataIds = new WeakMap<Volume['data'], number>();
+let nextVolumeDataId = 1;
+function dataIdentity(data: Volume['data']): number {
+  let id = volumeDataIds.get(data);
+  if (id === undefined) { id = nextVolumeDataId++; volumeDataIds.set(data, id); }
+  return id;
+}
+
+/** Pick the opening image series for an import, preferring non-reference stacks over single-frame reference images. */
+function selectOpeningSeries(imported: readonly Series[], session: readonly Series[]): {
+  firstImage: Series | undefined;
+  stackOf: Map<string, Series>;
+} {
+  const byId = new Map(session.map(item => [item.id, item]));
+  const stackOf = new Map([...referenceImages(session)].map(([stack, reference]) => [reference.id, byId.get(stack)!]));
+  const firstImage = imported.find(item => !item.segmentation && item.dimensions[2] > 0 && !stackOf.has(item.id))
+    ?? imported.map(item => stackOf.get(item.id)).find(stack => stack !== undefined)
+    ?? imported.find(item => !item.segmentation);
+  return { firstImage, stackOf };
+}
+
+/** Wait until `seriesId` dispatches its painted canvas frame and the compositor finishes presenting it. */
+function waitForSeriesPaint(seriesId: string): Promise<void> {
+  return new Promise<void>(resolve => {
+    let settled = false;
+    let frameSeen = false;
+    let raf = 0;
+    let timer = 0;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener('veacom:frame', onFrame);
+      if (raf) cancelAnimationFrame(raf);
+      resolve();
+    };
+    const onFrame = (event: Event) => {
+      if (frameSeen) return;
+      const detail = (event as CustomEvent<{ seriesId?: string }>).detail;
+      if (detail.seriesId !== seriesId) return;
+      frameSeen = true;
+      window.removeEventListener('veacom:frame', onFrame);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(finish, 250);
+      // Chromium pipelines up to 2 BeginMainFrames ahead; the 3rd rAF waits until Frame 1 finishes raster and swap.
+      raf = requestAnimationFrame(() => {
+        raf = requestAnimationFrame(() => {
+          raf = requestAnimationFrame(() => { raf = 0; finish(); });
+        });
+      });
+    };
+    timer = window.setTimeout(finish, 64);
+    window.addEventListener('veacom:frame', onFrame);
+  });
+}
 import { fusionScaleMaxKey, petHasSuv } from './imaging/fusion';
 import { DEFAULT_SLAB_THICKNESS, SLAB_MODES, SLAB_THICKNESSES, type SlabMode } from './imaging/slab';
 import { nextIndex } from './ui/navigation';
 import { sequenceGuess, seriesName, shownGuess, sortStudySeries } from './ui/seriesNames';
 import { dicomDate } from './ui/overlayCorners';
 import { withFound, withImported } from './ui/seriesOrder';
+import {
+  atPlaceOf, besideView, BUTTON_ACTIONS, clockText, decorateVolume, DEFAULT_VIEW, defaultView, EMPTY_ANNOTATIONS, EMPTY_REFERENCES,
+  isTool, kebab, makeSlot, MEASURE_TOOLS, PALETTE_SWATCHES, PET_LAYOUTS, projectMprCrosshair, readKeptArrangements,
+  readOpenSections, readSettings, sameDecoration, samePoints, SECTION_STORAGE, shownPlane,
+  sourceFrameForView, STAGES, TOOL_KEYS, WHEEL_ACTIONS, windowClass,
+  type CaliperRequest, type DisplaySection, type Graphics, type MenuId, type MouseButton, type Notice, type Panel,
+  type PanePlan, type PaneToast, type Settings, type Slot, type Snapshot,
+} from './ui/workspaceHelpers';
 // Tokens first: component rules in styles.css must win over the shared ones at equal specificity.
 import './theme.css';
 import './styles.css';
@@ -97,89 +164,7 @@ const AssessmentPanel = lazy(() => import('./components/AssessmentPanel').then(m
 const DeformityPanel = lazy(() => import('./components/DeformityPanel').then(module => ({ default: module.DeformityPanel })));
 const LabelQueue = lazy(() => import('./components/LabelQueue').then(module => ({ default: module.LabelQueue })));
 
-type Panel = 'measurements' | 'display' | 'tags' | null;
-/** `unfused`: this pane never shows the fusion (the plain CT beside the fused one); a new series or the fusion button in it clears it. */
-type Slot = { id: string; seriesId: string | null; view: ViewState; unfused?: boolean;
-  /** While the pane shows a stack's reference image it paged to: the stack, and the view the pane had on it, for the
-   * way back. */
-  stack?: { id: string; view: ViewState } };
-type MouseButton = 'left' | 'middle' | 'right';
-type Settings = { linked: boolean; panel: Panel; showCrosshair: boolean; showReferences: boolean;
-  showOverlay: boolean; hidePatientData: boolean; hideMeasurements: boolean; showScale: boolean;
-  /** The value under the pointer is written on the image: off unless the reader asks for it. */ showPointerValue: boolean;
-  mouseBindings: Partial<Record<MouseButton, Tool>>; wheelAction: WheelAction;
-  /** How fast a touchpad pages slices; a mouse wheel always pages one a notch (src/imaging/interaction.ts). */ touchpadSpeed: number;
-  reverseWheel: boolean; measurementUnits: 'auto' | 'px';
-  /** The SUV PET values are given in: body weight, lean body mass (SUL) or body surface area. */ suvNormalization: SuvNormalization;
-  /** Single-character shortcuts (W, S, L, 0, M, +, −…) can be turned off (WCAG 2.1.4). */ singleKeys: boolean;
-  /** Cine speed, frames a second: a whole number from 1; while a series plays, at most its slice count. */ cineFps: number };
-const SUV_NORMALIZATIONS: readonly SuvNormalization[] = ['bw', 'lbm', 'bsa'];
-type Menu = 'import' | 'measure' | 'layout' | 'preset' | 'mouse' | 'mouse-left' | 'mouse-middle' | 'mouse-right' | 'mouse-wheel' | 'slab' | 'series' | 'mpr' | 'overlay' | 'orientation' | 'language' | 'fusion' | null;
-type DisplaySection = 'window' | 'color' | 'orientation' | 'oblique' | 'alignment' | 'workspace' | 'units' | 'mouse';
-const DISPLAY_SECTIONS: readonly DisplaySection[] = ['window', 'color', 'orientation', 'oblique', 'alignment', 'workspace', 'units', 'mouse'];
-const SECTION_STORAGE = 'veacom:inspector-sections';
-function readOpenSections(): Set<DisplaySection> {
-  try {
-    const stored = JSON.parse(localStorage.getItem(SECTION_STORAGE) ?? 'null');
-    if (Array.isArray(stored)) return new Set(stored.filter((id): id is DisplaySection => DISPLAY_SECTIONS.includes(id)));
-  } catch { /* Storage may be disabled by the host. */ }
-  return new Set(['window', 'color', 'orientation', 'alignment']);
-}
-type Snapshot = { slots: Slot[]; annotations: Record<string, Annotation[]>; plans: ReturnType<typeof deformity.snapshot>;
-  calibration?: FilmSelection & { value: FilmCalibration | null } };
-// A notice built from a message key is shown in the current language, and the key is its test hook.
-type Notice = { message: string; kind: 'error' | 'info'; key?: MessageKey; params?: MessageParams; code?: string;
-  /** Engine warnings, translated again when the language changes. */
-  warnings?: { warnings: string[]; warningNotes?: unknown };
-  /** Confirmations that need no decision clear themselves after a few seconds. */
-  transient?: boolean; action?: { label: MessageKey; run: () => void } };
-/** How images are drawn: `software` when WebGL runs on the CPU because no usable graphics driver is available. */
-type Graphics = { renderer: string; software: boolean; webgl?: string };
-
-const EMPTY_ANNOTATIONS: Annotation[] = [];
-const samePoints = (a: readonly Vec3[], b: readonly Vec3[]) => a.length === b.length && a.every((point, i) => point.every((value, axis) => value === b[i][axis]));
-const EMPTY_REFERENCES: { id: string; series: Series; view: ViewState }[] = [];
-const TOOLS: readonly Tool[] = ['scroll', 'window', 'pan', 'zoom', 'rotate', 'none', 'length', 'angle', 'cobb', 'rectangle', 'ellipse', 'polygon', 'polyline', 'probe', 'arrow', 'text', 'crosshair', 'sphere'];
-const WHEEL_ACTIONS: readonly WheelAction[] = ['scroll', 'zoom', 'rotate', 'none'];
-/** What each mouse button can be given, as in VEAcom Next: the navigation tools, rotation, the crosshair or nothing. */
-const BUTTON_ACTIONS: readonly Tool[] = ['scroll', 'window', 'pan', 'zoom', 'rotate', 'crosshair', 'none'];
-const isTool = (value: unknown): value is Tool => typeof value === 'string' && (TOOLS as readonly string[]).includes(value);
-const MEASURE_TOOLS: readonly Tool[] = measurementTools;
-// Keyboard shortcuts handled in the window keydown handler below; shown in tooltips and menus.
-const TOOL_KEYS: Partial<Record<Tool, string>> = { scroll: 'S', window: 'W', pan: 'P', zoom: 'Z', length: 'L', angle: 'A', ellipse: 'E', rectangle: 'R', crosshair: 'C', text: 'T', sphere: 'V' };
-const MEASURE_ICONS: Partial<Record<Tool, typeof Ruler>> = { length: Ruler, angle: TriangleRight, cobb: Radius, rectangle: Square, ellipse: Circle, polygon: Hexagon, polyline: Spline, sphere: Globe, probe: Pipette, arrow: MoveUpRight, text: Type };
-/** A measurement's icon; on the toolbar a region gets a small "ROI" tag, so it is not taken for the layout button. */
-const ROI_TOOLS: ReadonlySet<Tool> = new Set(['rectangle', 'ellipse', 'polygon']);
-const measureIcon = (tool: Tool, size = 18, tagged = false) => { const Icon = MEASURE_ICONS[tool] ?? Ruler; return tagged && ROI_TOOLS.has(tool) ? <span className="tool-icon-tagged"><Icon size={size} /><span className="tool-icon-tag">ROI</span></span> : <Icon size={size} />; };
-/** softTissue → soft-tissue: action ids and window classes are kebab-case. */
-const kebab = (value: string) => value.replace(/([a-z0-9])([A-Z])/g, '$1-$2').toLowerCase();
-// The engine reports progress by stage name; unknown stages are shown as reported.
-const STAGES: Partial<Record<string, MessageKey>> = { import: 'progressStage.import', indexing: 'progressStage.indexing', decode: 'progressStage.decode', 'queued decode': 'progressStage.queuedDecode' };
-/** A duration as m:ss, or h:mm:ss from an hour on. */
-function clockText(ms: number) {
-  const seconds = Math.max(0, Math.round(ms / 1000)), hours = Math.floor(seconds / 3600), minutes = Math.floor(seconds / 60) % 60;
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return hours ? `${hours}:${pad(minutes)}:${pad(seconds % 60)}` : `${minutes}:${pad(seconds % 60)}`;
-}
-const DEFAULT_VIEW: ViewState = { mode: 'source', windowMode: 'dicom', plane: 'axial', slice: 0, windowCenter: 40, windowWidth: 400, zoom: 1, pan: [0, 0], rotation: 0, flipX: false, flipY: false, inverted: false };
-const makeSlot = (): Slot => ({ id: crypto.randomUUID(), seriesId: null, view: { ...DEFAULT_VIEW, pan: [0, 0] } });
-/** The series a list drag carries: several picked cards in the order picked, else the one dragged. */
-function draggedSeries(data: DataTransfer): string[] {
-  try {
-    const list: unknown = JSON.parse(data.getData(SERIES_LIST_DRAG) || 'null');
-    if (Array.isArray(list) && list.length && list.every(id => typeof id === 'string')) return list;
-  } catch { /* a single series */ }
-  const id = data.getData('application/x-veacom-series');
-  return id ? [id] : [];
-}
 const errorText = errorMessage;
-
-function sourceFrameForView(series: Series, view: ViewState): number {
-  if (usesSourceFrames(series, view)) return Math.round(view.slice);
-  // Metadata and frame export use the acquired slice nearest the displayed plane's centre.
-  try { return sliceAtWorld(series, { ...view, mode: 'source', plane: 'axial', oblique: undefined }, getPlaneFrame(series, view).center); }
-  catch { return 0; }
-}
 
 async function writeUsageConsent(value: 'granted' | 'denied') {
   const status = await window.veacom?.usageConsent?.(value);
@@ -193,6 +178,7 @@ async function saveBytes(name: string, bytes: ArrayBuffer | string) {
 }
 
 async function captureImage(element: HTMLElement, kind: 'png' | 'jpeg') {
+  const { captureViewportPng } = await import('./export-video');
   let bytes = await captureViewportPng(element);
   if (kind === 'jpeg') {
     const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
@@ -205,6 +191,11 @@ async function captureImage(element: HTMLElement, kind: 'png' | 'jpeg') {
   return bytes;
 }
 
+async function captureCopyCanvas(element: HTMLElement): Promise<HTMLCanvasElement> {
+  const { captureViewportCanvas } = await import('./export-video');
+  return captureViewportCanvas(element, { hidePatientData: true });
+}
+
 /** After a control removes itself, focus goes to the first of these that exists (never to <body>). */
 function focusSoon(...selectors: string[]) {
   requestAnimationFrame(() => {
@@ -212,247 +203,6 @@ function focusSoon(...selectors: string[]) {
   });
 }
 const focusImage = () => focusSoon('.viewport-cell.is-active [data-testid="dicom-viewport"]', '.viewport-cell.is-active', '[data-testid="tool-open"]');
-
-function readSettings(): Settings {
-  const defaults: Settings = { linked: true, panel: null, showCrosshair: true, showReferences: true,
-    showOverlay: true, hidePatientData: false, hideMeasurements: false, showScale: false, showPointerValue: false,
-    mouseBindings: { middle: 'pan', right: 'zoom' }, wheelAction: 'scroll', touchpadSpeed: TOUCHPAD_SPEED.default, reverseWheel: false, measurementUnits: 'auto',
-    suvNormalization: 'bw', singleKeys: true, cineFps: 10 };
-  try {
-    const stored = JSON.parse(localStorage.getItem('veacom:workspace:v2') ?? 'null');
-    if (!stored || typeof stored !== 'object') return defaults;
-    return {
-      linked: typeof stored.linked === 'boolean' ? stored.linked : defaults.linked,
-      panel: ['measurements', 'display', 'tags', null].includes(stored.panel) ? stored.panel : defaults.panel,
-      showCrosshair: stored.showCrosshair !== false,
-      showReferences: stored.showReferences !== false,
-      showOverlay: stored.showOverlay !== false, hidePatientData: stored.hidePatientData === true, hideMeasurements: stored.hideMeasurements === true, showScale: stored.showScale === true, showPointerValue: stored.showPointerValue === true,
-      mouseBindings: Object.fromEntries((['left', 'middle', 'right'] as const).flatMap(button => {
-        const binding = stored.mouseBindings?.[button] ?? defaults.mouseBindings[button];
-        return isTool(binding) ? [[button, binding]] : [];
-      })),
-      wheelAction: WHEEL_ACTIONS.includes(stored.wheelAction) ? stored.wheelAction : defaults.wheelAction,
-      // A wheelSensitivity saved by earlier versions is not carried over: it scaled the mouse wheel as well, against a slower touchpad.
-      touchpadSpeed: nearestTouchpadSpeed(stored.touchpadSpeed),
-      reverseWheel: stored.reverseWheel === true,
-      measurementUnits: stored.measurementUnits === 'px' ? 'px' : 'auto',
-      suvNormalization: SUV_NORMALIZATIONS.includes(stored.suvNormalization) ? stored.suvNormalization : defaults.suvNormalization,
-      singleKeys: stored.singleKeys !== false,
-      cineFps: Number.isInteger(stored.cineFps) && stored.cineFps >= 1 && stored.cineFps <= 100_000 ? stored.cineFps : defaults.cineFps,
-    };
-  } catch { return defaults; }
-}
-
-/** A series opens as VEAcom 1.x opens it: axial at the top, coronal at the front, sagittal in the middle. A PET opens as
- * PET is read: inverted grey, at SUV 0–5 when it has SUV (imaging/quantity.ts). */
-function defaultView(series: Series): ViewState {
-  const slice = openingSlice(series), frame = series.frameMetadata?.[slice];
-  return { ...DEFAULT_VIEW, pan: [0, 0], slice, windowCenter: frame?.windowCenter ?? series.windowCenter,
-    windowWidth: Math.max(1, frame?.windowWidth ?? series.windowWidth), ...petLook(series) };
-}
-/** How a series opens beside a pane of another study in the comparison screen: in the same kind of view (where that
- * pane shows a reconstructed plane, with its tilt and slab, or a turning MIP, so does this one), level with it (by
- * position where the two share a frame of reference, else as far through its own stack), at its zoom and pan, and,
- * for CT beside CT, in its window: Hounsfield units are one scale, an MR's values are not. */
-function besideView(item: Series, base: ViewState, beside: Pane): ViewState {
-  const theirs = beside.view, reconstructed = !usesSourceFrames(beside.series, theirs) && !usesSourceFrames(item, { mode: 'mpr' });
-  const like: ViewState = reconstructed ? { ...base, mode: 'mpr', plane: theirs.plane, oblique: theirs.oblique ? [...theirs.oblique] : undefined, slab: theirs.slab, projection: theirs.projection } : base;
-  const target: Pane = { series: item, view: like };
-  // A MIP's slice is its turn, the same for both; a plane's is its place in the patient.
-  const slice = like.projection ? theirs.slice
-    : shareFrame(item, beside.series) ? sliceAtWorld(item, like, getPlaneFrame(beside.series, theirs).center)
-      : facesSame(target, beside) ? levelSlice(beside, target) : reconstructed ? Math.floor(sliceCount(item, like) / 2) : base.slice;
-  const oneScale = item.modality === 'CT' && beside.series.modality === 'CT';
-  return { ...like, slice, zoom: theirs.zoom, pan: [...theirs.pan],
-    ...(oneScale ? { windowCenter: theirs.windowCenter, windowWidth: theirs.windowWidth, windowMode: 'manual' as const } : {}) };
-}
-/** `view` of `item` at the place the pane `from` shows, where the two lie in one frame of reference (two series of
- * one study): a series that takes another's pane stays where the reader was. Otherwise `view` as it is. */
-function atPlaceOf(item: Series, view: ViewState, from: Pane | undefined): ViewState {
-  if (!from || view.projection || !shareFrame(item, from.series) || isProjection(from.series, from.view)) return view;
-  return { ...view, slice: sliceAtWorld(item, view, getPlaneFrame(from.series, from.view).center) };
-}
-/** The arrangements VEAcom applies, with the reader's kept ones in place of its own. */
-const PET_LAYOUTS = [
-  [PET_CT, 'layout-pet-fused', 'arrangement.petCt.fused'],
-  [PET_CT_READING, 'layout-pet-reading', 'arrangement.petCt.reading'],
-  [PET_FOLLOW_UP, 'layout-pet-follow-up', 'arrangement.petFollowUp'],
-] as const;
-function readKeptArrangements(): Kept {
-  try { return readKept(localStorage.getItem(KEPT_STORAGE)); } catch { return {}; } // Storage may be disabled by the host.
-}
-
-function windowClass(volume: Volume | undefined, view: ViewState, autoWindows: Map<string, string>, slotId: string): string {
-  if (!volume) return 'none';
-  if (volume.series.components === 3) return 'rgb';
-  const shown = renderedView(volume, view);
-  if (shown.voiLut !== undefined) return 'voi-lut';
-  if (view.windowMode !== 'manual') return 'stored';
-  const width = Math.round(shown.windowWidth), center = Math.round(shown.windowCenter);
-  const preset = PRESETS.find(item => item.width === width && item.center === center);
-  if (preset) return kebab(preset.key);
-  return autoWindows.get(slotId) === `${width}/${center}` ? 'auto' : 'manual';
-}
-
-/** How a volume is shown: its calibration, units and SUV, and for a PET the blood glucose typed for its study. */
-type Decoration = { scale: number | undefined; films: FilmCalibrations | undefined; units: Settings['measurementUnits']; suvNormalization: SuvNormalization; glucose: number | undefined };
-const sameDecoration = (a: Decoration, b: Decoration) => a.scale === b.scale && a.films === b.films && a.units === b.units && a.suvNormalization === b.suvNormalization && a.glucose === b.glucose;
-function decorateVolume(volume: Volume, { scale, films, units: measurementUnits, suvNormalization, glucose }: Decoration): Volume {
-  let sourceFramesOnly = false;
-  try { sourceFramesOnly = sourceFrameOnly(volume); } catch { /* The viewport reports an unavailable GPU. */ }
-  // A film's ball or ruler outranks the series' known-length scale on that film (radiograph.ts withFilmCalibrations).
-  return { ...volume, series: withFilmCalibrations({ ...volume.series, sourceFramesOnly, measurementScale: scale, measurementUnits, suvNormalization, typedGlucose: glucose }, films) };
-}
-
-// `testId` gives the scripted desktop checks (tools/*.cjs) a hook that does not depend on the language.
-
-/** One collapsible group in the display panel (accordion pattern: heading + button + region). */
-function PanelSection({ id, title, open, onToggle, children }: { id: DisplaySection; title: string; open: boolean; onToggle: (id: DisplaySection) => void; children: ReactNode }) {
-  return <section className={`panel-section${open ? ' is-open' : ''}`} data-section={id}>
-    <h3 className="panel-section-title"><button type="button" aria-expanded={open} aria-controls={`section-${id}`} id={`section-${id}-toggle`} onClick={() => onToggle(id)}>
-      <ChevronRight size={14} className="section-chevron" aria-hidden="true" /><span>{title}</span></button></h3>
-    <div className="panel-section-body" id={`section-${id}`} role="region" aria-labelledby={`section-${id}-toggle`} hidden={!open}>{children}</div>
-  </section>;
-}
-
-/** The colour scales' look, for the quick menu's swatches. */
-const PALETTE_SWATCHES = { gray: 'linear-gradient(90deg, #000, #fff)', hot: 'linear-gradient(90deg, #000, #c30, #fc3, #fff)', ge: 'linear-gradient(90deg, #000, #239, #c3c, #f93, #fff)', rainbow: 'linear-gradient(90deg, #00f, #0ff, #0f0, #ff0, #f00)' } as const;
-/** A pane dragged by its grip onto another: the two swap places. */
-const PANE_DRAG = 'application/x-veacom-pane';
-
-/** A CLOSE caliper asked for from the checklist; `setUp`: the pane it turned to its plane or bone window, what that pane
- * says about it with Undo, and every pane's view before (a linked pane can move with it). */
-type CaliperRequest = { kind: CaliperKind; item: string; side: Side; study: string;
-  setUp?: { slotId: string; text: string; views: Array<{ id: string; seriesId: string | null; view: ViewState }> } };
-/** A note in one pane: the DWI/ADC partner or an arrangement put there (Undo), or an offer to keep an arrangement as
- * rearranged. A sticky one stays until the reader's next action instead of a few seconds. It is about the series the
- * pane shows (`seriesId`, empty for a pane that shows none) and goes when the pane shows another. */
-type PaneToast = { slotId: string; seriesId: string; text: string; sticky?: boolean; alignment?: Alignment;
-  onUndo?: () => void; undoAction?: 'pair' | 'arrangement' | 'alignment' | 'checklist-show'; onKeep?: () => void; keepAction?: 'keep' | 'keep-plain';
-  /** The comparison's offer to open a series' counterpart in this pane. */
-  onOpen?: () => void };
-
-/** Where a pane is set up to show a plane (calipers.planeView), and what it needs there; or why it cannot be. */
-type PanePlan = { slotId: string; setUp: { patch: Partial<ViewState>; plane: boolean; window: boolean } | null } | { blocked: MessageKey };
-
-function ViewportCell({ slot, index, paneCount, volume, metadata, active, tool, annotations, crosshair, fusion, segmentations, loading, loadError, linked, interaction, references, joined, onCross, alignments, aligned,
-  onActivate, onViewChange, onAnnotationsChange, onCrosshairChange, onDropSeries, onClose, onMaximize, onRestore, onCyclePlane, onFusionAdjust, onRotateReference, clickPicksPoint, span, onSwap, toast, caliper }: {
-  slot: Slot; index: number; paneCount: number; volume: Volume | undefined; metadata: Series | undefined; active: boolean; tool: Tool; segmentations: SegmentationOverlay[];
-  annotations: Annotation[]; crosshair: Vec3 | null; fusion: FusionSettings | null; loading: boolean; loadError?: string; linked: boolean;
-  interaction: Settings; references: { id: string; series: Series; view: ViewState; color?: string }[];
-  /** Frames of reference aligned (imaging/registration.ts): another pane's plane in an aligned frame is drawn here too. */
-  alignments: readonly Alignment[];
-  /** This pane shows a series, or a fused overlay, placed by an alignment: said in its corner. */
-  aligned?: 'automatic' | 'adjusted';
-  /** The stack and its reference image this pane pages as one sequence, and the way to the place of it that the
-   * other of the two holds. */
-  joined: Joined | null; onCross: (id: string, place: number) => void;
-  onActivate: (id: string) => void; onViewChange: (id: string, patch: Partial<ViewState>) => void;
-  onAnnotationsChange: (seriesId: string, annotations: Annotation[]) => void;
-  onRotateReference?: (id: string, oblique: [number, number]) => void; clickPicksPoint?: boolean;
-  /** The last pane widens over the columns the grid has no pane for. */
-  span?: number; onSwap: (from: string, to: string) => void;
-  /** A short note in this pane (what was just put in it, or the arrangement it belongs to), with an undo or a keep. */
-  toast?: PaneToast;
-  onFusionAdjust: (next: { upperSuv: number; opacity: number }) => void;
-  onCrosshairChange: (point: Vec3) => void; onDropSeries: (slotId: string, seriesIds: string[]) => void;
-  onClose: (id: string) => void; onMaximize: (id: string) => void; onCyclePlane: (id: string) => void;
-  /** Set while this pane is maximized: back to the layout it came from. */
-  onRestore?: () => void;
-  /** A CLOSE caliper under way here: what to click next. */
-  caliper?: ViewportProps['caliper'];
-}) {
-  const { t } = useTranslation();
-  const activate = () => onActivate(slot.id);
-  const update = (patch: Partial<ViewState>) => onViewChange(slot.id, patch);
-  const annotate = (next: Annotation[]) => { if (slot.seriesId) onAnnotationsChange(slot.seriesId, next); };
-  const cyclePlane = () => onCyclePlane(slot.id);
-  const cross = (place: number) => onCross(slot.id, place);
-  const [dragging, setDragging] = useState(false);
-  const referencePlanes = volume && interaction.showReferences ? references.flatMap(item => {
-    const here = { series: volume.series, view: renderedView(volume, slot.view) };
-    if (item.id === slot.id) return [];
-    if (sharePlaneSpace(item, here)) return [item];
-    // A plane in a frame of reference of its own, aligned to this one: drawn where the alignment puts it.
-    const transform = placed(item) && placed(here) ? alignedTransform(alignments, item.series, volume.series) : null;
-    return transform ? [{ ...item, transform }] : [];
-  }) : [];
-  const requestedView = volume ? resolveView(volume, slot.view) : slot.view;
-  const displayView = volume ? renderedView(volume, slot.view) : slot.view;
-  const count = volume ? sliceCount(volume.series, requestedView) : metadata?.dimensions[2] ?? 1;
-  // The bar and the counter go in paging order: an axial stack from the top down (see paging.ts). A stack and its
-  // reference image are one sequence in both (`joined`).
-  const atSlice = Math.min(requestedView.slice, count - 1);
-  const at = volume ? placeInSequence(volume.series, requestedView, atSlice, count, joined) : { place: atSlice, total: count };
-  const shown = volume ? shownSlice(volume.series, displayView, Math.min(displayView.slice, count - 1), count, joined) : { number: atSlice + 1, total: count };
-  /** The slice bar moved to a place: a slice of this series, or the place the other of a stack and its reference image holds. */
-  const toPlace = (place: number) => {
-    if (!volume) return;
-    if (!joined) update({ slice: pagingPlace(volume.series, requestedView, place, count) });
-    else if (joined.lead ? place !== joined.leadAt : place === joined.leadAt) cross(place);
-    else if (!joined.lead) update({ slice: stackSliceAt(volume.series, requestedView, place, count, joined) });
-  };
-  // A whole-volume MIP pages through its turns: the bar and the counter give its angle.
-  const projected = Boolean(volume && isProjection(volume.series, displayView));
-  const windowText = volume && displayView.voiLut === undefined ? suvWindowText(volume.series, displayView) : null;
-  return <section className={`viewport-cell ${active ? 'is-active' : ''} ${dragging ? 'is-drop-target' : ''}`} style={span && span > 1 ? { gridColumn: `span ${span}` } : undefined}
-    data-testid="viewport-cell" data-series-id={slot.seriesId ?? ''} data-volume-complete={Boolean(volume && volume.sourceFrameIndex === undefined && !loading && !loadError)}
-    onPointerDown={activate} onFocusCapture={activate} onDragOver={event => { if (event.dataTransfer.types.includes('application/x-veacom-series') || event.dataTransfer.types.includes(PANE_DRAG)) { event.preventDefault(); setDragging(true); } }}
-    onDragLeave={() => setDragging(false)} onDrop={event => {
-      event.preventDefault(); setDragging(false);
-      const pane = event.dataTransfer.getData(PANE_DRAG);
-      if (pane) { if (pane !== slot.id) onSwap(pane, slot.id); return; }
-      const ids = draggedSeries(event.dataTransfer); if (ids.length) onDropSeries(slot.id, ids);
-    }}>
-    {/* Pane chrome is interface, not image: the exporter skips it (the overlay SVG carries every image label). */}
-    <header className="viewport-header" data-export-exclude>
-      <span className="viewport-plane" data-export-label>{projected ? t('planeTag.mip') : volume && usesSourceFrames(volume.series, displayView) ? t('planeTag.source') : displayView.oblique?.some(Boolean) ? t('planeTag.oblique') : t(`planeTag.${displayView.plane}` as const)}</span>
-      <span className="viewport-series" data-export-label title={metadata?.description ? seriesName(metadata) : undefined}>{metadata?.description ? seriesName(metadata) : t('viewport.empty')}</span>
-      {linked && volume && <Link2 size={12} className="subtle-icon" />}
-      <button type="button" aria-label={`${t('viewport.close')} · ${index + 1}`} data-tooltip={t('viewport.close')} data-testid="viewport-close" onClick={() => onClose(slot.id)}><X size={15} /></button>
-      {paneCount > 1 && <button type="button" draggable aria-label={`${t('viewport.move')} · ${index + 1}`} data-tooltip={t('viewport.move')} data-testid="viewport-move" className="viewport-grip"
-        onDragStart={event => { event.dataTransfer.setData(PANE_DRAG, slot.id); event.dataTransfer.effectAllowed = 'move'; }}><GripVertical size={15} /></button>}
-      {onRestore ? <button type="button" aria-label={t('viewport.restore')} data-tooltip={t('viewport.restore')} data-testid="viewport-restore" onClick={onRestore}><Minimize2 size={14} /></button>
-        : <button type="button" aria-label={`${t('viewport.maximize')} · ${index + 1}`} data-tooltip={t('viewport.maximize')} data-testid="viewport-maximize" onClick={() => onMaximize(slot.id)}><Maximize2 size={14} /></button>}
-    </header>
-    <div className="viewport-content">
-      {volume ? <Viewport paneNumber={paneCount > 1 ? index + 1 : undefined} volume={volume} view={requestedView} tool={tool} annotations={annotations} active={active}
-        crosshair={crosshair} fusion={fusion} onFusionAdjust={fusion ? onFusionAdjust : undefined} onRotateReference={onRotateReference} clickPicksPoint={clickPicksPoint} onActivate={activate} onViewChange={update}
-        onAnnotationsChange={annotate} onCrosshairChange={onCrosshairChange} referencePlanes={referencePlanes}
-        showPointerValue={interaction.showPointerValue}
-        mouseBindings={interaction.mouseBindings} wheelAction={interaction.wheelAction} touchpadSpeed={interaction.touchpadSpeed} reverseWheel={interaction.reverseWheel}
-        showOverlay={interaction.showOverlay} showScale={interaction.showScale} hidePatientData={interaction.hidePatientData} hideMeasurements={interaction.hideMeasurements} segmentations={segmentations} onCyclePlane={cyclePlane} joined={joined} onCross={cross} aligned={aligned} caliper={caliper} />
-        : <div className="empty-viewport" data-export-exclude>{loading ? <LoaderCircle size={22} /> : <Layers size={24} strokeWidth={1.4} />}
-          <span>{loading ? t('viewport.opening') : metadata?.dimensions[2] === 0 ? t('series.noImages') : t('viewport.selectOrDrag')}</span></div>}
-      {toast && <div className="pane-toast" role="status" data-export-exclude><span>{toast.text}</span>
-        {toast.onUndo && (toast.undoAction === 'arrangement' ? <button type="button" data-action="arrangement-undo" onClick={toast.onUndo}>{t('pair.undo')}</button>
-          : toast.undoAction === 'alignment' ? <button type="button" data-action="alignment-undo" onClick={toast.onUndo}>{t('pair.undo')}</button>
-          : toast.undoAction === 'checklist-show' ? <button type="button" data-action="checklist-show-undo" onClick={toast.onUndo}>{t('pair.undo')}</button>
-          : <button type="button" data-action="pair-undo" onClick={toast.onUndo}>{t('pair.undo')}</button>)}
-        {toast.onKeep && (toast.keepAction === 'keep-plain' ? <button type="button" data-action="arrangement-keep-plain" onClick={toast.onKeep}>{t('arrangement.keep')}</button>
-          : <button type="button" data-action="arrangement-keep" onClick={toast.onKeep}>{t('arrangement.keep')}</button>)}
-        {toast.onOpen && <button type="button" data-action="compare-open" onClick={toast.onOpen}>{t('compare.open')}</button>}</div>}
-      {loadError && <div className="viewport-error" role="status" data-export-exclude>{volume ? t('viewport.previewOnly') : ''}{loadError}</div>}
-    </div>
-    {volume && <footer className="viewport-footer" data-export-exclude>
-      <span data-export-label>{projected ? `${projectionAngle(displayView.slice)}°` : <>{shown.number} / {shown.total}{loading ? t('viewport.sourceFramesSuffix', { count: metadata?.dimensions[2] ?? '?' }) : ''}</>}</span>
-      <SliceBar count={at.total} position={at.place} valueText={projected ? `${projectionAngle(at.place)}°` : `${shownSlice(volume.series, requestedView, atSlice, count, joined).number} / ${at.total}`}
-        label={projected ? t('projection.slider') : usesSourceFrames(volume.series, requestedView) ? t('viewport.sourceFrameSlider') : t('viewport.sliceSlider', { plane: t(`planeLower.${requestedView.plane}` as const) })}
-        onPosition={toPlace} touchpadSpeed={interaction.touchpadSpeed} />
-      <span data-export-label>{displayView.voiLut !== undefined ? t('viewport.voiLut') : windowText ?? `W ${Math.round(displayView.windowWidth)} · L ${Math.round(displayView.windowCenter)}${displayView.voiFunction ? ` · ${t(displayView.voiFunction === 'SIGMOID' ? 'viewport.sigmoid' : 'viewport.linearExact')}` : ''}`}</span>
-      <span className="zoom-indicator">{Math.round(displayView.zoom * 100)}%</span>
-    </footer>}
-  </section>;
-}
-
-function AnnotationSummary({ annotation, volume }: { annotation: Annotation; volume?: Volume }) {
-  const { t } = useTranslation();
-  const summary = useAnnotationSummary(annotation, volume);
-  // The main value leads; further statistics wrap as whole items ("σ 295.4" never splits). A note wraps as text.
-  const parts = (summary || t(`tool.${annotation.type}` as const)).split(' · ');
-  if (parts.length === 1) return <span className="stat-primary">{parts[0]}</span>;
-  return <>{parts.map((part, index) => <span key={index} className={index ? 'stat' : 'stat-primary'}>{part}</span>)}</>;
-}
 
 // Listen while the image grid is mounted, including after leaving the welcome screen.
 function useViewportGrid() {
@@ -526,8 +276,57 @@ export default function App() {
   const frameRequests = useRef(new Map<string, { key: string; seriesId: string; controller: AbortController }>());
   const [loadingIds, setLoadingIds] = useState<Set<string>>(() => new Set());
   const [loadErrors, setLoadErrors] = useState<Record<string, string>>({});
-  const [slots, setSlots] = useState<Slot[]>(() => [makeSlot()]);
+  const [slots, setSlotsState] = useState<Slot[]>(() => [makeSlot()]);
   const slotsRef = useRef(slots);
+  const [slotStore] = useState(() => new SlotViewStore());
+  const slotsFlushTimer = useRef<number | null>(null);
+  const slotsFlushMaxTimer = useRef<number | null>(null);
+  const clearSlotFlushTimers = () => {
+    if (slotsFlushTimer.current !== null) { window.clearTimeout(slotsFlushTimer.current); slotsFlushTimer.current = null; }
+    if (slotsFlushMaxTimer.current !== null) { window.clearTimeout(slotsFlushMaxTimer.current); slotsFlushMaxTimer.current = null; }
+  };
+  const setSlots = (next: Slot[] | ((current: Slot[]) => Slot[])) => {
+    const hadPending = slotsFlushTimer.current !== null || slotsFlushMaxTimer.current !== null;
+    if (hadPending) clearSlotFlushTimers();
+    const resolved = typeof next === 'function' ? next(slotsRef.current) : next;
+    if (resolved === slotsRef.current) {
+      if (hadPending) setSlotsState(slotsRef.current);
+      return;
+    }
+    slotsRef.current = resolved;
+    slotStore.syncSlots(resolved);
+    setSlotsState(resolved);
+  };
+  const commitLiveSlots = (next: Slot[], immediate = false) => {
+    if (next === slotsRef.current) return;
+    slotsRef.current = next;
+    slotStore.syncSlots(next, immediate);
+    // Trailing debounce keeps 1-1.5 s paging bursts and W/L drags free of mid-burst App re-renders,
+    // while the 2 s max-wait timer ensures continuous cine playback still reconciles App state periodically.
+    if (slotsFlushTimer.current !== null) window.clearTimeout(slotsFlushTimer.current);
+    const flush = () => {
+      clearSlotFlushTimers();
+      setSlotsState(slotsRef.current);
+    };
+    slotsFlushTimer.current = window.setTimeout(flush, 200);
+    if (slotsFlushMaxTimer.current === null) {
+      slotsFlushMaxTimer.current = window.setTimeout(flush, 2000);
+    }
+  };
+  const flushLiveSlots = () => {
+    if (slotsFlushTimer.current !== null || slotsFlushMaxTimer.current !== null) {
+      clearSlotFlushTimers();
+      setSlotsState(slotsRef.current);
+    }
+  };
+  useEffect(() => () => { clearSlotFlushTimers(); }, []);
+  const inspectorShownRef = useRef(false);
+  const checklistShownRef = useRef(false);
+  const deformityShownRef = useRef(false);
+  const labellingOpenRef = useRef(false);
+  const quickOpenRef = useRef(false);
+  const show3dRef = useRef(false);
+  const lastVisibleKey = useRef('');
   const [activeId, setActiveId] = useState<string>(() => slots[0].id);
   const activeIdRef = useRef(activeId);
   const [layout, setLayout] = useState<[number, number]>([1, 1]);
@@ -608,7 +407,7 @@ export default function App() {
     if (toolRef.current === item) { setTool(navigationTool.current); return; }
     setTool(item);
   };
-  const [menu, setMenu] = useState<Menu>(null);
+  const [menu, setMenu] = useState<MenuId>(null);
   const [crosshair, setCrosshair] = useState<Vec3 | null>(null);
   const crosshairRef = useRef(crosshair);
   const [crosshairSeriesId, setCrosshairSeriesId] = useState<string | null>(null);
@@ -622,13 +421,6 @@ export default function App() {
   const progressClock = useRef<{ id?: number; stage: string; began: number; stageBegan: number; stageDone: number } | null>(null);
   // The engine job Cancel was pressed for: "Cancelling…" shows while that job is the one in progress, not for the next.
   const [cancelledId, setCancelledId] = useState<number | null>(null);
-  const cancelling = progress !== null && cancelledId !== null && progress.id === cancelledId;
-  // Cancel for the job the progress shows: in the strip above the images, or in the status bar while a series decodes.
-  const cancelProgress = () => {
-    if (!progress) return;
-    setCancelledId(progress.id ?? null);
-    void cancelOperation(progress.id).catch(error => { setCancelledId(null); setNotice({ message: errorText(error), kind: 'error' }); });
-  };
   const [notice, setNotice] = useState<Notice | null>(null);
   /** The two series, of different patients, that the comparison screen shows side by side. Its warning is kept apart
    * from `notice`, which the next message replaces: it stays until the reader dismisses it or one of the two leaves
@@ -771,6 +563,7 @@ export default function App() {
   const volumeAccess = useRef(new Map<string, number>());
   const accessClock = useRef(0);
   const requestedPins = useRef(new Set<string>());
+  const seededOpeningPreview = useRef<string | null>(null);
   const { gridRef, gridTall, attachGrid } = useViewportGrid();
   // Space: a quick menu where the pointer is (VEAcom Next): the left button's function, the measuring tools and colours.
   const [quick, setQuick] = useState<{ x: number; y: number } | null>(null);
@@ -830,7 +623,25 @@ export default function App() {
     const view = resolveView(volume, slot.view);
     return view === slot.view ? slot : { ...slot, view };
   });
-  if (resolvedSlots.some((slot, index) => slot !== slots[index])) setSlots(resolvedSlots);
+  if (resolvedSlots.some((slot, index) => slot !== slots[index])) setSlotsState(resolvedSlots);
+  // Keep the three-plane MPR crosshair on the displayed slices across paging, Undo/Redo, view restores, and clicks.
+  const [mprPrev, setMprPrev] = useState<{ isMpr: boolean; slots: Slot[]; crosshair: Vec3 | null }>({
+    isMpr: false,
+    slots: [],
+    crosshair: null,
+  });
+  if (mprPrev.isMpr !== isMpr || mprPrev.slots !== resolvedSlots || mprPrev.crosshair !== crosshair) {
+    let nextCrosshair = crosshair;
+    if (isMpr && mprPrev.isMpr && crosshair) {
+      if (mprPrev.crosshair !== crosshair) {
+        nextCrosshair = projectMprCrosshair(mprPrev.slots, resolvedSlots, crosshair, crosshairSeriesId, displayVolumes, true);
+      } else if (mprPrev.slots !== resolvedSlots) {
+        nextCrosshair = projectMprCrosshair(mprPrev.slots, resolvedSlots, crosshair, crosshairSeriesId, displayVolumes, false);
+      }
+    }
+    setMprPrev({ isMpr, slots: resolvedSlots, crosshair: nextCrosshair });
+    if (nextCrosshair !== crosshair) setCrosshair(nextCrosshair);
+  }
   const volumeForSlot = (slot: Slot) => {
     const volume = slot.seriesId ? displayVolumes.get(slot.seriesId) : undefined;
     const frame = displaySlotFrames.get(slot.id);
@@ -981,7 +792,7 @@ export default function App() {
     const volume = base?.sourceFrameIndex !== undefined && delivered?.series.id === slot.seriesId ? delivered : base;
     if (!volume) return [];
     const view = renderedView(volume, slot.view);
-    return isProjection(volume.series, view) ? [] : [{ id: slot.id, series: volume.series, view }];
+    return isProjection(volume.series, view) ? [] : [{ id: slot.id, series: volume.series, view, preview: volume.sourceFrameIndex !== undefined }];
   });
   const activateSlot = (id: string) => { activeIdRef.current = id; setActiveId(id); };
   // The crosshair in the active series' own coordinates (3D draws it there), through an alignment where it was set in
@@ -1013,32 +824,67 @@ export default function App() {
         ? alignedFusion(fusion, transformBetween(alignments, volume.series, fusion.volume.series) ?? IDENTITY) : null;
       return [{ volume, view: renderedView(volume, slot.view), fusion: fused }];
     });
+    const key = visible.map(({ volume, view, fusion: fused }) => {
+      const source = view.mode === 'source' || volume.sourceFrameIndex !== undefined || volume.series.sourceFramesOnly
+        || !volume.series.canReconstruct || volume.series.components === 3;
+      const framePart = source ? String(Math.round(view.slice)) : 'v';
+      const fusedKey = fused ? `${fused.volume.series.id}:${dataIdentity(fused.volume.data)}` : '';
+      return `${volume.series.id}:${volume.sourceFrameIndex ?? 'v'}:${dataIdentity(volume.data)}:${view.mode ?? 'mpr'}:${view.plane}:${view.projection ?? ''}:${framePart}:${fusedKey}`;
+    }).join('|');
+    if (key === lastVisibleKey.current) return;
     try {
       if (visible.length) sliceRenderer().setVisibleViews(visible);
       else clearSliceTextureCache();
+      lastVisibleKey.current = key;
     } catch { /* Each viewport reports GPU errors. */ }
   }, [slots, volumeForSlot, fusion, alignments]);
 
-  useEffect(() => { mounted.current = true; return () => { mounted.current = false; frameCache.dispose(); for (const request of frameRequests.current.values()) request.controller.abort(); }; }, [frameCache]);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      clearSlotFlushTimers();
+      frameCache.dispose();
+      for (const request of frameRequests.current.values()) request.controller.abort();
+    };
+  }, [frameCache]);
+  const hasSeries = series.length > 0;
+  const graphicsChecked = useRef(false);
   // Find out how images will be drawn before a study opens. Without a usable graphics driver Chromium draws
   // WebGL in software (Direct3D WARP or SwiftShader), which is slow; the user is told so instead of guessing.
   useEffect(() => {
     let disposed = false;
     const inspect = async () => {
       let info: RendererInfo;
-      try { info = sliceRenderer().info; }
-      catch (error) { if (!disposed) { setGraphics(null); setGraphicsError(error); } return; }
-      const status = await window.veacom?.getGraphicsStatus?.().catch(() => undefined);
+      try {
+        const renderer = sliceRenderer();
+        info = renderer.info;
+        if (window.veacom?.web) renderer.prewarmSourcePrograms();
+      }
+      catch (error) { if (!disposed) { graphicsChecked.current = true; setGraphics(null); setGraphicsError(error); } return; }
+      const pendingStatus = window.veacom?.getGraphicsStatus?.();
+      const status = pendingStatus ? await pendingStatus.catch(() => undefined) : undefined;
       if (disposed) return;
+      graphicsChecked.current = true;
       setGraphicsError(null);
       setGraphics({ renderer: info.renderer, software: info.software || isSoftwareWebglStatus(status?.webgl), webgl: status?.webgl });
     };
-    // Creating a WebGL context can block the first browser click. A study can still acquire the shared renderer immediately.
-    const timer = window.setTimeout(() => void inspect(), window.veacom?.web ? 250 : 0);
-    const restored = () => void inspect();
+    // Creating a WebGL context can block the first browser click on the welcome screen. Once a study is open,
+    // the viewport acquires the shared renderer immediately anyway, so inspect right away instead of letting
+    // the software-rendering notice appear 250 ms later and shift the pane mid-open.
+    let timer: number | undefined;
+    if (!graphicsChecked.current) {
+      if (hasSeries) void inspect();
+      else timer = window.setTimeout(() => void inspect(), window.veacom?.web ? 250 : 0);
+    }
+    const restored = () => { graphicsChecked.current = false; void inspect(); };
     window.addEventListener('veacom-gpu-restored', restored);
-    return () => { disposed = true; window.clearTimeout(timer); window.removeEventListener('veacom-gpu-restored', restored); };
-  }, []);
+    return () => {
+      disposed = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      window.removeEventListener('veacom-gpu-restored', restored);
+    };
+  }, [hasSeries]);
   useEffect(() => window.veacom?.onUpdateStatus(status => {
     if (status.phase === 'available') setNotice(current => current?.kind === 'error' ? current : {
       message: t('notice.updateAvailable', { version: status.version ?? '' }), kind: 'info', key: 'notice.updateAvailable', params: { version: status.version ?? '' },
@@ -1052,17 +898,33 @@ export default function App() {
     for (const request of frameRequests.current.values()) request.controller.abort();
     frameRequests.current.clear();
   } });
+  const hasWork = Boolean(busy || loadingIds.size || importing || aligning);
+  const [wasWorking, setWasWorking] = useState(false);
+  if (wasWorking !== hasWork) {
+    setWasWorking(hasWork);
+    if (!hasWork) {
+      if (progress !== null) setProgress(null);
+      if (cancelledId !== null) setCancelledId(null);
+    }
+  }
+  const shownProgress = hasWork ? progress : null;
+  const cancelling = shownProgress !== null && cancelledId !== null && shownProgress.id === cancelledId;
+  // Cancel for the job the progress shows: in the strip above the images, or in the status bar while a series decodes.
+  const cancelProgress = () => {
+    if (!shownProgress) return;
+    setCancelledId(shownProgress.id ?? null);
+    void cancelOperation(shownProgress.id).catch(error => { setCancelledId(null); setNotice({ message: errorText(error), kind: 'error' }); });
+  };
   // In the status bar, where it does not push the image down: what is being done, how far, how long it has taken and
   // about how long is left. A series loading shows its bar alone, as it comes and goes with every series opened.
-  const progressTimes = progress?.elapsed === undefined ? ''
-    : progress.remaining === undefined ? clockText(progress.elapsed)
-    : t('status.progressTimes', { elapsed: clockText(progress.elapsed), remaining: clockText(progress.remaining) });
+  const progressTimes = shownProgress?.elapsed === undefined ? ''
+    : shownProgress.remaining === undefined ? clockText(shownProgress.elapsed)
+    : t('status.progressTimes', { elapsed: clockText(shownProgress.elapsed), remaining: clockText(shownProgress.remaining) });
   // The stage is the status text then (Taranıyor), and its bar says how far it is: the times beside it are enough.
-  const progressStage = progress && progress.stage !== 'decode' ? stageLabel(progress.stage) : '';
+  const progressStage = shownProgress && shownProgress.stage !== 'decode' ? stageLabel(shownProgress.stage) : '';
   const progressText = progressStage ? progressTimes : '';
-  const hasWork = Boolean(busy || loadingIds.size || importing || aligning);
   useEffect(() => {
-    if (!hasWork) { progressClock.current = null; setProgress(null); setCancelledId(null); return; }
+    if (!hasWork) { progressClock.current = null; return; }
     const pollState = { disposed: false, polling: false };
     // How long the operation shown has run and, once its stage has run a few seconds, what is left of that stage at
     // the pace it has kept so far. A new operation, or a new stage of it, starts its own count.
@@ -1088,7 +950,11 @@ export default function App() {
     void poll(); const timer = setInterval(() => void poll(), 400);
     return () => { pollState.disposed = true; clearInterval(timer); };
   }, [hasWork]);
-  useEffect(() => { try { localStorage.setItem('veacom:workspace:v2', JSON.stringify(settings)); } catch { /* Storage may be disabled by the host. */ } }, [settings]);
+  const settingsMounted = useRef(false);
+  useEffect(() => {
+    if (!settingsMounted.current) { settingsMounted.current = true; return; }
+    try { localStorage.setItem('veacom:workspace:v2', JSON.stringify(settings)); } catch { /* Storage may be disabled by the host. */ }
+  }, [settings]);
   useEffect(() => {
     if (!notice?.transient) return;
     // A confirmation clears itself, but not while someone is reading or using it (hover or focus).
@@ -1198,19 +1064,49 @@ export default function App() {
   // serves for the window's life.
   useEffect(() => { deformity.connectUndo(remember); return () => deformity.connectUndo(null); }, []);
 
-  const publishVolumes = (candidate: Map<string, Volume>) => {
+  const pinnedVolumeIds = () => {
     const pinned = new Set([...pending.current.keys(), ...requestedPins.current, ...assessmentPinnedIds.current]);
     // The stack whose reference image a pane shows stays loaded: the reader is one step from it.
     for (const slot of slotsRef.current) { if (slot.seriesId) pinned.add(slot.seriesId); if (slot.stack) pinned.add(slot.stack.id); }
     if (fusionIdRef.current) pinned.add(fusionIdRef.current);
     for (const [id, values] of Object.entries(annotationRef.current)) if (values.length) pinned.add(id);
-    const result = trimInactiveVolumes(candidate, pinned, volumeAccess.current);
+    return pinned;
+  };
+
+  const publishVolumes = (candidate: Map<string, Volume>, inactiveBudget = INACTIVE_VOLUME_BUDGET) => {
+    const pinned = pinnedVolumeIds();
+    const result = trimInactiveVolumes(candidate, pinned, volumeAccess.current, inactiveBudget);
     for (const id of result.evicted) { fullyLoaded.current.delete(id); volumeAccess.current.delete(id); }
+    residencyManager.clearPins('cpu-volumes');
+    for (const [id, volume] of result.volumes) {
+      if (pinned.has(id)) residencyManager.pin('cpu-volumes', id, volume.data.byteLength);
+    }
     if (result.volumes !== volumesRef.current) {
       volumesRef.current = result.volumes;
+      flushLiveSlots();
       setVolumes(indexVolumes(result.volumes));
     }
   };
+
+  useEffect(() => residencyManager.registerPool({
+    id: 'cpu-volumes',
+    budgetBytes: INACTIVE_VOLUME_BUDGET,
+    priority: 3,
+    bytes: () => {
+      let total = 0;
+      for (const volume of volumesRef.current.values()) total += volume.data.byteLength;
+      return total;
+    },
+    evict: targetBytes => {
+      const before = [...volumesRef.current.values()].reduce((sum, volume) => sum + volume.data.byteLength, 0);
+      const pinned = pinnedVolumeIds();
+      let pinnedBytes = 0;
+      for (const [id, volume] of volumesRef.current) if (pinned.has(id)) pinnedBytes += volume.data.byteLength;
+      publishVolumes(volumesRef.current, Math.max(0, targetBytes - pinnedBytes));
+      const after = [...volumesRef.current.values()].reduce((sum, volume) => sum + volume.data.byteLength, 0);
+      return Math.max(0, before - after);
+    },
+  }), []);
 
   const invalidateVolumes = (ids: readonly string[]) => {
     if (!ids.length) return;
@@ -1224,6 +1120,7 @@ export default function App() {
       volumeGenerations.current.set(id, (volumeGenerations.current.get(id) ?? 0) + 1);
       next.delete(id); fullyLoaded.current.delete(id); pending.current.delete(id);
       volumeAccess.current.delete(id); requestedPins.current.delete(id);
+      if (seededOpeningPreview.current === id) seededOpeningPreview.current = null;
     }
     const aligned = alignmentsRef.current;
     if (aligned.some(item => changed.has(item.fixedSeriesId) || changed.has(item.movingSeriesId))) changeAlignments(aligned);
@@ -1319,7 +1216,48 @@ export default function App() {
     setLoadingIds(current => new Set(current).add(item.id));
     setLoadErrors(current => { const next = { ...current }; delete next[item.id]; return next; });
     const load = { complete: false };
-    const full = loadVolume(item).then(async volume => {
+    // Link for the catalog's pixel type while pixels decode. The decoded array still selects the actual program.
+    if (!cached && item.dimensions[2] >= 1) void prepareSourceProgram(item);
+    // Asked again after the preview's program compiles: the full volume may have arrived or failed meanwhile.
+    const previewWanted = () => !load.complete && mounted.current && isCurrent() && !fullyLoaded.current.has(item.id);
+    const startFull = async (): Promise<Volume> => {
+      let volumePromise: Promise<Volume> | undefined;
+      let waitForPaint = false;
+      if (!cached && item.dimensions[2] > 1) {
+        // Fetch the opening slice before launching full-volume decode so parallel CPU decoding does not
+        // contend with the first frame. On desktop the separate native process overlaps full-volume decode
+        // with shader link and paint; in the browser, wait until the preview has painted so worker IO and
+        // CPU do not delay first paint.
+        // Preview is best-effort; loadVolume below reports any real decode error to the pane.
+        const preview = await frameCache.get(item, openingSlice(item)).catch(() => undefined);
+        if (!window.veacom?.web) {
+          volumePromise = loadVolume(item);
+          // Prevent unhandledrejection if loadVolume fails while preview compiles or paints; awaited below.
+          void volumePromise.catch(() => { /* Awaited below by startFull. */ });
+        }
+        if (preview && previewWanted()) {
+          await prepareSourceProgram(preview);
+          if (previewWanted()) {
+            storeVolume(preview);
+            waitForPaint = true;
+          }
+        }
+      } else if (seededOpeningPreview.current === item.id && cached?.sourceFrameIndex !== undefined && window.veacom?.web) {
+        // Opening preview was seeded before workspace mount; let its first canvas draw present before full decode.
+        seededOpeningPreview.current = null;
+        waitForPaint = true;
+      }
+      if (waitForPaint) {
+        if (window.veacom?.web) {
+          await waitForSeriesPaint(item.id);
+        } else {
+          await new Promise<void>(resolve => {
+            const timer = window.setTimeout(resolve, 32);
+            requestAnimationFrame(() => { window.clearTimeout(timer); resolve(); });
+          });
+        }
+      }
+      const volume = await (volumePromise ?? loadVolume(item));
       load.complete = true;
       await prepareSourceProgram(volume);
       if (mounted.current && isCurrent()) {
@@ -1327,7 +1265,8 @@ export default function App() {
         if (slotsRef.current.find(slot => slot.id === activeIdRef.current)?.seriesId === item.id) usage.milestone('series-loaded');
       }
       return volume;
-    }).catch(error => {
+    };
+    const full = startFull().catch(error => {
       load.complete = true;
       if (mounted.current && isCurrent()) setLoadErrors(current => ({ ...current, [item.id]: errorText(error) }));
       throw error;
@@ -1338,18 +1277,6 @@ export default function App() {
       }
     });
     pending.current.set(item.id, full);
-    // Asked again after the preview's program compiles: the full volume may have arrived or failed meanwhile.
-    const previewWanted = () => !load.complete && mounted.current && isCurrent() && !fullyLoaded.current.has(item.id);
-    if (!cached && item.dimensions[2] > 1) {
-      const preview = frameCache.get(item, openingSlice(item));
-      // Link for the catalog's pixel type while the frame is read. The decoded array still selects the actual program.
-      void prepareSourceProgram(item);
-      void preview.then(async volume => {
-        if (!previewWanted()) return;
-        await prepareSourceProgram(volume);
-        if (previewWanted()) storeVolume(volume);
-      }).catch(() => { /* The full decoder supplies the actionable error. */ });
-    }
     return full;
   };
 
@@ -1361,13 +1288,17 @@ export default function App() {
     publishLoadedVolumes(volumesRef.current);
   }, [visibleSeriesIds, fusionId, annotations, showAssessment, volumes, loadingIds]);
 
-  // Each card's picture is its series' middle frame, at most two in flight. It does not wait for other volumes to load:
-  // a frame is small next to a volume, and waiting would keep every card's placeholder until the last volume had
-  // arrived. A series that is itself loading is left out: its card takes its picture from the images that load brings
-  // (acquireVolume), and a frame fetched for it here would be read twice. A load starting or ending runs this again
-  // (loadingIds), retrying a card whose picture failed or was dropped; the frame cache shares a request already under way.
+  // Each card's picture is its series' middle frame, at most two in flight. It waits only until every visible
+  // pane has its first image on screen so background thumbnails never contend with initial opening, and does not
+  // wait for full volumes to finish decoding. A series that is itself loading is left out: its card takes its
+  // picture from the images that load brings (acquireVolume), and a frame fetched for it here would be read twice.
+  const waitingForFirstImage = slots.some(slot => {
+    if (!slot.seriesId) return false;
+    const meta = seriesById.get(slot.seriesId);
+    return Boolean(meta && meta.dimensions[2] > 0 && !volumes.get(slot.seriesId) && !loadErrors[slot.seriesId]);
+  });
   useEffect(() => {
-    if (importing) return;
+    if (importing || waitingForFirstImage) return;
     const work = { stopped: false, cursor: 0 };
     const candidates = series.filter(item => !item.segmentation && item.dimensions[2] > 0 && !hasThumbnail(item.id) && !loadingIds.has(item.id)).slice(0, 40);
     async function preloadOne(item: Series, current: () => boolean) {
@@ -1391,7 +1322,7 @@ export default function App() {
     };
     void preload(); void preload();
     return () => { work.stopped = true; };
-  }, [series, importing, loadingIds, frameCache]);
+  }, [series, importing, waitingForFirstImage, loadingIds, frameCache]);
 
   useEffect(() => {
     // While a study is read, frames come only for the series it has already published (see importStudies).
@@ -1562,8 +1493,22 @@ export default function App() {
         else if (first) assignSeries(activeIdRef.current, images[0]);
       }
     })();
-    return importPaths(paths).then(result => {
+    return importPaths(paths).then(async result => {
       earlyWatch.abort();
+      // When dropping into an empty browser workspace, decode the opening slice before committing the workspace
+      // state so Chromium paints the first image directly instead of rasterizing an empty loading shell first.
+      let openingPreview: Volume | undefined;
+      let openingSeriesId: string | undefined;
+      if (window.veacom?.web && seriesRef.current.length === 0 && early.size === 0 && result.series.length > 0) {
+        const { firstImage: previewFirst } = selectOpeningSeries(result.series, result.series);
+        if (previewFirst && previewFirst.dimensions[2] > 1) {
+          void prepareSourceProgram(previewFirst);
+          openingPreview = await frameCache.get(previewFirst, openingSlice(previewFirst)).catch(() => undefined);
+          if (openingPreview) await prepareSourceProgram(openingPreview);
+          if (!mounted.current) return [];
+          openingSeriesId = previewFirst.id;
+        }
+      }
       for (const item of result.series) { const picture = pictureFor(item); if (picture) adoptThumbnail(picture.id, item.id); }
       // A series published early that came out the same keeps its pane, its view and the volume already loading.
       const same = (item: Series) => early.has(item.id) && JSON.stringify(early.get(item.id)) === JSON.stringify(item);
@@ -1623,9 +1568,16 @@ export default function App() {
       // A study opens on a series, not on a stack's reference image (ui/referenceImages.ts): that one image does not page.
       // The stack may have been listed before this import, so the reference images are those of the whole session, as
       // in the series list; an import of nothing but a reference image opens that image's stack.
-      const stackOf = new Map([...referenceImages(session)].map(([stack, reference]) => [reference.id, known.get(stack)!]));
-      const firstImage = result.series.find(item => !item.segmentation && item.dimensions[2] > 0 && !stackOf.has(item.id))
-        ?? result.series.map(item => stackOf.get(item.id)).find(stack => stack !== undefined) ?? result.series.find(item => !item.segmentation);
+      const { firstImage, stackOf } = selectOpeningSeries(result.series, session);
+      if (openingPreview && firstImage && firstImage.id === openingSeriesId && seriesRef.current.length === 0 && !volumesRef.current.has(firstImage.id)) {
+        seededOpeningPreview.current = firstImage.id;
+        requestedPins.current.add(firstImage.id);
+        volumeAccess.current.set(firstImage.id, ++accessClock.current);
+        const next = new Map(volumesRef.current);
+        next.set(firstImage.id, openingPreview);
+        publishVolumes(next);
+        keepThumbnail(openingPreview);
+      }
       // The series opened early stays, unless the import read it differently; a study with an arrangement of its own (the
       // PET/CT screen) is laid out now that every series is known.
       const shownEarly = slotsRef.current.flatMap(slot => slot.seriesId && early.has(slot.seriesId) ? [slot.seriesId] : []);
@@ -1801,11 +1753,12 @@ export default function App() {
     const openSelection = async (select: () => Promise<string[]>, previous?: Promise<void>) => {
       try {
         const [paths] = await Promise.all([select(), previous]);
+        if (!mounted.current) return;
         if (!paths.length) { say('notice.dropNoPaths', 'info'); return; }
         await onImport(paths, 'drop');
       } catch (error) {
         await previous;
-        setNotice({ message: errorText(error), kind: 'error' });
+        if (mounted.current) setNotice({ message: errorText(error), kind: 'error' });
       }
     };
     const accept = (select: () => Promise<string[]>) => {
@@ -1819,9 +1772,10 @@ export default function App() {
       if (effect === 'none') return;
       const files = Array.from(event.dataTransfer?.files ?? []);
       if (!files.length) return;
-      if (capturingRef.current) { say('notice.waitForCapture', 'info'); return; }
       const bridge = window.veacom;
+      if (capturingRef.current) { bridge?.discardPendingDrop?.(); say('notice.waitForCapture', 'info'); return; }
       if (!bridge?.importFiles) {
+        bridge?.discardPendingDrop?.();
         say('notice.dropNeedsDesktop', 'info');
         return;
       }
@@ -1840,12 +1794,14 @@ export default function App() {
 
   const updateView = (slotId: string, patch: Partial<ViewState>, fromCine = false) => {
     if (playing && fileTiming && !fromCine && slotId === activeIdRef.current && patch.slice !== undefined) cineSeek.current = patch.slice;
-    const before = slotsRef.current.find(slot => slot.id === slotId)?.view;
+    const beforeSlot = slotsRef.current.find(slot => slot.id === slotId);
+    const before = beforeSlot?.view;
     if (before && arranged.current?.slotIds.includes(slotId) && (['plane', 'mode', 'projection', 'inverted', 'palette'] as const).some(key => key in patch && patch[key] !== before[key])) {
       offerKeep.current(slotId);
     }
-    setSlots(current => {
-      const selected = current.find(slot => slot.id === slotId); if (!selected) return current;
+    const compute = (current: Slot[]) => {
+      const selected = current.find(slot => slot.id === slotId);
+      if (!selected) return current;
       const volume = selected.seriesId ? displayVolumesRef.current.get(selected.seriesId) : undefined;
       const manualWindow = patch.windowMode === undefined && (patch.windowWidth !== undefined || patch.windowCenter !== undefined);
       const proposed = { ...selected.view, ...patch, ...(manualWindow ? { windowMode: 'manual' as const } : {}) };
@@ -1878,7 +1834,7 @@ export default function App() {
       return current.map(original => {
         if (original.id === slotId) return { ...original, view: nextView };
         if ((sharedWindow || sharedLook) && original.seriesId === selected.seriesId) return { ...original, view: { ...original.view,
-          ...(sharedWindow ? { windowWidth: nextView.windowWidth, windowCenter: nextView.windowCenter, windowMode: nextView.windowMode } : {}),
+          ...(sharedWindow ? { windowWidth: nextView.windowWidth, windowCenter: nextView.windowCenter, windowMode: nextView.windowMode, sharedWindow: nextView.sharedWindow } : {}),
           ...(sharedLook ? { inverted: nextView.inverted, palette: nextView.palette } : {}) } };
         let slot = original;
         const other = slot.seriesId ? displayVolumesRef.current.get(slot.seriesId) : undefined;
@@ -1902,19 +1858,33 @@ export default function App() {
         const slice = linkedSlice(source, target, position, moved, anchor ? { source: anchor[slotId].slice, target: anchor[slot.id].slice } : undefined, toTarget);
         return slice === null || slice === slot.view.slice ? slot : { ...slot, view: resolveView(other, { ...slot.view, slice }) };
       });
-    });
+    };
+    const next = compute(slotsRef.current);
+    const patchKeys = Object.keys(patch);
+    const fastKeys = patchKeys.every(key => FAST_VIEW_KEYS.has(key));
+    const windowOnly = patchKeys.every(key => WINDOW_ONLY_KEYS.has(key));
+    const anyPreview = next.some(slot => Boolean(slot.seriesId && displayVolumesRef.current.get(slot.seriesId)?.sourceFrameIndex !== undefined));
+    const canFastPath = fastKeys
+      && !inspectorShownRef.current && !checklistShownRef.current && !deformityShownRef.current && !labellingOpenRef.current && !quickOpenRef.current && !show3dRef.current
+      && !anyPreview
+      && (!isMprRef.current || windowOnly);
+    if (canFastPath) commitLiveSlots(next, fromCine);
+    else setSlots(next);
   };
+  const liveActiveSlot = () => slotsRef.current.find(slot => slot.id === activeIdRef.current) ?? slotsRef.current[0];
   const advancePlayingSlice = useEffectEvent((last: number, now: number) => {
     const advance = advanceCine(last, now, cineFps);
+    const current = liveActiveSlot();
     if (advance.steps && activeImageSeries && cineCount > 1) {
-      const next = Math.round(activeSlot.view.slice) + advance.steps * pageStep(activeImageSeries, activeSlot.view, 1);
-      updateView(activeSlot.id, { slice: ((next % cineCount) + cineCount) % cineCount }, true);
+      const next = Math.round(current.view.slice) + advance.steps * pageStep(activeImageSeries, current.view, 1);
+      updateView(current.id, { slice: ((next % cineCount) + cineCount) % cineCount }, true);
     }
     return advance.last;
   });
-  const currentCineSlice = useEffectEvent(() => Math.round(activeSlot.view.slice));
+  const currentCineSlice = useEffectEvent(() => Math.round(liveActiveSlot().view.slice));
   const showCineSlice = useEffectEvent((slice: number) => {
-    if (slice !== activeSlot.view.slice) updateView(activeSlot.id, { slice }, true);
+    const current = liveActiveSlot();
+    if (slice !== current.view.slice) updateView(current.id, { slice }, true);
   });
   useEffect(() => {
     if (!playing) return;
@@ -2237,13 +2207,16 @@ export default function App() {
   };
   /** The set-up note's Undo: the caliper ended and the panes' views exactly as they were, as undo puts them back (a merge
    * would keep what the set-up added, such as reconstructed planes over acquired slices, or a manual window). */
+  const restorePaneViews = (savedViews: ReadonlyArray<{ id: string; seriesId: string | null; view: ViewState }>) => {
+    setSlots(current => current.map(slot => {
+      const saved = savedViews.find(item => item.id === slot.id && item.seriesId === slot.seriesId);
+      return saved ? { ...slot, view: saved.view } : slot;
+    }));
+  };
   const undoCaliperSetUp = () => {
     const setUp = caliperRef.current?.setUp;
     stopCaliper();
-    if (setUp) setSlots(current => current.map(slot => {
-      const saved = setUp.views.find(item => item.id === slot.id && item.seriesId === slot.seriesId);
-      return saved ? { ...slot, view: saved.view } : slot;
-    }));
+    if (setUp) restorePaneViews(setUp.views);
     focusImage();
   };
   /** The checklist's Show: a pane set up to show the item called `name` on `plane`, in the bone window (showPlan). A pane
@@ -2277,10 +2250,7 @@ export default function App() {
       : t('checklist.shownWindow', { name });
     setPaneToast({ slotId: slot.id, seriesId: paneSeries, text, undoAction: 'checklist-show', onUndo: () => {
       setPaneToast(null);
-      setSlots(current => current.map(item => {
-        const saved = views.find(view => view.id === item.id && view.seriesId === item.seriesId);
-        return saved ? { ...item, view: saved.view } : item;
-      }));
+      restorePaneViews(views);
     } });
   };
   /** What a caliper under way asks for in a pane: its points in turn, or the plane it needs; and, until its first point,
@@ -2305,20 +2275,25 @@ export default function App() {
   };
   const changeCrosshair = (point: Vec3) => {
     const source = slotsRef.current.find(slot => slot.id === activeIdRef.current);
-    const volume = source?.seriesId ? displayVolumesRef.current.get(source.seriesId) : undefined;
     setCrosshair(point); setCrosshairSeriesId(source?.seriesId ?? null);
-    if (!source || !volume || !settingsRef.current.linked) return;
-    setSlots(current => current.map(slot => {
-      const other = slot.seriesId ? displayVolumesRef.current.get(slot.seriesId) : undefined;
-      // A whole-volume MIP holds the point at every turn: it keeps its turn.
-      if (!other || isProjection(other.series, slot.view)) return slot;
-      const target = { series: other.series, view: slot.view }, here = { series: volume.series, view: source.view };
-      // In a frame of reference of its own, aligned: the same place in the patient, through the alignment.
-      const toTarget = sharePlaneSpace(here, target) ? null : placed(here) && placed(target) ? alignedTransform(alignmentsRef.current, volume.series, other.series) : null;
-      if (!toTarget && !sharePlaneSpace(here, target)) return slot;
-      const slice = coveredSlice(target, toTarget ? applyPoint(toTarget, point) : point);
-      return slice === null || slice === slot.view.slice ? slot : { ...slot, view: resolveView(other, { ...slot.view, slice }) };
-    }));
+    if (!settingsRef.current.linked) return;
+    setSlots(current => {
+      const active = current.find(slot => slot.id === activeIdRef.current);
+      const volume = active?.seriesId ? displayVolumesRef.current.get(active.seriesId) : undefined;
+      if (!active || !volume) return current;
+      const here = { series: volume.series, view: active.view };
+      return current.map(slot => {
+        const other = slot.seriesId ? displayVolumesRef.current.get(slot.seriesId) : undefined;
+        // A whole-volume MIP holds the point at every turn: it keeps its turn.
+        if (!other || isProjection(other.series, slot.view)) return slot;
+        const target = { series: other.series, view: slot.view };
+        // In a frame of reference of its own, aligned: the same place in the patient, through the alignment.
+        const toTarget = sharePlaneSpace(here, target) ? null : placed(here) && placed(target) ? alignedTransform(alignmentsRef.current, volume.series, other.series) : null;
+        if (!toTarget && !sharePlaneSpace(here, target)) return slot;
+        const slice = coveredSlice(target, toTarget ? applyPoint(toTarget, point) : point);
+        return slice === null || slice === slot.view.slice ? slot : { ...slot, view: resolveView(other, { ...slot.view, slice }) };
+      });
+    });
   };
   /** The PET scanner's look: its colour scale, blending, opacity and top of the scale, and the CT window in the pane. */
   const applyDeviceLook = (pet: Series, slotId: string | null) => {
@@ -2387,9 +2362,8 @@ export default function App() {
     if (request === undefined) request = ++fusionRequest.current;
     const stillWanted = () => mounted.current && request === fusionRequest.current
       && (alignedRequest === undefined || (slotsRef.current.some(slot => slot.id === slotId && slot.seriesId === ct.id) && Boolean(alignedTransform(alignmentsRef.current, ct, pet))));
-    void acquireVolume(pet).then(volume => {
+    void acquireVolume(pet).then(() => {
       if (!stillWanted()) return;
-      if (sourceFrameOnly(volume)) { say('notice.fusionPetTooLarge', 'info'); return; }
       setFusionId(pet.id);
       if (fusionDeviceModeRef.current && pet.modality === 'PT') applyDeviceLook(pet, slotId);
       else if (fusionDeviceModeRef.current && pet.modality === 'NM') {
@@ -2640,15 +2614,29 @@ export default function App() {
   const adjustFusion = (next: { upperSuv: number; opacity: number }) => {
     setFusionUpper(Math.round(next.upperSuv * 10) / 10); setFusionOpacity(Math.round(next.opacity * 100) / 100); setFusionDeviceMode(false);
   };
-  /** A handle dragged in the three-plane MPR: the pane `slotId` turns to `oblique`, still through the crosshair. */
-  const rotatePlane = (slotId: string, oblique: [number, number]) => {
-    const slot = slotsRef.current.find(item => item.id === slotId), volume = slot?.seriesId ? displayVolumesRef.current.get(slot.seriesId) : undefined;
-    if (!slot || !volume) return;
-    const id = crosshairSeriesIdRef.current, origin = id ? volumesRef.current.get(id) : undefined;
-    const toPane = origin ? transformBetween(alignmentsRef.current, origin.series, volume.series) : null;
-    const pivot = crosshairRef.current && toPane ? mapPoint(toPane, crosshairRef.current) : getPlaneFrame(volume.series, slot.view).center;
-    const next = { ...slot.view, mode: 'mpr' as const, oblique };
-    updateView(slotId, { mode: 'mpr', oblique, slice: sliceAtWorld(volume.series, next, pivot) });
+  /** A handle dragged in the three-plane MPR: the rotated panes turn together around one crosshair pivot. */
+  const rotatePlanes = (rotations: ReadonlyArray<{ id: string; oblique: [number, number] }>) => {
+    if (!rotations.length) return;
+    const byId = new Map(rotations.map(item => [item.id, item.oblique]));
+    const originId = crosshairSeriesIdRef.current, origin = originId ? volumesRef.current.get(originId) : undefined;
+    const baseCrosshair = crosshairRef.current;
+    setSlots(current => {
+      const updated = current.map(slot => {
+        const oblique = byId.get(slot.id);
+        const volume = oblique && slot.seriesId ? displayVolumesRef.current.get(slot.seriesId) : undefined;
+        if (!oblique || !volume) return slot;
+        const toPane = origin ? transformBetween(alignmentsRef.current, origin.series, volume.series) : null;
+        const pivot = baseCrosshair && toPane ? mapPoint(toPane, baseCrosshair) : getPlaneFrame(volume.series, slot.view).center;
+        const proposed = { ...slot.view, mode: 'mpr' as const, oblique };
+        const targetSlice = sliceAtWorld(volume.series, proposed, pivot);
+        const waiting = volume.sourceFrameIndex !== undefined && slot.view.mode === 'mpr';
+        let nextView = waiting ? { ...proposed, slice: targetSlice } : patchView(volume, slot.view, { mode: 'mpr', oblique, slice: targetSlice });
+        const slice = Math.max(0, Math.min(sliceCount(volume.series, nextView) - 1, Math.round(nextView.slice)));
+        if (slice !== nextView.slice) nextView = { ...nextView, slice };
+        return { ...slot, view: nextView };
+      });
+      return updated.some((slot, index) => slot !== current[index]) ? updated : current;
+    });
   };
   const resetView = () => {
     const slot = slotsRef.current.find(item => item.id === activeIdRef.current), volume = slot?.seriesId ? displayVolumesRef.current.get(slot.seriesId) : undefined;
@@ -2740,13 +2728,14 @@ export default function App() {
   };
   const maximizePane = (id: string) => { maximizeSlot(id); focusImage(); };
   const mpr = () => {
-    const activeVolume = readActiveVolume();
+    flushLiveSlots();
+    const slot = liveActiveSlot(), activeVolume = volumeForSlot(slot);
     if (beforeMpr.current) { restoreBeforeMpr(); return; }
     // From a stack's reference image the three planes are the stack's, in the window the pane had on the stack (the
     // image's own window is the image's); leaving MPR brings the image back.
     const volume = canReconstruct ? activeVolume : leadReconstructs ? leadVolume : undefined;
     if (!volume) return;
-    const windowed = volume === activeVolume ? activeSlot.view : activeSlot.stack?.id === volume.series.id ? activeSlot.stack.view : defaultView(volume.series);
+    const windowed = volume === activeVolume ? slot.view : slot.stack?.id === volume.series.id ? slot.stack.view : defaultView(volume.series);
     beforeMpr.current = { slots: slotsRef.current, layout, activeId: activeIdRef.current, crosshair, crosshairSeriesId }; setIsMpr(true);
     const origin = crosshairSeriesId ? volumesRef.current.get(crosshairSeriesId) : undefined;
     // The crosshair, in this series' own coordinates when it was set in a frame of reference aligned to it.
@@ -2773,7 +2762,7 @@ export default function App() {
   const copyImage = async (all: boolean) => {
     const element = all ? gridRef.current : gridRef.current?.querySelector<HTMLElement>('.viewport-cell.is-active');
     if (!element) return;
-    const picture = captureViewportCanvas(element, { hidePatientData: true });
+    const picture = captureCopyCanvas(element);
     const [capture, copy] = await Promise.allSettled([picture, copyCanvas(picture)]);
     if (capture.status === 'rejected' || copy.status === 'rejected') {
       usage.milestone('copy-image-done', 'error');
@@ -2785,6 +2774,7 @@ export default function App() {
     say(all ? 'notice.layoutCopied' : 'notice.imageCopied', 'info', undefined, true);
   };
   const openExport = (mode: ExportDialogProps['mode']) => {
+    flushLiveSlots();
     setMenu(null);
     // An export going on in the background: its window comes back instead of a new one.
     if (exportBackground || exportBusy) { setExportBackground(false); return; }
@@ -2795,19 +2785,24 @@ export default function App() {
     if ((mode === 'video' || mode === 'images') && activeImageSeries) {
       const viewport = gridRef.current?.querySelector<HTMLElement>('.viewport-cell.is-active');
       if (!viewport) return;
-      const id = activeSlot.id;
+      const slot = liveActiveSlot(), id = slot.id;
       // 1:1 is the series' own pixel grid: the acquired images, or a plain (not oblique) plane of an axial stack.
-      const plain = usesSourceFrames(activeImageSeries, activeSlot.view) || (activeSlot.view.plane === 'axial' && !activeSlot.view.oblique?.some(Boolean));
+      const plain = usesSourceFrames(activeImageSeries, slot.view) || (slot.view.plane === 'axial' && !slot.view.oblique?.some(Boolean));
       // Cine stops: the export pages the pane itself.
       setPlaying(false);
       // The numbers the pane shows for its slices (paging.ts): a stack paged with its reference image counts that image.
-      const frames = sliceCount(activeImageSeries, activeSlot.view), joined = joinedFor(activeSlot);
-      const firstNumber = shownSlice(activeImageSeries, activeSlot.view, 0, frames, joined);
-      const lastNumber = shownSlice(activeImageSeries, activeSlot.view, frames - 1, frames, joined);
-      setExportVideoTarget({ viewport, seriesId: activeImageSeries.id, originalSlice: activeSlot.view.slice, frameCount: frames,
-        nativeSize: plain ? { width: activeImageSeries.dimensions[0], height: activeImageSeries.dimensions[1] } : undefined, backwards: pagesBackwards(activeImageSeries, activeSlot.view),
+      const frames = sliceCount(activeImageSeries, slot.view), joined = joinedFor(slot);
+      const firstNumber = shownSlice(activeImageSeries, slot.view, 0, frames, joined);
+      const lastNumber = shownSlice(activeImageSeries, slot.view, frames - 1, frames, joined);
+      setExportVideoTarget({ viewport, seriesId: activeImageSeries.id, originalSlice: slot.view.slice, frameCount: frames,
+        nativeSize: plain ? { width: activeImageSeries.dimensions[0], height: activeImageSeries.dimensions[1] } : undefined, backwards: pagesBackwards(activeImageSeries, slot.view),
         numbersBackwards: firstNumber.number > lastNumber.number, numberOffset: Math.min(firstNumber.number, lastNumber.number) - 1, numberTotal: firstNumber.total,
-        setSlice: slice => setSlots(current => current.map(slot => slot.id === id ? { ...slot, view: { ...slot.view, slice } } : slot)) });
+        setSlice: slice => {
+          const vol = displayVolumesRef.current.get(activeImageSeries.id);
+          const next = slotsRef.current.map(item => item.id === id ? { ...item, view: { ...item.view, slice } } : item);
+          if (vol && vol.sourceFrameIndex === undefined) commitLiveSlots(next);
+          else setSlots(next);
+        } });
     } else setExportVideoTarget(undefined);
     setExportFor(activeSeries?.id ?? null);
     setExportMode(mode);
@@ -2892,15 +2887,17 @@ export default function App() {
   function showPanel(panel: Panel) { if (showAssessment) setAssessmentBehind(true); setPanel(panel); }
   const windowRequest = useRef(0);
   const applyMeasuredWindow = async (automatic: boolean) => {
-    const activeVolume = readActiveVolume();
-    if (!activeVolume || framePending || activeVolume.series.components === 3) return;
-    const request = ++windowRequest.current, { view, id } = activeSlot;
-    const current = () => mounted.current && request === windowRequest.current && slotsRef.current.find(slot => slot.id === id)?.view === view
+    const slot = liveActiveSlot();
+    const activeVolume = volumeForSlot(slot);
+    const pendingFrame = activeVolume?.sourceFrameIndex !== undefined && activeVolume.sourceFrameIndex !== slot.view.slice;
+    if (!activeVolume || pendingFrame || activeVolume.series.components === 3) return;
+    const request = ++windowRequest.current, { view, id } = slot;
+    const current = () => mounted.current && request === windowRequest.current && slotsRef.current.find(s => s.id === id)?.view === view
       && displayVolumesRef.current.get(activeVolume.series.id)?.data === activeVolume.data;
     try {
       const reconstruction = !usesSourceFrames(activeVolume.series, view) && !isProjection(activeVolume.series, view) && !view.slab;
       const range = reconstruction ? await reconstructedWindow(activeVolume, view, automatic, current)
-        : activeVolume.series.sourceRevision ? await measureWindow(activeVolume.series, view, automatic)
+        : activeVolume.series.sourceRevision ? await measureWindow(activeVolume.series, view, automatic, activeVolume)
         : (automatic ? autoWindow : fullRangeWindow)(activeVolume, usesSourceFrames(activeVolume.series, view) ? view.slice : undefined);
       if (!range || !current()) return;
       if (automatic) autoWindows.current.set(id, `${Math.round(range.windowWidth)}/${Math.round(range.windowCenter)}`);
@@ -2909,7 +2906,11 @@ export default function App() {
   };
   const applyAutoWindow = () => { void applyMeasuredWindow(true); };
   const applyFullRange = () => { void applyMeasuredWindow(false); };
-  const applyDicomWindow = () => { if (activeSeries) updateView(activeSlot.id, { windowMode: 'dicom', ...(!activeImageSeries || !usesSourceFrames(activeImageSeries, activeSlot.view) ? { windowCenter: activeSeries.windowCenter, windowWidth: activeSeries.windowWidth } : {}) }); };
+  const applyDicomWindow = () => {
+    const slot = liveActiveSlot();
+    const seriesItem = slot.seriesId ? seriesRef.current.find(item => item.id === slot.seriesId) : undefined;
+    if (seriesItem) updateView(slot.id, { windowMode: 'dicom', ...(!activeImageSeries || !usesSourceFrames(activeImageSeries, slot.view) ? { windowCenter: seriesItem.windowCenter, windowWidth: seriesItem.windowWidth } : {}) });
+  };
 
   const keydown = useEffectEvent((event: KeyboardEvent) => {
     const target = event.target as HTMLElement;
@@ -2972,6 +2973,7 @@ export default function App() {
       // has not been seen, as when working from the keyboard.
       const at = pointerAt.current, grid = gridRef.current?.getBoundingClientRect();
       const cell = gridRef.current?.querySelector('.viewport-cell.is-active')?.getBoundingClientRect() ?? grid;
+      flushLiveSlots();
       setQuick(at ? { x: at.x, y: grid ? Math.max(at.y, grid.top) : at.y } : cell ? { x: cell.left + cell.width / 2, y: cell.top + cell.height / 2 } : { x: 200, y: 200 });
       return;
     }
@@ -2985,10 +2987,10 @@ export default function App() {
           if (event.key === '0') { key('preset-dicom'); applyDicomWindow(); return; }
           if (event.key === '1') { key('preset-full-range'); applyFullRange(); return; }
           const preset = PRESETS.find(item => item.digit === event.key);
-          if (preset) { key(`preset-${kebab(preset.key)}`); updateView(activeSlot.id, { windowCenter: preset.center, windowWidth: preset.width }); }
+          if (preset) { key(`preset-${kebab(preset.key)}`); updateView(liveActiveSlot().id, { windowCenter: preset.center, windowWidth: preset.width }); }
           return;
         }
-        if (!event.shiftKey && event.key.toLowerCase() === 'i') { event.preventDefault(); key('invert'); updateView(activeSlot.id, { inverted: !activeSlot.view.inverted }); return; }
+        if (!event.shiftKey && event.key.toLowerCase() === 'i') { event.preventDefault(); key('invert'); const current = liveActiveSlot(); updateView(current.id, { inverted: !current.view.inverted }); return; }
       }
       const tools: Partial<Record<string, Tool>> = { s: 'scroll', w: 'window', p: 'pan', z: 'zoom', l: 'length', a: 'angle', e: 'ellipse', r: 'rectangle', c: 'crosshair', t: 'text', v: 'sphere' };
       const chosen = tools[event.key.toLowerCase()];
@@ -3000,8 +3002,8 @@ export default function App() {
       if (event.key === 'm') { key('tool-mpr'); mpr(); return; }
       if (event.key === '?') { event.preventDefault(); key('show-help'); setShowHelp(true); return; }
       if (activeImageSeries && ['+', '=', '-', '_'].includes(event.key)) {
-        const view = activeSlot.view, zoom = Math.max(0.1, Math.min(30, view.zoom * (event.key === '-' || event.key === '_' ? 1 / 1.25 : 1.25))), scale = zoom / view.zoom;
-        key('key-zoom', true); updateView(activeSlot.id, { zoom, pan: [view.pan[0] * scale, view.pan[1] * scale] }); return;
+        const current = liveActiveSlot(), view = current.view, zoom = Math.max(0.1, Math.min(30, view.zoom * (event.key === '-' || event.key === '_' ? 1 / 1.25 : 1.25))), scale = zoom / view.zoom;
+        key('key-zoom', true); updateView(current.id, { zoom, pan: [view.pan[0] * scale, view.pan[1] * scale] }); return;
       }
     }
     // Slice keys belong to the image: panels, lists and the toolbar keep their own arrow keys and scrolling.
@@ -3010,12 +3012,13 @@ export default function App() {
       key('key-slice', true);
       event.preventDefault();
       // Steps down the page. A stack and its reference image are paged as one sequence (joinedFor).
-      const steps = (event.key === 'ArrowUp' || event.key === 'PageUp' ? -1 : 1) * (event.key.startsWith('Page') ? 10 : 1), joined = joinedFor(activeSlot);
-      if (!joined) { updateView(activeSlot.id, { slice: stepSlice(activeImageSeries, activeSlot.view, pageStep(activeImageSeries, activeSlot.view, steps)) }); return; }
-      const count = sliceCount(activeImageSeries, activeSlot.view), at = placeInSequence(activeImageSeries, activeSlot.view, Math.round(activeSlot.view.slice), count, joined);
+      const current = liveActiveSlot();
+      const steps = (event.key === 'ArrowUp' || event.key === 'PageUp' ? -1 : 1) * (event.key.startsWith('Page') ? 10 : 1), joined = joinedFor(current);
+      if (!joined) { updateView(current.id, { slice: stepSlice(activeImageSeries, current.view, pageStep(activeImageSeries, current.view, steps)) }); return; }
+      const count = sliceCount(activeImageSeries, current.view), at = placeInSequence(activeImageSeries, current.view, Math.round(current.view.slice), count, joined);
       const place = Math.max(0, Math.min(at.total - 1, at.place + steps));
-      if (joined.lead ? place !== joined.leadAt : place === joined.leadAt) crossJoined(activeSlot.id, place);
-      else if (!joined.lead) updateView(activeSlot.id, { slice: stackSliceAt(activeImageSeries, activeSlot.view, place, count, joined) });
+      if (joined.lead ? place !== joined.leadAt : place === joined.leadAt) crossJoined(current.id, place);
+      else if (!joined.lead) updateView(current.id, { slice: stackSliceAt(activeImageSeries, current.view, place, count, joined) });
     }
   });
   useEffect(() => {
@@ -3024,33 +3027,40 @@ export default function App() {
   }, []);
 
   const testState = useEffectEvent(() => {
-    const activeVolume = readActiveVolume();
+    const liveSlots = slotsRef.current;
+    const liveActive = liveSlots.find(slot => slot.id === activeIdRef.current) ?? liveSlots[0];
+    const activeVolume = volumeForSlot(liveActive);
     return {
-      activeSeriesId: activeSlot.seriesId, dimensions: activeVolume?.series.dimensions ?? null,
+      activeSeriesId: liveActive.seriesId, dimensions: activeVolume?.series.dimensions ?? null,
       fullVolumeLoaded: Boolean(activeSeries && activeVolume && activeVolume.sourceFrameIndex === undefined && fullyLoaded.current.has(activeSeries.id)),
-      sourceFrameIndex: activeVolume?.sourceFrameIndex ?? null, displayedView: activeVolume ? renderedView(activeVolume, activeSlot.view) : null,
+      sourceFrameIndex: activeVolume?.sourceFrameIndex ?? null, displayedView: activeVolume ? renderedView(activeVolume, liveActive.view) : null,
       sourceFramesOnly: activeVolume?.series.sourceFramesOnly === true, pendingLoads: pending.current.size, loadedSeriesIds: [...fullyLoaded.current], cachedBytes: [...volumesRef.current.values()].reduce((sum, volume) => sum + volume.data.byteLength, 0),
       series: series.map(item => ({ id: item.id, description: item.description, dimensions: item.dimensions, modality: item.modality, studyDate: item.studyDate, windowCenter: item.windowCenter, windowWidth: item.windowWidth,
         ...(item.windowFromPixels ? { windowFromPixels: true } : {}), ...(item.segmentation ? { segmentation: item.segmentation } : {}),
         // For the gated SPECT check: each gate's phase and where its slices lie.
         ...(item.phase ? { phase: item.phase } : {}), canReconstruct: item.canReconstruct, origin: item.origin, spacing: item.spacing, direction: item.direction })),
-      shownSegmentations, segmentationFrames: Object.fromEntries(segmentationOverlays.map(overlay => [overlay.id, overlay.frames.length])), view: activeSlot.view,
+      shownSegmentations, segmentationFrames: Object.fromEntries(segmentationOverlays.map(overlay => [overlay.id, overlay.frames.length])), view: liveActive.view,
       // For the arrangement checks: the panes on screen and what each one shows.
       // For the registration checks: the frames aligned, and whether the engine is still finding one.
       aligning, alignments: alignments.map(item => ({ fixedSeriesId: item.fixedSeriesId, movingSeriesId: item.movingSeriesId, matrix: [...item.matrix], adjusted: adjusted(item),
         similarity: item.similarity, similarityBefore: item.similarityBefore, overlap: item.overlap })),
-      layout, linked: settings.linked, fusionId, panes: slots.map(slot => ({ id: slot.id, seriesId: slot.seriesId, plane: slot.view.plane, mode: slot.view.mode ?? 'mpr',
+      layout, linked: settings.linked, fusionId, panes: liveSlots.map(slot => ({ id: slot.id, seriesId: slot.seriesId, plane: slot.view.plane, mode: slot.view.mode ?? 'mpr',
         projection: slot.view.projection ?? null, slice: slot.view.slice, inverted: slot.view.inverted, unfused: slot.unfused === true,
-        windowCenter: slot.view.windowCenter, windowWidth: slot.view.windowWidth, zoom: slot.view.zoom, pan: slot.view.pan })),
+        windowCenter: slot.view.windowCenter, windowWidth: slot.view.windowWidth, zoom: slot.view.zoom, pan: slot.view.pan,
+        // For the MPR checks: each pane's tilt, and the plane it shows (its centre and normal).
+        oblique: slot.view.oblique ?? null, frame: shownPlane(slot.seriesId ? displayVolumes.get(slot.seriesId) : undefined, slot.view) })),
+      crosshair, crosshairSeriesId,
       graphics, graphicsError: graphicsError == null ? null : errorText(graphicsError)
     };
   });
-  const setTestView = useEffectEvent((patch: Partial<ViewState>) => updateView(activeSlot.id, patch));
+  const setTestView = useEffectEvent((patch: Partial<ViewState>) => updateView(liveActiveSlot().id, patch));
+  const runTestImport = useEffectEvent((paths: string[]) => importStudies(paths));
+  const runTestSelectSeries = useEffectEvent((id: string) => { const item = seriesRef.current.find(value => value.id === id); if (item) selectSeries(item); });
   useEffect(() => {
     const harness = {
       state: testState,
-      importPaths: importStudies,
-      selectSeries: (id: string) => { const item = seriesRef.current.find(value => value.id === id); if (item) selectSeries(item); },
+      importPaths: runTestImport,
+      selectSeries: runTestSelectSeries,
       setView: setTestView,
       setTool: (next: Tool) => { if (isTool(next)) setTool(next); },
       /** Usage events recorded in this window, after closing the action still settling (desktop click budgets). */
@@ -3058,18 +3068,18 @@ export default function App() {
     };
     Object.defineProperty(window, '__VEACOM_TEST__', { value: harness, configurable: true });
     return () => { Reflect.deleteProperty(window, '__VEACOM_TEST__'); };
-  }, [importStudies, selectSeries, setTool]);
+  }, []);
 
   // Usage timings: the coarse state each action leaves behind (src/usage/tracker.ts). Facet values are only
   // compared in this window to name what an action changed; of the state, only the classes below are sent.
   const usageSnapshot = useEffectEvent((): UsageSnapshot => {
     const surface: Surface = show3d && activeImageSeries ? '3d' : showAssessment ? 'assessment' : series.length ? 'viewer' : 'welcome';
-    const panes = slots.map(slot => {
+    const panes = slotsRef.current.map(slot => {
       const volume = volumeForSlot(slot), shown = volume ? renderedView(volume, slot.view) : slot.view;
       const plane = !volume ? 'none' : usesSourceFrames(volume.series, shown) ? 'source' : shown.oblique?.some(Boolean) ? 'oblique' : shown.plane;
       return { slot, volume, shown, plane, index: slot.seriesId ? series.findIndex(item => item.id === slot.seriesId) + 1 : 0 };
     });
-    const active = panes.find(pane => pane.slot.id === activeId) ?? panes[0];
+    const active = panes.find(pane => pane.slot.id === activeIdRef.current) ?? panes[0];
     const count = active.volume ? sliceCount(active.volume.series, active.shown) : 0;
     const join = (values: unknown[]) => values.map(value => String(value ?? '')).join('|');
     return {
@@ -3129,7 +3139,16 @@ export default function App() {
   useLayoutEffect(() => {
     seriesActions.current = { select: selectSeries, remove: removeFromList, open: openWaiting };
     seriesRef.current = series;
-    slotsRef.current = slots;
+    if (slotsFlushTimer.current === null) {
+      slotsRef.current = slots;
+      slotStore.syncSlots(slots);
+    }
+    inspectorShownRef.current = inspectorShown;
+    checklistShownRef.current = checklistShown;
+    deformityShownRef.current = deformityShown;
+    labellingOpenRef.current = Boolean(labelling.folder);
+    quickOpenRef.current = Boolean(quick);
+    show3dRef.current = show3d;
     activeIdRef.current = activeId;
     layoutRef.current = layout;
     isMprRef.current = isMpr;
@@ -3155,27 +3174,27 @@ export default function App() {
     endMpr.current = restoreBeforeMpr;
   });
 
-  const toggleMenu = (next: Exclude<Menu, null>) => setMenu(current => current === next ? null : next);
+  const toggleMenu = (next: Exclude<MenuId, null>) => { flushLiveSlots(); setMenu(current => current === next ? null : next); };
   const closeMenu = () => setMenu(null);
   const act = (fn: () => void) => { fn(); setMenu(null); };
   /** MPR > Thick slab, as in VEAcom Next: on acquired slices it goes to the same place in the reconstructed volume;
    * turned off in the plane the series was acquired in, it goes back to its own slices there. */
   const chooseSlab = (mode: SlabMode | null, thickness?: number) => {
     if (!activeImageSeries || !activeImageSeries.canReconstruct || activeImageSeries.sourceFramesOnly || activeImageSeries.components === 3 || activeProjection) return;
-    const series = activeImageSeries, view = activeSlot.view, center = getPlaneFrame(series, view).center;
+    const slot = liveActiveSlot(), series = activeImageSeries, view = slot.view, center = getPlaneFrame(series, view).center;
     if (thickness !== undefined) setSlabThickness(thickness);
     if (mode === null) {
       if (!view.slab) return;
       const back = view.plane === acquiredPlane(series) && !view.oblique?.some(Boolean);
       const next = back ? { ...view, slab: undefined, mode: 'source' as const, plane: 'axial' as const, oblique: undefined } : { ...view, slab: undefined };
-      updateView(activeSlot.id, { ...next, slice: back ? sliceAtWorld(series, next, center) : view.slice });
+      updateView(slot.id, { ...next, slice: back ? sliceAtWorld(series, next, center) : view.slice });
       return;
     }
     const slab = { mode, thickness: thickness ?? slabThickness };
     if (usesSourceFrames(series, view)) {
       const plane = acquiredPlane(series) ?? 'axial', next = { ...view, mode: 'mpr' as const, plane, oblique: [0, 0] as [number, number], slab };
-      updateView(activeSlot.id, { ...next, slice: sliceAtWorld(series, next, center) });
-    } else updateView(activeSlot.id, { slab });
+      updateView(slot.id, { ...next, slice: sliceAtWorld(series, next, center) });
+    } else updateView(slot.id, { slab });
   };
   // Beside 3D the panes have under half the width: three side by side become two over one. In an image area taller
   // than wide, a layout with more columns than rows is shown the other way round (1 × 2 one pane under the other), so
@@ -3225,20 +3244,28 @@ export default function App() {
   const suvActive = Boolean(activeVolume && !rgb && quantityScale(activeVolume.series, 'SUV'));
   const currentSuvPreset = activeVolume && suvActive ? suvPresetFor(activeVolume.series, activeDisplayView) : undefined;
   const applySuvPreset = (to: number) => {
-    const window = activeImageSeries ? windowFor(activeImageSeries, { unit: 'SUV', from: 0, to }) : null;
-    if (window) { updateView(activeSlot.id, { ...window, windowMode: 'manual' }); offerKeep.current(activeSlot.id); }
+    const slot = liveActiveSlot(), volume = volumeForSlot(slot);
+    const window = volume ? windowFor(volume.series, { unit: 'SUV', from: 0, to }) : null;
+    if (window) { updateView(slot.id, { ...window, windowMode: 'manual' }); offerKeep.current(slot.id); }
   };
   const windowPresetName = noImage || rgb ? 'W/L' : suvActive ? (currentSuvPreset ? t(`preset.${currentSuvPreset.key}` as const) : suvWindowText(activeVolume.series, activeDisplayView) || t('toolbar.customWindow'))
     : currentPreset ? presetName(currentPreset) : t('toolbar.customWindow');
   // Exactly the measurements the pane shows: the same rule draws them (shownOnView), whatever tilt they were drawn on.
-  const deleteOnSlice = () => activeSeries && changeAnnotations(activeSeries.id, activeAnnotations.filter(annotation => !activeImageSeries || !shownOnView(annotation, activeImageSeries, activeDisplayView)));
+  const deleteOnSlice = () => {
+    const slot = liveActiveSlot();
+    if (!slot.seriesId) return;
+    const volume = volumeForSlot(slot);
+    const liveView = volume ? renderedView(volume, slot.view) : slot.view;
+    const list = annotationRef.current[slot.seriesId] ?? EMPTY_ANNOTATIONS;
+    changeAnnotations(slot.seriesId, list.filter(annotation => !volume || !shownOnView(annotation, volume.series, liveView)));
+  };
   /** In the MPR menu the plane the active series was acquired in shows the series' own images, as a click on the pane's
    * plane name does (cyclePlane); the other planes are reconstructed, and so is that one while a thick slab is on. The
    * series' own images draw no slab, so the slab stays on and drawn; turning it off brings them back (chooseSlab). */
   const activeAcquiredPlane = activeVolume ? acquiredPlane(activeVolume.series) : null;
   // A plane or the acquired slices chosen from the MPR menu end a whole-volume MIP.
-  const showPlane =(plane: Plane) => { if (activeImageSeries) { const center = getPlaneFrame(activeImageSeries, activeSlot.view).center; updateView(activeSlot.id, { mode: 'mpr', plane, slice: sliceAtWorld(activeImageSeries, plane, center), oblique: [0, 0], projection: undefined }); } };
-  const showAcquired = () => { if (activeImageSeries) { const center = getPlaneFrame(activeImageSeries, activeSlot.view).center, next = { ...activeSlot.view, mode: 'source' as const, plane: 'axial' as const, oblique: undefined, projection: undefined }; updateView(activeSlot.id, { ...next, slice: sliceAtWorld(activeImageSeries, next, center) }); } };
+  const showPlane = (plane: Plane) => { if (activeImageSeries) { const slot = liveActiveSlot(), center = getPlaneFrame(activeImageSeries, slot.view).center; updateView(slot.id, { mode: 'mpr', plane, slice: sliceAtWorld(activeImageSeries, plane, center), oblique: [0, 0], projection: undefined }); } };
+  const showAcquired = () => { if (activeImageSeries) { const slot = liveActiveSlot(), center = getPlaneFrame(activeImageSeries, slot.view).center, next = { ...slot.view, mode: 'source' as const, plane: 'axial' as const, oblique: undefined, projection: undefined }; updateView(slot.id, { ...next, slice: sliceAtWorld(activeImageSeries, next, center) }); } };
   // An MR fuses with another MR beside it, or with a PET or SPECT of the same patient acquired apart, aligned first.
   const mrApart = mrActive && overlayChoices.some(item => !shareFrame(item, activeSeries));
   const fusionDisabled = !activeVolume || activeVolume.sourceFrameIndex !== undefined || activeVolume.series.sourceFramesOnly || (mrActive ? !mrBeside.length && !mrApart : !petSeries.length);
@@ -3480,13 +3507,13 @@ export default function App() {
             const fused = fusion && !slot.unfused && volume && volume.sourceFrameIndex === undefined && !volume.series.sourceFramesOnly && fusesOver(volume.series, fusion.volume.series, alignments)
               ? alignedFusion(fusion, transformBetween(alignments, volume.series, fusion.volume.series) ?? IDENTITY) : null;
             // Placed by an alignment: a series in a frame aligned to another, or an overlay drawn through one.
-            return <ViewportCell key={slot.id} slot={slot} index={index} paneCount={slots.length} volume={volume} metadata={metadata} active={slot.id === activeId} tool={tool}
+            return <ViewportCell key={slot.id} slot={slot} slotStore={slotStore} index={index} paneCount={slots.length} volume={volume} metadata={metadata} active={slot.id === activeId} tool={tool}
               annotations={slot.seriesId ? annotations[slot.seriesId] ?? EMPTY_ANNOTATIONS : EMPTY_ANNOTATIONS} crosshair={linkedCrosshair} fusion={fused} segmentations={segmentationOverlays}
               loading={Boolean(slot.seriesId && loadingIds.has(slot.seriesId))} loadError={slot.seriesId ? loadErrors[slot.seriesId] : undefined} linked={settings.linked} interaction={settings} references={!isMpr && slot.id === activeId ? EMPTY_REFERENCES : activeReferences}
               alignments={alignments} aligned={volume ? placementOf(alignments, volume.series, fused?.volume.series) : undefined}
               onActivate={activateSlot} onViewChange={updateView} onAnnotationsChange={changeAnnotations} onCrosshairChange={changeCrosshair}
               joined={joinedFor(slot)} onCross={crossJoined} onDropSeries={dropSeries} onClose={closePane} onMaximize={maximizePane}
-              onRestore={maximized && slots.length === 1 && slot.id === maximized.id && !isMpr ? restoreLayout : undefined} onCyclePlane={cyclePlane} onFusionAdjust={adjustFusion} onRotateReference={isMpr ? rotatePlane : undefined} clickPicksPoint={show3d}
+              onRestore={maximized && slots.length === 1 && slot.id === maximized.id && !isMpr ? restoreLayout : undefined} onCyclePlane={cyclePlane} onFusionAdjust={adjustFusion} onRotateReference={isMpr ? rotatePlanes : undefined} clickPicksPoint={show3d}
               toast={paneToast?.slotId === slot.id && paneToast.seriesId === (slot.seriesId ?? '') ? paneToast : undefined} span={index === slots.length - 1 ? gridShape[0] * gridShape[1] - slots.length + 1 : undefined} onSwap={swapPanes}
               caliper={slot.id === activeId && volume ? caliperPane(volume, slot.view, slot.id) : undefined} />;
           })}
@@ -3503,7 +3530,10 @@ export default function App() {
           displayVolumesRef.current.get(item.id)?.series ?? { ...item, measurementScale: calibrationScales[item.id] }); }}
         onClose={() => setChecklistOpen(false)}
         headingRef={focusChecklistHeading}
-        onNote={() => activeImageSeries && activeSlot.seriesId ? noteAt(activeSlot.seriesId, activeImageSeries, activeSlot.view, joinedFor(activeSlot)) : null}
+        onNote={() => {
+          const slot = liveActiveSlot(), volume = volumeForSlot(slot);
+          return volume && slot.seriesId ? noteAt(slot.seriesId, volume.series, renderedView(volume, slot.view), joinedFor(slot)) : null;
+        }}
         onMeasure={(item, side, kind) => startCaliper({ kind, item, side, study: studyKey(activeSeries) })}
         measuring={caliper && caliper.study === studyKey(activeSeries) ? caliper : null} measureBlocked={caliperBlocked}
         paneShows={paneShows} onShow={showChecklistItem} showBlocked={showBlocked}
@@ -3517,7 +3547,9 @@ export default function App() {
         const plan = deformityShown && activeVolume ? <Suspense fallback={null}><DeformityPanel volume={activeVolume} slice={activeDisplayView.slice} view={activeDisplayView}
           onClose={() => setChecklistOpen(false)} headingRef={focusChecklistHeading} history={historyCount} onUndo={redo => undo(redo)} hidePatientData={settings.hidePatientData}
           viewport={() => document.querySelector<HTMLElement>('.viewport-cell.is-active [data-testid="dicom-viewport"]')}
-          labelling={labelling.folder && labelling.seriesIds.includes(activeVolume.series.id) ? { sides: labelling.sides, suggestions: labelling.suggestions } : undefined}
+          labelling={labelling.folder && labelling.seriesIds.includes(activeVolume.series.id)
+            ? { sides: labelling.sides, suggestions: labelling.suggestions, ready: !labelling.busy && labelling.loaded?.index === labelling.index }
+            : undefined}
           onCalibrate={calibrateFilm} /></Suspense> : null;
         // While a folder is being labelled, its queue stays above the plan, also on a film the plan cannot open.
         if (labelling.folder) return <div className="assessment-overlay"><div className="label-queue-column"><Suspense fallback={null}>
@@ -3597,7 +3629,10 @@ export default function App() {
         </div>}
         {settings.panel === 'display' && <div className="inspector-panel display-panel" role="tabpanel" id="inspector-panel-display" aria-labelledby="inspector-tab-display" tabIndex={0}>
           <PanelSection id="window" title={t('inspector.windowSection')} open={openSections.has('window')} onToggle={toggleSection}>
-            <div className="field-pair"><label>{t('inspector.windowWidth')}<input data-action="window-width-input" aria-label={t('inspector.windowWidth')} type="number" min={1} value={Math.round(activeDisplayView.windowWidth)} disabled={!activeVolume || rgb} onChange={event => updateView(activeSlot.id, { windowWidth: Math.max(1, Number(event.target.value)) })} /></label><label>{t('inspector.windowLevel')}<input data-action="window-level-input" aria-label={t('inspector.windowLevel')} type="number" value={Math.round(activeDisplayView.windowCenter)} disabled={!activeVolume || rgb} onChange={event => updateView(activeSlot.id, { windowCenter: Number(event.target.value) })} /></label></div>
+            <div className="field-pair" key={`${activeSlot.id}:${activeImageSeries?.id ?? ''}:${Math.round(activeDisplayView.slice)}`}>
+              <WindowInput kind="width" value={activeDisplayView.windowWidth} curve={activeDisplayView.voiFunction} disabled={!activeVolume || rgb} change={windowWidth => updateView(activeSlot.id, { windowWidth })} />
+              <WindowInput kind="level" value={activeDisplayView.windowCenter} disabled={!activeVolume || rgb} change={windowCenter => updateView(activeSlot.id, { windowCenter })} />
+            </div>
             <div className="preset-buttons" role="group" aria-label={t('toolbar.windowPresets')}>{PRESETS.map(preset => <button data-action={`preset-${kebab(preset.key)}`} key={preset.key} type="button" aria-pressed={currentPreset?.key === preset.key} className={currentPreset?.key === preset.key ? 'is-active' : ''} disabled={!activeImageSeries || rgb} onClick={() => updateView(activeSlot.id, { windowWidth: preset.width, windowCenter: preset.center })}><span>{presetName(preset)}</span><small>{preset.width} / {preset.center}</small></button>)}</div>
             <div className="inline-actions"><button data-action="preset-auto" type="button" className="text-button" disabled={!activeVolume || rgb || framePending} onClick={applyAutoWindow}>{t('inspector.autoWindowRange')}</button><button type="button" className="text-button" disabled={!activeVolume || rgb} onClick={applyDicomWindow}>{t('toolbar.dicomWindow')}</button></div>
           </PanelSection>
@@ -3663,7 +3698,7 @@ export default function App() {
       <div className="status-state"><span className={`status-dot${busy || loadingIds.size || importing || aligning ? ' working' : connectionError ? ' error' : ''}`} aria-hidden="true" />{recovery.status !== 'saved' && <span className="status-export" role={recovery.status === 'failed' ? 'alert' : 'status'}>
         {t(recovery.status === 'restoring' ? 'measurement.restoring' : recovery.status === 'saving' ? 'measurement.saving' : 'measurement.storageFailed')}
         {recovery.status === 'failed' && <button type="button" className="text-button" data-action="retry-measurements" onClick={recovery.retry}>{t('measurement.retry')}</button>}
-      </span>}<span data-testid="status-text" role="status">{progressStage || (busy ? t(busy) : importing ? t('status.reading') : aligning ? t('status.aligning') : loadingIds.size ? t('status.loadingSeries', { count: loadingIds.size }) : connectionError ? t('status.serviceUnavailable') : t('status.ready'))}</span>{paneState && <span data-testid="status-pane-state">{paneState}</span>}{activeVolume?.series.sourceFramesOnly && <span data-tooltip={t('status.sourcePagingHint')} tabIndex={0}>{t('status.sourcePaging')}<span className="sr-only">{t('status.sourcePagingHint')}</span></span>}{activeAlignment && <span data-testid="status-aligned" data-tooltip={t('status.alignedHint')} tabIndex={0}>{` · ${t('status.aligned')}`}<span className="sr-only">{t('status.alignedHint')}</span></span>}{graphics?.software && <span data-testid="software-rendering-status" data-tooltip={t('gpu.softwareHint', { renderer: graphics.renderer })} tabIndex={0}>{t('gpu.softwareStatus')}<span className="sr-only">{t('gpu.softwareHint', { renderer: graphics.renderer })}</span></span>}{progress && <span className="status-export" data-testid="status-progress">{progressText && <span>{progressText}</span>}<progress className="status-export-bar" aria-label={stageLabel(progress.stage)} max={Math.max(1, progress.total)} value={progress.completed} /><button type="button" className="text-button" data-testid="operation-cancel" disabled={cancelling} onClick={cancelProgress}>{cancelling ? t('status.cancelling') : t('common.cancel')}</button></span>}{exportBackground && exportBusy && <span className="status-export" data-testid="status-export"><LoaderCircle size={12} />{exportProgress ? t('status.exportingCount', { done: exportProgress[0], total: exportProgress[1] }) : t('status.exporting')}{exportProgress && <progress className="status-export-bar" max={exportProgress[1]} value={exportProgress[0]} />}<button type="button" className="text-button" data-action="export-cancel" onClick={() => exportCancel.current?.()}>{t('common.cancel')}</button></span>}<span className="status-divider" aria-hidden="true" /><span>{t('status.seriesCount', { count: series.length - references.size })}</span><span className="context-dot" aria-hidden="true">·</span><span>{t('status.imageCount', { count: totalFrames.toLocaleString() })}</span></div>
+      </span>}<span data-testid="status-text" role="status">{progressStage || (busy ? t(busy) : importing ? t('status.reading') : aligning ? t('status.aligning') : loadingIds.size ? t('status.loadingSeries', { count: loadingIds.size }) : connectionError ? t('status.serviceUnavailable') : t('status.ready'))}</span>{paneState && <span data-testid="status-pane-state">{paneState}</span>}{activeVolume?.series.sourceFramesOnly && <span data-tooltip={t('status.sourcePagingHint')} tabIndex={0}>{t('status.sourcePaging')}<span className="sr-only">{t('status.sourcePagingHint')}</span></span>}{activeAlignment && <span data-testid="status-aligned" data-tooltip={t('status.alignedHint')} tabIndex={0}>{` · ${t('status.aligned')}`}<span className="sr-only">{t('status.alignedHint')}</span></span>}{graphics?.software && <span data-testid="software-rendering-status" data-tooltip={t('gpu.softwareHint', { renderer: graphics.renderer })} tabIndex={0}>{t('gpu.softwareStatus')}<span className="sr-only">{t('gpu.softwareHint', { renderer: graphics.renderer })}</span></span>}{shownProgress && <span className="status-export" data-testid="status-progress">{progressText && <span>{progressText}</span>}<progress className="status-export-bar" aria-label={stageLabel(shownProgress.stage)} max={Math.max(1, shownProgress.total)} value={shownProgress.completed} /><button type="button" className="text-button" data-testid="operation-cancel" disabled={cancelling} onClick={cancelProgress}>{cancelling ? t('status.cancelling') : t('common.cancel')}</button></span>}{exportBackground && exportBusy && <span className="status-export" data-testid="status-export"><LoaderCircle size={12} />{exportProgress ? t('status.exportingCount', { done: exportProgress[0], total: exportProgress[1] }) : t('status.exporting')}{exportProgress && <progress className="status-export-bar" max={exportProgress[1]} value={exportProgress[0]} />}<button type="button" className="text-button" data-action="export-cancel" onClick={() => exportCancel.current?.()}>{t('common.cancel')}</button></span>}<span className="status-divider" aria-hidden="true" /><span>{t('status.seriesCount', { count: series.length - references.size })}</span><span className="context-dot" aria-hidden="true">·</span><span>{t('status.imageCount', { count: totalFrames.toLocaleString() })}</span></div>
       <div className="status-play" role="group" aria-label={t('status.cine')}>
         <button type="button" className="status-button" data-testid="status-play" aria-label={t('status.play')} data-tooltip={t('status.play')} aria-pressed={playing} disabled={!canPlay} onClick={() => setPlaying(true)}><Play size={14} /></button>
         <button type="button" className="status-button" data-testid="status-pause" aria-label={t('status.pause')} data-tooltip={t('status.pause')} disabled={!playing} onClick={() => setPlaying(false)}><Pause size={14} /></button>

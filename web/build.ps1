@@ -32,7 +32,7 @@ function Build-Engine([string]$toolchain, [string]$targetDir, [string]$out, [str
     # node receive it as it is, and a backslash is no separator outside Windows.
     $wasm = [IO.Path]::Combine($targetDir, 'wasm32-unknown-unknown', $profileName, 'veacom_web_engine.wasm')
     $dir = [IO.Path]::Combine($web, 'engine', $out)
-    wasm-bindgen --target web --out-dir $dir $wasm
+    wasm-bindgen --target web --remove-name-section --remove-producers-section --out-dir $dir $wasm
     if ($LASTEXITCODE) { throw "wasm-bindgen failed ($out)" }
     node -e $check (Join-Path $dir 'veacom_web_engine_bg.wasm')
     if ($LASTEXITCODE) { throw "the module has unresolved imports ($out)" }

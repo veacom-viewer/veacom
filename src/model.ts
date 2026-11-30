@@ -103,6 +103,7 @@ export interface Series {
   /** Row-major matrix, columns are the image i, j, k directions in patient LPS. */
   direction: number[];
   windowCenter: number; windowWidth: number; valueUnit: string;
+  voiFunction?: VoiFunction;
   /** The file stores no window; the core measured this one from the pixels. */
   windowFromPixels?: boolean;
   segmentation?: Segmentation;
@@ -243,7 +244,7 @@ export interface ViewState {
   palette?: 'gray' | 'hot' | 'ge' | 'rainbow';
   mode?: ViewMode;
   windowMode?: 'dicom' | 'manual';
-  /** Paired planar views use the same linear window even when the frames specify different VOI curves. */
+  /** A calibrated range or paired planar view uses a linear window even when a frame specifies another curve. */
   sharedWindow?: boolean;
   /** Set by `resolveView` while a displayed source frame is shown with its VOI LUT: an index into `Series.voiLuts`. */
   voiLut?: number;
@@ -266,6 +267,11 @@ export interface Joined {
   reverseNumbers?: boolean;
   /** True in the pane that shows the reference image, false in the pane that shows the stack. */
   lead: boolean;
+}
+export interface LiveViewSource {
+  get(slotId: string, fallback: ViewState): ViewState;
+  subscribe(slotId: string, listener: () => void): () => void;
+  isImmediate?(): boolean;
 }
 export interface ViewportProps {
   volume: Volume; view: ViewState; tool: Tool; annotations: Annotation[];
@@ -302,8 +308,8 @@ export interface ViewportProps {
   onCyclePlane?: () => void;
   /** Ctrl + drag on a fused image sets the PET's scale: the top of it and its opacity. */
   onFusionAdjust?: (next: { upperSuv: number; opacity: number }) => void;
-  /** In the three-plane MPR: a handle on another pane's line was dragged; that pane's plane turns to `oblique`. */
-  onRotateReference?: (id: string, oblique: [number, number]) => void;
+  /** In the three-plane MPR: a handle on another pane's line was dragged; the rotated panes turn together around the crosshair. */
+  onRotateReference?: (rotations: ReadonlyArray<{ id: string; oblique: [number, number] }>) => void;
   /** Shown in the accessible name when several panes are open, so they can be told apart. */
   paneNumber?: number;
   /** The pane's series, or its fused overlay, is placed by an alignment (imaging/registration.ts): its corner says so. */
@@ -311,6 +317,9 @@ export interface ViewportProps {
   /** A CLOSE caliper under way in this pane: what to click, point by point (`key` names the caliper), and what setting
    * the pane up for it changed, with its Undo. */
   caliper?: { key: string; prompts: readonly string[]; setUp?: { text: string; onUndo: () => void } };
+  /** Optional live view store so remote slice/window updates reach this viewport without full App re-renders. */
+  slotId?: string;
+  liveViews?: LiveViewSource;
 }
 export interface VolumeViewProps {
   volume: Volume; crosshair: Vec3 | null;
@@ -425,7 +434,7 @@ export interface DesktopBridge {
   /** Stops the DICOM, USB or folder export under way. */
   cancelExport?: () => Promise<void>;
   /** The tags of the file holding frame `frame` (the slice shown), or of the series' first frame. */
-  measure(id: string, generation: number, revision: number, operation: import('./imaging/nativeMeasurements').SamplingOperation): Promise<unknown>;
+  measure(id: string, generation: number, revision: number, operation: import('./imaging/nativeMeasurements').SamplingOperation, volume?: Volume): Promise<unknown>;
   /** The rigid transform laying one series over another acquired apart (native/src/registration.rs). */
   register?(request: { fixedId: string; movingId: string; generation: number; fixedRevision: number; movingRevision: number }): Promise<EngineRegistration>;
   getTags(seriesId: string, generation: number, frame?: number, revision?: number): Promise<Record<string, unknown>[]>;
@@ -440,11 +449,13 @@ export interface DesktopBridge {
   importFiles: (files: File[]) => Promise<string[]>;
   /** Browser file selections made before the reader mounted, in drop order. Taken once. */
   takePendingFileDrops?: () => Array<() => Promise<string[]>>;
+  /** Releases a captured browser drop that the reader rejected (for example while capturing). */
+  discardPendingDrop?: () => void;
   openExternal: (url: string) => Promise<void>;
   saveFile: (suggestedName: string, data: ArrayBuffer | string) => Promise<string | null>;
   /** One of the landmark model's graphs for the deformity kit's suggestions (docs/landmark-model.md), fetched the first
    * time and kept: the desktop's main process downloads it from the release, the browser from its own site. */
-  landmarkModel?: (part: 'stageA' | 'stageB', onProgress?: (received: number) => void) => Promise<ArrayBuffer>;
+  landmarkModel?: (part: 'stageA' | 'stageB' | 'poseV3', onProgress?: (received: number) => void) => Promise<ArrayBuffer>;
   /** Stops the model's download under way. */
   cancelLandmarkModel?: () => Promise<void>;
   /** A folder of films to label one after another (docs/deformity-planning.md, "Labelling a folder"): chosen in the

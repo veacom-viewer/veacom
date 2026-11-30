@@ -56,7 +56,7 @@ const data: KnowledgeBase = {
 export const ASSESSMENT_AVAILABLE = data.lezyonlar.length > 0;
 export const source = data.kaynak;
 export const radiopaedia = data.kaynak_radiopaedia;
-export const regions = data.bolgeler.map(r => ({ id: r.id, name: r.ad, aliases: r.ara ?? [] }));
+export const regions = /*#__PURE__*/ data.bolgeler.map(r => ({ id: r.id, name: r.ad, aliases: r.ara ?? [] }));
 export const foldRegion = (text: string) => text.toLowerCase().replaceAll('i\u0307', 'i').replaceAll('ı', 'i');
 /** The regions (the knowledge base's by default) whose name or an alias contains `query`, Turkish dotted and dotless i alike. */
 export const searchRegions = (query: string, list = regions) => list.filter(region => [region.name, ...region.aliases].some(word => foldRegion(word).includes(foldRegion(query.trim()))));
@@ -72,7 +72,8 @@ export const sameRoiSlice = (a: Annotation, b: Annotation, series?: Series) => {
 export const referenceTissue = (region: string) => t(region === 'kt.spa' ? 'clinical.referenceBrain' : 'clinical.referenceMuscle');
 /** A lesion's name: the knowledge base's Turkish name, or its English name where one is recorded. */
 export const candidateName = (candidate: Pick<Candidate, 'name' | 'englishName'>) => getLocale() === 'tr' ? candidate.name : candidate.englishName || candidate.name;
-const profiles = new Map(data.mr_profilleri.map(p => [p.id, p]));
+let cachedProfiles: Map<string | undefined, KnowledgeRecord> | null = null;
+const profileMap = () => (cachedProfiles ??= new Map(data.mr_profilleri.map(p => [p.id, p])));
 function expected(record: KnowledgeRecord = {}): Candidate['expected'] {
   const result: Candidate['expected'] = {};
   for (const key of ['t1', 't2', 'kontrast', 'dwi'] as const) if (record[key]) result[key] = record[key];
@@ -84,6 +85,7 @@ function frequency(region: string, keys: string[]): Candidate['frequency'] {
 }
 const plain = (name: string) => name.toLowerCase().replaceAll('i\u0307', 'i').replace(/[()]/g, '');
 export function candidates(region: string): Candidate[] {
+  const profiles = profileMap();
   const found = data.lezyonlar.filter(l => (!region || l.bolge.includes(region)) && l.lezyon !== false).map(l => {
     const wanted = { ...expected(profiles.get(l.profil)), ...expected(l.mr) };
     if (l.yayilim) wanted.yayilim = l.yayilim === 'ikisi' ? ['ekspansil', 'infiltratif'] : [l.yayilim];

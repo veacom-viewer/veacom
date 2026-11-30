@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { assertClose } from './support';
-import { fitCircle, intersect, signedAngle, type Point } from '../src/imaging/deformity/plane';
+import {
+  applyRigid, composeRigid, fitCircle, intersect, invertRigid, isIdentityRigid, pointToSegment, polygonArea,
+  signedAngle, simplifyClosedPolygon, type Point, type Rigid,
+} from '../src/imaging/deformity/plane';
 import { lateralOnImage, measureLeg, type LegInput } from '../src/imaging/deformity/measure';
 import { coraNeeds, coras, malalignmentTest } from '../src/imaging/deformity/analysis';
-import { fragmentFor, movedLandmarks, paleyRule, simulate, solveAngle, type Osteotomy } from '../src/imaging/deformity/osteotomy';
+import {
+  clipFragmentProximal, coraCut, coraPlaceable, fragmentFor, insertFragmentVertex, MAX_FRAGMENT_POINTS, moved, movedLandmarks, paleyRule,
+  removeFragmentVertex, rotationHandlePoint, simplifyFragment, simulate, simulateMany, solveAngle,
+  solveAngleMany, sortOsteotomies, type Osteotomy,
+} from '../src/imaging/deformity/osteotomy';
 
 const deg = Math.PI / 180;
 // Expected values below are worked out by hand from the points (the comment beside each), not by the kernel.
@@ -56,7 +63,7 @@ describe('the alignment of a leg', () => {
     assertClose(v.JLCA.value, Math.atan(2 / 40) / deg, 9); // lateral end lower: converging medially, positive
     assertClose(v.HKA.value, 0, 9); assertClose(v.MAD.value, 0, 9);
     assertClose(v.WBL.value, 50, 9); // x = 0 is halfway along the plateau
-    assertClose(v.femurLength.value, 400, 9); assertClose(v.tibiaLength.value, 400, 9); assertClose(v.limbLength.value, 800, 9);
+    assertClose(v.femurLength.value, 400, 9); assertClose(v.tibiaLength.value, 385, 9); assertClose(v.limbLength.value, 800, 9);
     assert.equal(v.MPTA.verdict, 'high');
     assert.equal(v.mLDFA.verdict, 'normal');
     assert.deepEqual(leg.swapped, []);
@@ -66,11 +73,47 @@ describe('the alignment of a leg', () => {
     const input = straight();
     input.points = { ...input.points, ankleCentre: [[40, 800]] };
     const v = measureLeg(input).values;
-    assertClose(v.HKA.value, Math.atan(40 / 400) / deg, 9); // 5.71° varus
-    assertClose(v.MAD.value, 40 * 400 / Math.hypot(40, 800), 9); // |H→A × H→K| / |H→A| = 19.98 mm medial
+    assertClose(v.HKA.value, Math.atan(40 / 385) / deg, 9); // 5.93° varus (two-point tibial axis from plateau midpoint y=415)
+    assertClose(v.MAD.value, 40 * 415 / Math.hypot(40, 800), 9); // |H→A × H→Kt| / |H→A| = 20.72 mm medial
     assert.equal(v.MAD.verdict, 'high');
-    // The tibial axis (40, 400) against the medial plateau (40, −2).
-    assertClose(v.MPTA.value, Math.acos((40 * 40 - 400 * 2) / (Math.hypot(40, 400) * Math.hypot(40, 2))) / deg, 9);
+    // The tibial axis (40, 385) against the medial plateau (40, −2).
+    assertClose(v.MPTA.value, Math.acos((40 * 40 - 385 * 2) / (Math.hypot(40, 385) * Math.hypot(40, 2))) / deg, 9);
+  });
+
+  it('supports two_point, plateau_midpoint and intercondylar_notch_top knee-centre conventions', () => {
+    const input = straight();
+    // Shift tibial plateau 6 mm lateral (-x) of the notch top (0, 400) so all three conventions diverge clearly.
+    input.points = {
+      ...input.points,
+      tibialPlateauMedial: [[14, 415]],
+      tibialPlateauLateral: [[-26, 415]],
+    };
+    const twoPoint = measureLeg({ ...input, kneeCentreConvention: 'two_point' });
+    const plateauMid = measureLeg({ ...input, kneeCentreConvention: 'plateau_midpoint' });
+    const notchTop = measureLeg({ ...input, kneeCentreConvention: 'intercondylar_notch_top' });
+
+    // two_point: femoral axis to notch (0, 400) -> mLDFA 90°; tibial axis from plateau mid (-6, 415) to (0, 800).
+    assert.deepEqual(twoPoint.knee, [0, 400]);
+    assert.deepEqual(twoPoint.tibialKnee, [-6, 415]);
+    assertClose(twoPoint.values.mLDFA.value, 90, 9);
+    assertClose(twoPoint.values.HKA.value, Math.atan(6 / 385) / deg, 9);
+    assertClose(twoPoint.values.MPTA.value, 90 - Math.atan(6 / 385) / deg, 9);
+    assertClose(twoPoint.values.MAD.value, 6, 9);
+
+    // plateau_midpoint: both axes meet at (-6, 415); lateral knee puts the femur in varus (mLDFA > 90°).
+    assert.deepEqual(plateauMid.knee, [-6, 415]);
+    assert.deepEqual(plateauMid.tibialKnee, [-6, 415]);
+    assertClose(plateauMid.values.mLDFA.value, 90 + Math.atan(6 / 415) / deg, 9);
+    assertClose(plateauMid.values.HKA.value, (Math.atan(6 / 415) + Math.atan(6 / 385)) / deg, 9);
+    assertClose(plateauMid.values.MPTA.value, twoPoint.values.MPTA.value!, 9);
+
+    // intercondylar_notch_top: both axes meet at (0, 400).
+    assert.deepEqual(notchTop.knee, [0, 400]);
+    assert.deepEqual(notchTop.tibialKnee, [0, 400]);
+    assertClose(notchTop.values.mLDFA.value, 90, 9);
+    assertClose(notchTop.values.HKA.value, 0, 9);
+    assertClose(notchTop.values.MPTA.value, 90, 9);
+    assertClose(notchTop.values.tibiaLength.value, 400, 9);
   });
 
   it('keeps every angle and its sign on a mirrored film, and for the left leg', () => {
@@ -160,9 +203,9 @@ describe('the malalignment test and the CORA', () => {
   });
 
   it('constructs the tibial CORA from the normal MPTA and LDTA', () => {
-    // A proximal axis at 87° to a level plateau runs 3° medial of straight down; past C = K + 100 (sin 3°, cos 3°) the
-    // shaft runs 1° medial, so the plafond, level, is at 89°. The CORA is C, and the bend 2°.
-    const K: Point = [0, 400], C: Point = [100 * Math.sin(3 * deg), 400 + 100 * Math.cos(3 * deg)];
+    // A proximal axis at 87° to a level plateau leaves the plateau midpoint T = (0, 410) at 3° medial of straight down;
+    // past C = T + 100 (sin 3°, cos 3°) the shaft runs 1° medial, so the plafond, level, is at 89°. The CORA is C, and the bend 2°.
+    const K: Point = [0, 400], T: Point = [0, 410], C: Point = [100 * Math.sin(3 * deg), T[1] + 100 * Math.cos(3 * deg)];
     const A: Point = [C[0] + 300 * Math.sin(1 * deg), C[1] + 300 * Math.cos(1 * deg)];
     const input: LegInput = { side: 'R', mmPerPixel: [1, 1], lateral: [-1, 0], points: {
       femoralHeadContour: [[-20, 0], [0, -20], [20, 0]], kneeCentre: [K], ankleCentre: [A],
@@ -206,8 +249,8 @@ describe('the malalignment test and the CORA', () => {
     const step = (points: LegInput['points']) => malalignmentTest(measureLeg({ ...input, points })).at(-1);
     const noAxis = { step: 'subluxation', result: 'unassessable', missing: { reason: 'axis' } };
     assert.deepEqual(step(joints), noAxis);
-    assert.deepEqual(step({ ...joints, kneeCentre: [[0, 400]], ankleCentre: [[0, 400]] }), noAxis);
-    assert.deepEqual(step({ ...joints, kneeCentre: [[0, 400]], ankleCentre: [[100, 400]] }),
+    assert.deepEqual(step({ ...joints, kneeCentre: [[0, 400]], ankleCentre: [[10, 415]] }), noAxis);
+    assert.deepEqual(step({ ...joints, kneeCentre: [[0, 400]], ankleCentre: [[100, 415]] }),
       { step: 'subluxation', result: 'unassessable', missing: { reason: 'parallel' } });
     assert.deepEqual(step({ ...joints, kneeCentre: [[0, 400]], ankleCentre: [[0, 800]] }),
       { step: 'subluxation', result: 'subluxed' });
@@ -252,8 +295,8 @@ describe('a simulated osteotomy', () => {
   };
   it('turns the distal fragment about the hinge and measures again', () => {
     const input = straight(), before = measureLeg(input), osteotomy = plan(input);
-    // The fragment: the cut carried 25 mm on each side, then down to 60 mm past the ankle.
-    assert.deepEqual(osteotomy.fragment, [[45, 500], [-45, 500], [-45, 860], [45, 860]]);
+    // The fragment: asymmetric lateral/medial soft-tissue margin across the cut, tracking down 120 mm past the ankle.
+    assert.deepEqual(osteotomy.fragment, [[44, 500], [-68, 500], [-64, 920], [35, 920]]);
     const result = simulate(input, before, osteotomy)!;
     // Valgus turns the ankle laterally (−x): about (−20, 500) by 10°, (20, 300) goes to (20 cos 10° − 300 sin 10°, ...).
     const ankle = result.leg.ankle!;
@@ -277,7 +320,7 @@ describe('a simulated osteotomy', () => {
 
   it('withholds a simulated correction when the bone runs along the film lateral', () => {
     const input = straight();
-    input.points = { ...input.points, ankleCentre: [[100, 400]] };
+    input.points = { ...input.points, ankleCentre: [[100, 415]] };
     assert.equal(simulate(input, measureLeg(input), plan(input, { shiftLateral: 5 })), null);
   });
 
@@ -349,7 +392,7 @@ describe('a simulated osteotomy', () => {
   // 87°), the distal one the rest of the bend the other way, and a level plafond at the normal LDTA. Built as in the
   // CORA test above.
   const bentTibia = (bend: number, spacing: readonly [number, number] = [1, 1]) => {
-    const K: Point = [0, 400], C: Point = [100 * Math.sin(3 * deg), 400 + 100 * Math.cos(3 * deg)];
+    const K: Point = [0, 400], T: Point = [0, 410], C: Point = [100 * Math.sin(3 * deg), T[1] + 100 * Math.cos(3 * deg)];
     const q: Point = [Math.sin((3 - bend) * deg), Math.cos((3 - bend) * deg)], A: Point = [C[0] + 300 * q[0], C[1] + 300 * q[1]];
     // The plafond at the normal LDTA (89°) to the distal axis, pointing laterally (−x).
     const turnBy = (v: Point, a: number): Point => [v[0] * Math.cos(a) - v[1] * Math.sin(a), v[0] * Math.sin(a) + v[1] * Math.cos(a)];
@@ -368,7 +411,7 @@ describe('a simulated osteotomy', () => {
       const turned = (sign: number) => turnBy(q, sign * degrees * deg);
       const sign = Math.abs(Math.atan2(turned(1)[0], turned(1)[1]) - 3 * deg) < 1e-9 ? 1 : -1;
       const arm = turnBy([A[0] - hinge[0], A[1] - hinge[1]], sign * degrees * deg), moved: Point = [hinge[0] + arm[0], hinge[1] + arm[1]];
-      return Math.abs((moved[0] - K[0]) * p[1] - (moved[1] - K[1]) * p[0]);
+      return Math.abs((moved[0] - T[0]) * p[1] - (moved[1] - T[1]) * p[0]);
     };
     const cutAt = (y: number): Pick<Osteotomy, 'cut'> => ({ cut: [[C[0] + 25, y], [C[0] - 25, y]] });
     // Across the bone towards the lateral cortex, and down it, from the CORA, in mm (the bisector is given on the image).
@@ -436,10 +479,257 @@ describe('a simulated osteotomy', () => {
   });
 });
 
+describe('multi-level osteotomies, joint solvers, polygon editing and CORA presets', () => {
+  const mkCut = (input: LegInput, bone: 'femur' | 'tibia', cut: [Point, Point], patch: Partial<Osteotomy> = {}): Osteotomy => {
+    const leg = measureLeg(input);
+    return {
+      bone, cut, hinge: cut[1], wedge: 'opening', degrees: 0, direction: 'valgus',
+      shiftLateral: 0, shiftDistal: 0, lengthen: 0, fragment: fragmentFor(cut, bone, leg, input.mmPerPixel)!, ...patch,
+    };
+  };
+
+  it('composes a double-level DFO + HTO proximally to distally regardless of array order', () => {
+    const input = straight(), before = measureLeg(input);
+    const femurCut = mkCut(input, 'femur', [[20, 300], [-20, 300]], { degrees: 6, direction: 'varus', shiftLateral: 3, shiftDistal: 2 });
+    const tibiaCut = mkCut(input, 'tibia', [[20, 500], [-20, 500]], { degrees: 9, direction: 'valgus', shiftLateral: -2, lengthen: 4 });
+    // Pass tibia first, femur second: simulation must still compose femur (proximal) then tibia (distal).
+    const sim = simulateMany(input, before, [tibiaCut, femurCut])!;
+    assert.deepEqual(sim.cuts.map(c => c.osteotomy.bone), ['femur', 'tibia']);
+    assert.deepEqual(sim.cuts.map(c => c.index), [1, 0]);
+    const [femSim, tibSim] = sim.cuts;
+    // Femoral head stays fixed; knee and plateau move by M_femur only; ankle moves by M_femur ∘ M_tibia.
+    assert.deepEqual(sim.leg.hip?.centre, before.hip?.centre);
+    const expectedKnee = moved(femSim.localMotion, before.knee!, input.mmPerPixel);
+    assertClose(sim.leg.knee![0], expectedKnee[0], 9);
+    assertClose(sim.leg.knee![1], expectedKnee[1], 9);
+    const expectedAnkle = moved(femSim.localMotion, moved(tibSim.localMotion, before.ankle!, input.mmPerPixel), input.mmPerPixel);
+    assertClose(sim.leg.ankle![0], expectedAnkle[0], 9);
+    assertClose(sim.leg.ankle![1], expectedAnkle[1], 9);
+    // Rigid knee joint moves as one: JLCA stays identical.
+    assertClose(sim.leg.values.JLCA.value, before.values.JLCA.value!, 9);
+    // With zero tibial shifts, proximal and distal sides of the tibial hinge meet identically at M_femur(hinge_tibia).
+    const noShiftTib = { ...tibiaCut, shiftLateral: 0, shiftDistal: 0, lengthen: 0 };
+    const connected = simulateMany(input, before, [femurCut, noShiftTib])!;
+    assertClose(connected.cuts[1].hingeMoved[0], connected.cuts[1].hingeAfter[0], 9);
+    assertClose(connected.cuts[1].hingeMoved[1], connected.cuts[1].hingeAfter[1], 9);
+    // Total rotation on distal tibia is the algebraic sum of both local rotations.
+    assertClose(connected.cuts[1].totalMotion.degrees, connected.cuts[0].localMotion.degrees + connected.cuts[1].localMotion.degrees, 9);
+  });
+
+  it('composes a bifocal tibial osteotomy (proximal + distal) accurately', () => {
+    const input = straight(), before = measureLeg(input);
+    const prox = mkCut(input, 'tibia', [[20, 480], [-20, 480]], { degrees: 5, direction: 'valgus' });
+    const dist = mkCut(input, 'tibia', [[18, 720], [-18, 720]], { degrees: 4, direction: 'varus' });
+    const sorted = sortOsteotomies([dist, prox], before, input.mmPerPixel);
+    assert.deepEqual(sorted.map(item => item.index), [1, 0]);
+    const sim = simulateMany(input, before, [dist, prox])!;
+    // Proximal tibial shaft (y=500) moves with proximal cut only; distal shaft (y=700) also with prox only; ankle (y=800) with both.
+    const movedProxShaft = sim.points.tibialShaftProximal![0];
+    const expectedProxShaft = moved(sim.cuts[0].totalMotion, input.points.tibialShaftProximal![0], input.mmPerPixel);
+    assertClose(movedProxShaft[0], expectedProxShaft[0], 9);
+    assertClose(movedProxShaft[1], expectedProxShaft[1], 9);
+    const movedAnkle = sim.points.ankleCentre![0];
+    const expectedAnkle = moved(sim.cuts[1].totalMotion, input.points.ankleCentre![0], input.mmPerPixel);
+    assertClose(movedAnkle[0], expectedAnkle[0], 9);
+    assertClose(movedAnkle[1], expectedAnkle[1], 9);
+  });
+
+  it('solves joint-specific targets (mLDFA, MPTA, LDTA) and chained double-level DFO + HTO corrections', () => {
+    // Combined varus femur (tilted condyles -> mLDFA ~93°) and varus tibia (ankle medial -> MPTA ~82°, high medial MAD).
+    const input = straight();
+    input.points = {
+      ...input.points,
+      femoralCondyleMedial: [[20, 408]], femoralCondyleLateral: [[-20, 412]], // mLDFA ≈ 95.7°
+      tibialPlateauMedial: [[20, 416]], tibialPlateauLateral: [[-20, 416]],
+      ankleCentre: [[60, 800]], plafondMedial: [[75, 805]], plafondLateral: [[45, 805]],
+    };
+    const before = measureLeg(input);
+    assert.ok(before.values.mLDFA.value! > 92);
+    assert.ok(before.values.MPTA.value! < 85);
+    const dfo = mkCut(input, 'femur', [[20, 320], [-20, 320]]);
+    const hto = mkCut(input, 'tibia', [[20, 500], [-20, 500]]);
+
+    // Step 1: Solve femoral cut alone to restore normal mLDFA = 87°.
+    const solvedFemur = solveAngleMany(input, before, [dfo, hto], 0, { kind: 'mLDFA', degrees: 87 })!;
+    const dfoSolved = { ...dfo, ...solvedFemur };
+    const afterDfo = simulateMany(input, before, [dfoSolved, hto])!;
+    assertClose(afterDfo.leg.values.mLDFA.value, 87, 5);
+
+    // Step 2: Keeping the femoral correction in place, solve tibial cut to Fujisawa WBL = 62.5%.
+    const solvedTibia = solveAngleMany(input, before, [dfoSolved, hto], 1, { kind: 'wbl', percent: 62.5 })!;
+    const htoSolved = { ...hto, ...solvedTibia };
+    const afterBoth = simulateMany(input, before, [dfoSolved, htoSolved])!;
+    assertClose(afterBoth.leg.values.mLDFA.value, 87, 5);
+    assertClose(afterBoth.leg.values.WBL.value, 62.5, 5);
+
+    // Also verify MPTA = 87° and LDTA = 89° direct solvers.
+    const solvedMpta = solveAngle(input, before, hto, { kind: 'MPTA', degrees: 87 })!;
+    assertClose(simulate(input, before, { ...hto, ...solvedMpta })!.leg.values.MPTA.value, 87, 5);
+    const distalCut = mkCut(input, 'tibia', [[18, 740], [-18, 740]]);
+    const solvedLdta = solveAngle(input, before, distalCut, { kind: 'LDTA', degrees: 89 })!;
+    assertClose(simulate(input, before, { ...distalCut, ...solvedLdta })!.leg.values.LDTA.value, 89, 5);
+  });
+
+  it('pre-places a Paley Rule 1 CORA-guided cut for opening and closing wedges across orientations', () => {
+    const K: Point = [0, 400], C: Point = [100 * Math.sin(3 * deg), 400 + 100 * Math.cos(3 * deg)];
+    const q: Point = [Math.sin(-7 * deg), Math.cos(-7 * deg)], A: Point = [C[0] + 300 * q[0], C[1] + 300 * q[1]];
+    const turnBy = (v: Point, a: number): Point => [v[0] * Math.cos(a) - v[1] * Math.sin(a), v[0] * Math.sin(a) + v[1] * Math.cos(a)];
+    const up: Point = [-q[0], -q[1]], L = [turnBy(up, 89 * deg), turnBy(up, -89 * deg)].find(v => v[0] < 0)!;
+    const input: LegInput = {
+      side: 'R', mmPerPixel: [0.3, 0.3], lateral: [-1, 0], points: {
+        femoralHeadContour: ([[-20, 0], [0, -20], [20, 0]] as Point[]).map(([x, y]) => [x / 0.3, y / 0.3]),
+        kneeCentre: [[K[0] / 0.3, K[1] / 0.3]], ankleCentre: [[A[0] / 0.3, A[1] / 0.3]],
+        tibialPlateauMedial: [[20 / 0.3, 410 / 0.3]], tibialPlateauLateral: [[-20 / 0.3, 410 / 0.3]],
+        plafondMedial: [[(A[0] - 15 * L[0]) / 0.3, (A[1] - 15 * L[1]) / 0.3]],
+        plafondLateral: [[(A[0] + 15 * L[0]) / 0.3, (A[1] + 15 * L[1]) / 0.3]],
+      },
+    };
+    const before = measureLeg(input), cora = coras(before, input.mmPerPixel, input.lateral).tibia!;
+    assertClose(cora.magnitude, 10, 5);
+    for (const wedge of ['opening', 'closing'] as const) {
+      const cut = coraCut(cora, before, input, wedge)!;
+      assert.equal(cut.bone, 'tibia');
+      assert.equal(cut.wedge, wedge);
+      assertClose(cut.degrees, 10, 1);
+      const rule = paleyRule(cut, cora, input.mmPerPixel)!;
+      assert.equal(rule.rule, 1);
+      assertClose(rule.offset, 0, 5);
+      assertClose(rule.translation, 0, 5);
+      const sim = simulate(input, before, cut)!;
+      assert.equal(sim.wedge, wedge);
+    }
+  });
+
+  it('inserts, removes, and simplifies bone-hugging fragment polygons safely', () => {
+    const poly: Point[] = [[40, 500], [-40, 500], [-40, 860], [40, 860]];
+    const inserted = insertFragmentVertex(poly, 0, [0, 495]);
+    assert.equal(inserted.length, 5);
+    assert.deepEqual(inserted[1], [0, 495]);
+    const removed = removeFragmentVertex(inserted, 1);
+    assert.deepEqual(removed, poly);
+    // Never drops below 3 vertices.
+    const tri: Point[] = [[0, 0], [10, 0], [5, 10]];
+    assert.equal(removeFragmentVertex(tri, 0).length, 3);
+    // Respects MAX_FRAGMENT_POINTS cap.
+    let capped = poly;
+    for (let i = 0; i < 40; i++) capped = insertFragmentVertex(capped, 0, [i, 500]);
+    assert.equal(capped.length, MAX_FRAGMENT_POINTS);
+    // Freehand bone lasso loop of 120 points simplifies cleanly within MAX_FRAGMENT_POINTS while keeping area.
+    const loop: Point[] = Array.from({ length: 120 }, (_, i) => {
+      const a = i / 120 * Math.PI * 2;
+      return [50 * Math.cos(a), 650 + 180 * Math.sin(a)];
+    });
+    const simplified = simplifyFragment(loop, 2)!;
+    assert.ok(simplified.length >= 4 && simplified.length <= MAX_FRAGMENT_POINTS);
+    assert.ok(polygonArea(simplified) > polygonArea(loop) * 0.9);
+    // Degenerate collinear stroke returns null.
+    assert.equal(simplifyFragment([[0, 0], [10, 0], [20, 0]], 1), null);
+  });
+
+  it('places the rotation handle on the moved segment and clears the knee joint line', () => {
+    const input = straight(), before = measureLeg(input);
+    const femurCut = mkCut(input, 'femur', [[20, 330], [-20, 330]], { degrees: 8, direction: 'valgus' });
+    const sim = simulateMany(input, before, [femurCut])!;
+    const handle = rotationHandlePoint(sim.cuts[0], before, input.mmPerPixel);
+    // Handle must stay well clear of the moved knee centre.
+    const distToKnee = Math.hypot(handle[0] - sim.leg.knee![0], handle[1] - sim.leg.knee![1]);
+    assert.ok(distToKnee >= 35, `Expected handle at least 35 mm from knee, got ${distToKnee.toFixed(1)}`);
+  });
+
+  it('never moves femoral landmarks with an oblique tibial cut and respects parent-cut containment', () => {
+    const input = straight(), before = measureLeg(input);
+    // Steeply oblique medial-to-lateral HTO whose infinite line rises above the lateral femoral condyle at x = -20.
+    const obliqueHto = mkCut(input, 'tibia', [[20, 480], [-20, 420]], { degrees: 12, direction: 'valgus' });
+    const sim = simulateMany(input, before, [obliqueHto])!;
+    // Every femoral landmark stays untouched by a tibial osteotomy.
+    assert.deepEqual(sim.points.femoralCondyleLateral, input.points.femoralCondyleLateral);
+    assert.deepEqual(sim.points.femoralCondyleMedial, input.points.femoralCondyleMedial);
+    assert.deepEqual(sim.points.greaterTrochanterTip, input.points.greaterTrochanterTip);
+    assert.deepEqual(sim.points.femoralShaftDistal, input.points.femoralShaftDistal);
+    // The ankle still moves distally with the HTO.
+    assert.notDeepEqual(sim.leg.ankle, before.ankle);
+  });
+
+  it('rejects off-bone, out-of-frame, or >45° CORAs in coraPlaceable and coraCut', () => {
+    const input = straight(), before = measureLeg(input);
+    const valid = {
+      bone: 'tibia' as const, point: [0, 520] as Point, level: 0.3, magnitude: 8.75,
+      bisector: [1, 0] as Point, proximal: { from: [0, 400] as Point, direction: [0, 1] as Point },
+      distal: { from: [0, 800] as Point, direction: [0, -1] as Point },
+    };
+    assert.equal(coraPlaceable(valid), true);
+    assert.equal(coraPlaceable(valid, [500, 1000]), true);
+    assert.equal(coraPlaceable({ ...valid, level: -0.2 }), false);
+    assert.equal(coraPlaceable({ ...valid, level: 1.3 }), false);
+    assert.equal(coraPlaceable({ ...valid, magnitude: 52 }), false);
+    assert.equal(coraPlaceable({ ...valid, point: [-50, 520] }, [500, 1000]), false);
+    assert.equal(coraCut({ ...valid, level: 1.5 }, before, input, 'opening'), null);
+    assert.equal(coraCut({ ...valid, magnitude: 50 }, before, input, 'opening'), null);
+    assert.equal(coraCut({ ...valid, point: [999, 520] }, before, input, 'opening', [500, 1000]), null);
+  });
+
+  it('recovers native fragment coordinates when inverting totalMotion after tracing in simulated view', () => {
+    const input = straight(), before = measureLeg(input);
+    const dfo = mkCut(input, 'femur', [[20, 320], [-20, 320]], { degrees: 7, direction: 'varus', shiftLateral: 4 });
+    const hto = mkCut(input, 'tibia', [[20, 500], [-20, 500]], { degrees: 10, direction: 'valgus', lengthen: 5 });
+    const sim = simulateMany(input, before, [dfo, hto])!;
+    const tibSim = sim.cuts[1];
+    const nativeOutline: Point[] = [[30, 500], [-30, 500], [-25, 820], [25, 820]];
+    const tracedOnMoved = nativeOutline.map(p => moved(tibSim.totalMotion, p, input.mmPerPixel));
+    const recovered = tracedOnMoved.map(p => moved(invertRigid(tibSim.totalMotion), p, input.mmPerPixel));
+    nativeOutline.forEach((want, i) => {
+      assertClose(recovered[i][0], want[0], 9);
+      assertClose(recovered[i][1], want[1], 9);
+    });
+  });
+
+  it('tracks the actual ankle on a varus femoral cutout and clips intercalary segments cleanly at the tibial cut', () => {
+    // Severe 10-deg varus right leg: hip at (0, 0), knee shifted laterally (-30, 400), ankle back medially (+30, 800).
+    const varusInput: LegInput = {
+      ...straight(),
+      points: {
+        ...straight().points,
+        kneeCentre: [[-30, 400]],
+        ankleCentre: [[30, 800]],
+      },
+    };
+    const leg = measureLeg(varusInput);
+    const femurFrag = fragmentFor([[-10, 350], [-50, 350]], 'femur', leg, [1, 1])!;
+    assert.equal(femurFrag.length, 4);
+    // Bottom edge midpoint must track near the actual ankle x = +30 (not slant laterally to -60 along the femur axis).
+    const bottomMidX = (femurFrag[2][0] + femurFrag[3][0]) / 2;
+    assert.ok(Math.abs(bottomMidX - 30) < 15, `Expected bottom cutout centred near ankle x=30, got ${bottomMidX.toFixed(1)}`);
+
+    // Clipping the femoral cutout at a tibial cut (y = 450) removes every vertex distal to y = 450.
+    const clipped = clipFragmentProximal(femurFrag, [[0, 450], [-40, 450]], [0, 1], [1, 1]);
+    assert.ok(clipped.length >= 4);
+    for (const [, y] of clipped) {
+      assert.ok(y <= 450.001, `Expected intercalary polygon vertex proximal to tibial cut y=450, got y=${y}`);
+    }
+  });
+});
+
 describe('plane helpers', () => {
   it('cross lines and turn directions', () => {
     assert.deepEqual(intersect([0, 0], [1, 0], [5, -5], [0, 1]), [5, 0]);
     assert.equal(intersect([0, 0], [1, 0], [0, 1], [2, 0]), null);
     assertClose(signedAngle([1, 0], [0, 1]), 90, 12);
+  });
+
+  it('composes and inverts rigid motions exactly', () => {
+    const a: Rigid = { pivot: [120, 340], degrees: 14.5, shift: [-8, 12] };
+    const b: Rigid = { pivot: [140, 620], degrees: -9.25, shift: [5, -4] };
+    const ab = composeRigid(a, b);
+    for (const p of [[0, 0], [120, 340], [140, 620], [200, 900], [-30, 500]] as Point[]) {
+      const want = applyRigid(a, applyRigid(b, p)), got = applyRigid(ab, p);
+      assertClose(got[0], want[0], 11); assertClose(got[1], want[1], 11);
+      const back = applyRigid(invertRigid(ab), got);
+      assertClose(back[0], p[0], 11); assertClose(back[1], p[1], 11);
+    }
+    assert.equal(isIdentityRigid(composeRigid(invertRigid(ab), ab)), true);
+    assert.equal(isIdentityRigid(ab), false);
+    const seg = pointToSegment([5, 4], [0, 0], [10, 0]);
+    assertClose(seg.t, 0.5, 12); assertClose(seg.distance, 4, 12); assert.deepEqual(seg.point, [5, 0]);
+    assert.equal(simplifyClosedPolygon([[0, 0], [10, 0], [10, 10], [0, 10]], 0.5, 8).length, 4);
   });
 });

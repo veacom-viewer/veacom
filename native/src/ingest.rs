@@ -294,8 +294,14 @@ fn laterality_code(obj: &InMemDicomObject, tag: Tag) -> Option<String> {
 }
 
 fn acquisition_metadata(obj: &InMemDicomObject, frame: usize) -> AcquisitionMetadata {
+    // PS3.3 C.8.13.5.1 (MR) and C.8.15.3.1 (CT): Enhanced multi-frame SOP classes carry per-frame FrameType.
     let mut image_type = frame_value(obj, frame, Tag(0x0018, 0x9226), |v| {
         nonempty_text(v, Tag(0x0008, 0x9007))
+    })
+    .or_else(|| {
+        frame_value(obj, frame, Tag(0x0018, 0x9329), |v| {
+            nonempty_text(v, Tag(0x0008, 0x9007))
+        })
     })
     .unwrap_or_else(|| text(obj, Tag(0x0008, 0x0008)));
     image_type.make_ascii_uppercase();
@@ -897,6 +903,16 @@ impl GroupKey {
         self.head.len() + self.temporal.len() + self.tail.len()
     }
 }
+
+/// The geometry's notes that say only that a series cannot be reconstructed into a volume.
+const RECONSTRUCTION_NOTES: [&str; 6] = [
+    "geometry.singleImage",
+    "geometry.mixedOrientation",
+    "geometry.mixedSpacing",
+    "geometry.irregular",
+    "geometry.noDisplacement",
+    "geometry.duplicatePlanes",
+];
 
 /// A series split by orientation only when each orientation is a stack of its own (VEAcom 1.x, series.py).
 const MIN_STACK_IMAGES: usize = 5;
@@ -1828,6 +1844,7 @@ fn read_ordinary(path: &Path, root: Option<&ImageRoot>) -> Result<Vec<(GroupKey,
         direction: [1., 0., 0., 0., 1., 0., 0., 0., 1.],
         window_center: 127.5,
         window_width: 255.,
+        voi_function: None,
         window_from_pixels: false,
         value_unit: "RGB".into(),
         suv_factor: None,
@@ -1889,6 +1906,7 @@ fn read_ordinary(path: &Path, root: Option<&ImageRoot>) -> Result<Vec<(GroupKey,
         activity: None,
         ordinary_image: true,
         jpeg_component_threads: 0,
+        raw_pixels: None,
         voi_lut: None,
         segmentation: None,
         phase_hints: Default::default(),
@@ -1961,9 +1979,12 @@ fn read_frames_budget(
     };
     budget.reserve_index(1, source.retained_bytes())?;
     budget.reserve_header(input.frames, input.metadata_bytes)?;
-    let obj = OpenFileOptions::new()
-        .read_until(Tag(0x7fe0, 0x0008))
-        .from_reader(header)?;
+    let obj = match input.fast_object {
+        Some(obj) => obj,
+        None => OpenFileOptions::new()
+            .read_until(Tag(0x7fe0, 0x0008))
+            .from_reader(header)?,
+    };
     if let Some(reference) = reference {
         ensure!(
             text(&obj, Tag(0x0008, 0x0016)) == reference.class
@@ -2220,7 +2241,7 @@ fn read_frames_budget(
         let window_width = frame_value(&obj, index, Tag(0x0028, 0x9132), |v| {
             first_number(v, Tag(0x0028, 0x1051))
         })
-        .filter(|n| *n >= 1. && !rescale_unread);
+        .filter(|n| *n > 0. && !rescale_unread);
         // A stored window's own curve; LINEAR, absent or unknown values keep the linear window.
         let voi_function = window_width
             .and_then(|_| {
@@ -2233,6 +2254,8 @@ fn read_frames_budget(
                 "LINEAR_EXACT" => Some("LINEAR_EXACT"),
                 _ => None,
             });
+        // PS3.3 C.11.2.1.2-3 allows widths below one for SIGMOID and LINEAR_EXACT.
+        let window_width = window_width.filter(|width| *width >= 1. || voi_function.is_some());
         let padding_is_nan = activity.is_some()
             || lut.is_some()
                 && padding_range(
@@ -2423,6 +2446,7 @@ fn read_frames_budget(
             direction: [1., 0., 0., 0., 1., 0., 0., 0., 1.],
             window_center: window_center.unwrap_or(default_window.0),
             window_width: window_width.unwrap_or(default_window.1),
+            voi_function: window_width.and(voi_function),
             value_unit,
             suv_factor: if suv_usable { suv_factor } else { None },
             sul_factor: suv.and_then(|factors| factors.lbm).filter(|_| suv_usable),
@@ -2517,6 +2541,49 @@ fn read_frames_budget(
         } else {
             shared_voi.clone()
         };
+        let raw_pixels = input.raw_pixels.and_then(|raw| {
+            let label_map =
+                segmentation.is_some() && info.photometric_interpretation == "PALETTE COLOR";
+            let scalar_photo = label_map
+                || matches!(
+                    info.photometric_interpretation.as_str(),
+                    "MONOCHROME1" | "MONOCHROME2"
+                );
+            if !scalar_photo
+                || activity.is_some()
+                || lut.is_some()
+                || padding_is_nan
+                || raw.samples != 1
+                || raw.rows as usize != rows
+                || raw.columns as usize != columns
+                || raw.frames as usize != frames
+                || (raw.big_endian
+                    && ((raw.bits_allocated == 16 && !raw.word_vr)
+                        || (raw.bits_allocated == 8 && raw.word_vr)))
+            {
+                return None;
+            }
+            let bytes_per_sample = usize::from(raw.bits_allocated / 8);
+            let frame_bytes = rows.checked_mul(columns)?.checked_mul(bytes_per_sample)?;
+            let frame_rel = (index as u64).checked_mul(frame_bytes as u64)?;
+            let frame_end_rel = frame_rel.checked_add(frame_bytes as u64)?;
+            if frame_end_rel > raw.length {
+                return None;
+            }
+            let offset = raw.offset.checked_add(frame_rel)?;
+            if offset.checked_add(frame_bytes as u64)? > source.len {
+                return None;
+            }
+            Some(crate::model::RawPixelLayout {
+                offset,
+                byte_len: frame_bytes,
+                bits_allocated: raw.bits_allocated as u8,
+                bits_stored: raw.bits_stored as u8,
+                high_bit: raw.high_bit as u8,
+                signed: raw.signed,
+                big_endian: raw.big_endian,
+            })
+        });
         let frame = Frame {
             source: source.clone(),
             index: index as u32,
@@ -2534,13 +2601,15 @@ fn read_frames_budget(
             activity: activity.clone(),
             ordinary_image: false,
             jpeg_component_threads,
+            raw_pixels,
             phase_hints: hints,
             voi_lut,
             segmentation: segmentation.clone(),
             metadata,
         };
-        let retained = crate::import_budget::serialized_size(&info)?
-            .checked_add(crate::import_budget::serialized_size(&frame.metadata)?)
+        let retained = info
+            .estimated_serialized_bytes()
+            .checked_add(frame.metadata.estimated_serialized_bytes())
             .and_then(|n| n.checked_mul(2))
             .and_then(|n| {
                 n.checked_add(
@@ -3681,10 +3750,16 @@ fn catalogue(
             // Manual window changes start from the LUT's own range rather than a modality default.
             (info.window_center, info.window_width) =
                 crate::modality_lut::voi_window(&info.voi_luts[index as usize]);
+            info.voi_function = None;
         }
         if let Some(first) = info.frame_metadata.first() {
             info.window_center = first.window_center.unwrap_or(info.window_center);
-            info.window_width = first.window_width.unwrap_or(info.window_width);
+            if let Some(width) = first.window_width {
+                info.window_width = width;
+                info.voi_function = first.voi_function;
+            } else {
+                info.voi_function = None;
+            }
             info.padding_range = first.padding_range.filter(|range| {
                 info.frame_metadata
                     .iter()
@@ -3692,8 +3767,17 @@ fn catalogue(
             });
         }
         let segmentation = info.segmentation.is_some();
-        // Masks are drawn over the image series they reference, never reconstructed.
-        info.can_reconstruct = geom.can_reconstruct && info.components == 1 && !segmentation;
+        // CT localizers are projections even when several have parallel planes (PS3.3 C.8.2.1.1.1).
+        let ct_localizer = info.modality == "CT"
+            && info
+                .acquisition
+                .image_type
+                .split('\\')
+                .nth(2)
+                .is_some_and(|value| value.trim().eq_ignore_ascii_case("LOCALIZER"));
+        // Masks are drawn over the image series they reference.
+        info.can_reconstruct =
+            geom.can_reconstruct && info.components == 1 && !segmentation && !ct_localizer;
         if !info.can_reconstruct {
             info.legacy_grid_ids.clear();
         }
@@ -3703,7 +3787,11 @@ fn catalogue(
         let planar =
             info.modality == "NM" && crate::gamma_camera::planar(&info.acquisition.image_type);
         if !segmentation && !pictures && !planar {
-            info.warnings.extend(geom.warnings.clone());
+            info.warnings.extend(
+                (geom.warnings.iter())
+                    .filter(|note| !(ct_localizer && RECONSTRUCTION_NOTES.contains(&note.code)))
+                    .cloned(),
+            );
         }
         let reference_spacing = frames.first().and_then(|f| f.geometry.pixel_spacing);
         info.spacing_known = reference_spacing.is_some_and(|reference| {
@@ -3770,6 +3858,7 @@ fn catalogue(
             if let Some((center, width)) = pixel_window(source, middle) {
                 source.info.window_center = center;
                 source.info.window_width = width;
+                source.info.voi_function = None;
                 source.info.window_from_pixels = true;
             }
         },
@@ -9806,6 +9895,27 @@ mod tests {
     }
 
     #[test]
+    fn fractional_window_widths_follow_the_stored_curve() {
+        for (curve, width, expected) in [
+            ("LINEAR_EXACT", "0.125", Some(0.125)),
+            ("SIGMOID", "0.005", Some(0.005)),
+            ("LINEAR", "0.125", None),
+            ("UNKNOWN", "0.125", None),
+            ("SIGMOID", "0", None),
+            ("LINEAR_EXACT", "-0.25", None),
+        ] {
+            let mut obj = scalar_image("MG", 100, 10, mammogram_pixels());
+            obj.put(ds(Tag(0x0028, 0x1050), "0.5"));
+            obj.put(ds(Tag(0x0028, 0x1051), width));
+            obj.put_str(Tag(0x0028, 0x1056), VR::CS, curve);
+            let (source, _dir) = import_object(obj);
+            let frame = &source.info.frame_metadata[0];
+            assert_eq!(frame.window_width, expected);
+            assert_eq!(frame.voi_function, expected.map(|_| curve));
+        }
+    }
+
+    #[test]
     fn a_stored_window_keeps_its_voi_lut_function() {
         // Top level: SIGMOID applies to the stored window.
         let mut obj = scalar_image("MG", 100, 10, mammogram_pixels());
@@ -9867,6 +9977,71 @@ mod tests {
     const AXIAL: &str = r"1\0\0\0\1\0";
     const CORONAL: &str = r"1\0\0\0\0\-1";
     const SAGITTAL: &str = r"0\1\0\0\0\-1";
+
+    #[test]
+    fn a_localizer_is_not_said_to_lack_a_stack_to_reconstruct_and_other_images_still_are() {
+        // Synthetic CT images of one series each, with this Image Type: the codes of their series' notes.
+        let notes = |slices: Vec<InMemDicomObject>, image_type: &str| {
+            let slices = slices
+                .into_iter()
+                .map(|mut slice| {
+                    slice.put_str(Tag(0x0008, 0x0060), VR::CS, "CT");
+                    slice.put_str(Tag(0x0008, 0x0008), VR::CS, image_type);
+                    slice
+                })
+                .collect();
+            let imported = import_dir(&write_slices(slices));
+            assert_eq!(imported.sources.len(), 1);
+            (imported.sources[0].info.warnings.iter())
+                .map(|note| note.code)
+                .collect::<Vec<_>>()
+        };
+        const LOCALIZER: &str = r"ORIGINAL\PRIMARY\LOCALIZER";
+        const AXIAL_TYPE: &str = r"ORIGINAL\PRIMARY\AXIAL";
+        // One localizer, and a localizer facing three ways: nothing said of a volume it was never to make.
+        assert!(!notes(vec![facing(1, CORONAL, 0.)], LOCALIZER).contains(&"geometry.singleImage"));
+        let three = vec![
+            facing(1, SAGITTAL, 0.),
+            facing(2, CORONAL, 0.),
+            facing(3, AXIAL, 0.),
+        ];
+        assert!(!notes(three, LOCALIZER).contains(&"geometry.mixedOrientation"));
+        // An image of another kind is still told.
+        assert!(notes(vec![facing(1, AXIAL, 0.)], AXIAL_TYPE).contains(&"geometry.singleImage"));
+        let three = vec![
+            facing(1, SAGITTAL, 0.),
+            facing(2, CORONAL, 0.),
+            facing(3, AXIAL, 0.),
+        ];
+        assert!(notes(three, AXIAL_TYPE).contains(&"geometry.mixedOrientation"));
+        // A localizer with no position is still said to have none.
+        let mut placeless = facing(1, CORONAL, 0.);
+        placeless.remove_element(Tag(0x0020, 0x0032));
+        assert!(notes(vec![placeless], LOCALIZER).contains(&"geometry.missingPosition"));
+    }
+
+    #[test]
+    fn parallel_ct_localizer_projections_do_not_make_a_reconstructable_stack() {
+        let scan = |kind: &str| {
+            let slices = (1..=3)
+                .map(|index| {
+                    let mut image = facing(index, AXIAL, index as f64 * 2.0);
+                    image.put_str(Tag(0x0008, 0x0016), VR::UI, "1.2.840.10008.5.1.4.1.1.2");
+                    image.put_str(Tag(0x0008, 0x0060), VR::CS, "CT");
+                    image.put_str(Tag(0x0008, 0x0008), VR::CS, kind);
+                    image
+                })
+                .collect();
+            let imported = import_dir(&write_slices(slices));
+            assert_eq!(imported.sources.len(), 1);
+            imported.sources[0].info.clone()
+        };
+        let scout = scan(r"ORIGINAL\PRIMARY\LOCALIZER");
+        assert_eq!(scout.dimensions[2], 3);
+        assert!(scout.spacing_known && scout.orientation_known);
+        assert!(!scout.can_reconstruct);
+        assert!(scan(r"ORIGINAL\PRIMARY\AXIAL").can_reconstruct);
+    }
 
     #[test]
     fn a_localizer_facing_three_ways_stays_one_series_in_the_scanners_order() {
@@ -10132,5 +10307,80 @@ mod tests {
         let mut names = vec!["img10", "img2", "IMG1", "img02", "a", "img"];
         names.sort_by(|a, b| natural_cmp(a, b));
         assert_eq!(names, ["a", "img", "IMG1", "img2", "img02", "img10"]);
+    }
+
+    #[test]
+    fn enhanced_ct_frame_type_sequence_detects_localizer_and_series_keeps_voi_function() {
+        // Three parallel Enhanced CT localizer frames via CTImageFrameTypeSequence (0018,9329):
+        // must not become a reconstructable stack, and frame 0's VOI function propagates to Series.
+        let mut obj = metadata_object(3);
+        obj.put_str(Tag(0x0008, 0x0060), VR::CS, "CT");
+        let per_frame = |z: &str, with_voi: bool| {
+            let mut ct_frame_type = InMemDicomObject::new_empty();
+            ct_frame_type.put_str(Tag(0x0008, 0x9007), VR::CS, "ORIGINAL\\PRIMARY\\LOCALIZER");
+            let mut item = InMemDicomObject::from_element_iter([
+                sequence(
+                    Tag(0x0020, 0x9113),
+                    vec![InMemDicomObject::from_element_iter([ds(
+                        Tag(0x0020, 0x0032),
+                        z,
+                    )])],
+                ),
+                sequence(Tag(0x0018, 0x9329), vec![ct_frame_type]),
+            ]);
+            if with_voi {
+                let mut frame_voi = InMemDicomObject::new_empty();
+                frame_voi.put(ds(Tag(0x0028, 0x1050), "0.5"));
+                frame_voi.put(ds(Tag(0x0028, 0x1051), "0.25"));
+                frame_voi.put_str(Tag(0x0028, 0x1056), VR::CS, "LINEAR_EXACT");
+                item.put(sequence(Tag(0x0028, 0x9132), vec![frame_voi]));
+            }
+            item
+        };
+        obj.put(sequence(
+            Tag(0x5200, 0x9230),
+            vec![
+                per_frame("0\\0\\0", true),
+                per_frame("0\\0\\2", false),
+                per_frame("0\\0\\4", false),
+            ],
+        ));
+        let (source, _dir) = import_object(obj);
+        assert!(!source.info.can_reconstruct);
+        assert_eq!(source.info.voi_function, Some("LINEAR_EXACT"));
+        assert_eq!(source.info.window_width, 0.25);
+        assert_eq!(
+            serde_json::to_value(&source.info).unwrap()["voiFunction"],
+            "LINEAR_EXACT"
+        );
+    }
+
+    #[test]
+    fn split_phases_clears_voi_function_when_phase_uses_pixel_window() {
+        // Phase 0 stores a SIGMOID window; phase 1 stores no window and falls back to a pixel-derived window.
+        // split_phases clones the Series struct from the base group, so phase 1 must clear voi_function.
+        let slices = multiphase(2, 2, |obj, phase| {
+            obj.put_str(Tag(0x0020, 0x0100), VR::IS, (phase + 1).to_string());
+            if phase == 0 {
+                obj.put(ds(Tag(0x0028, 0x1050), "100"));
+                obj.put(ds(Tag(0x0028, 0x1051), "200"));
+                obj.put_str(Tag(0x0028, 0x1056), VR::CS, "SIGMOID");
+            } else {
+                obj.put(DataElement::new(
+                    Tag(0x7fe0, 0x0010),
+                    VR::OW,
+                    PrimitiveValue::U16(vec![100, 300, 500, 900].into()),
+                ));
+            }
+        });
+        let dir = write_slices(slices);
+        let imported = import_dir(&dir);
+        let ordered = phase_order(&imported);
+        assert_eq!(ordered.len(), 2);
+        assert_eq!(ordered[0].info.voi_function, Some("SIGMOID"));
+        assert_eq!(ordered[0].info.window_center, 100.0);
+        assert_eq!(ordered[0].info.window_width, 200.0);
+        assert!(ordered[1].info.window_from_pixels);
+        assert_eq!(ordered[1].info.voi_function, None);
     }
 }

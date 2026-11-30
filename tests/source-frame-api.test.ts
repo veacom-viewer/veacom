@@ -49,3 +49,32 @@ it('rejects missing frame identity and truncated frame data', async () => {
   await assert.rejects(loadSourceFrame(series, 4), { message: /different source frame/ });
   await assert.rejects(loadSourceFrame(series, 4), { message: /Incomplete image/ });
 });
+
+it('forwards assembled volumes to measure only on the browser bridge', async () => {
+  const desktopMeasure = mock.fn(async (..._args: unknown[]) => ({ windowCenter: 40, windowWidth: 400 }));
+  stubGlobal('window', { veacom: {
+    getCoreState: async () => ({ status: 'ready', generation: 1, restartCount: 0 }),
+    onCoreState: () => () => {},
+    measure: desktopMeasure,
+  } });
+  const api1 = await loadApi();
+  const revSeries = { ...series, sourceRevision: 3 };
+  const volume = { series: revSeries, data: new Int16Array(32) };
+  const op = { kind: 'window' as const, automatic: true };
+  await api1.sampleSeries(revSeries, op, volume);
+  assert.equal(desktopMeasure.mock.calls.length, 1);
+  assert.equal(desktopMeasure.mock.calls[0].arguments.length, 4);
+
+  const webMeasure = mock.fn(async (..._args: unknown[]) => ({ windowCenter: 40, windowWidth: 400 }));
+  stubGlobal('window', { veacom: {
+    web: true,
+    getCoreState: async () => ({ status: 'ready', generation: 1, restartCount: 0 }),
+    onCoreState: () => () => {},
+    measure: webMeasure,
+  } });
+  const api2 = await loadApi();
+  await api2.sampleSeries(revSeries, op, volume);
+  assert.equal(webMeasure.mock.calls.length, 1);
+  assert.equal(webMeasure.mock.calls[0].arguments.length, 5);
+  assert.equal(webMeasure.mock.calls[0].arguments[4], volume);
+});

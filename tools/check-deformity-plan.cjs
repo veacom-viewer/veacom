@@ -458,7 +458,12 @@ async function checkStudy(study, mendeley, output, switches) {
     const unsure = async film => {
       const { status, run } = await suggest();
       assert.match(status, /not sure of this leg's hip, knee and ankle, so it suggests nothing/, film);
-      assert(Number.isFinite(run.peak) && run.peak < 0.02, `${film}: stage A's least peak ${run.peak} is under 0.02.`);
+      if (run.presence !== undefined) {
+        assert(Number.isFinite(run.presence) && Number.isFinite(run.peak) && (run.presence < 0.15 || run.peak < 0.005),
+          `${film}: stage A v3 presence ${run.presence} (or peak ${run.peak}) is below threshold.`);
+      } else {
+        assert(Number.isFinite(run.peak) && run.peak < 0.02, `${film}: stage A's least peak ${run.peak} is under 0.02.`);
+      }
       assert.equal(await panel.locator('.deformity-landmarks li[data-suggested]').count(), 0, `${film}: no suggested row.`);
       assert.equal(await page.locator('[data-testid="deformity-suggestions"] [data-suggestion]').count(), 0, `${film}: no suggestion drawn.`);
       assert.equal(await panel.locator('[data-action="deformity-suggest"]').isDisabled(), false, `${film}: Suggest can be pressed again.`);
@@ -505,10 +510,13 @@ async function checkStudy(study, mendeley, output, switches) {
       assert.deepEqual(await queue.locator('[data-action="label-film"] option').allTextContents(),
         ['1. film 1.dcm · plan saved', '2. film 2.dcm · no plan', '3. film 3.dcm · plan file not readable', '4. film 10.dcm · no plan']);
       assert.match(await queue.textContent(), /Film 2 of 4 · 1 with a plan/);
-      // Blind: no suggestion can be asked for.
+      // Blind: no suggestion, Auto-plan or Place at CORA can be used.
       await queue.locator('[data-action="label-suggestions"]', { hasText: 'Off' }).click();
       assert.equal(await panel.locator('[data-action="deformity-suggest"]').isDisabled(), true);
       assert.equal(await panel.locator('[data-action="deformity-suggest"]').getAttribute('data-tooltip'), 'Suggestions are off for this labelling run.');
+      assert.equal(await panel.getByTestId('deformity-autoplan').getAttribute('data-disabled'), 'true');
+      assert.equal(await panel.getByTestId('deformity-autoplan').getAttribute('data-tooltip'), 'Suggestions are off for this labelling run.');
+      assert.equal(await panel.locator('[data-action="deformity-autoplan-apply"]').count(), 0);
       await settle();
       await panel.locator('[data-landmark="kneeCentre"] [data-action="deformity-place"]').click();
       await click(knee); await landed('kneeCentre', knee);
@@ -518,6 +526,9 @@ async function checkStudy(study, mendeley, output, switches) {
       await settled(2);
       const written = JSON.parse(await fs.readFile(path.join(labelFolder, 'film 2.dcm.veacom-plan.json'), 'utf8'));
       assert.deepEqual(written.plans.map(item => item.side), ['R', 'L'], 'Film 2 had its plans before the legs were set.');
+      assert.match(written.openedAt, /^\d{4}-\d{2}-\d{2}T/, 'Label queue writes openedAt into the plan file.');
+      assert.equal(typeof written.activeSeconds, 'number', 'Label queue writes activeSeconds into the plan file.');
+      assert.ok(Number.isFinite(written.activeSeconds) && written.activeSeconds >= 0 && written.activeSeconds < 60);
       const kneeLabel = written.plans[0].landmarks.find(item => item.name === 'kneeCentre');
       assert.deepEqual([kneeLabel.confidence, kneeLabel.suggestionShown, kneeLabel.points[0].map(Math.round)], ['manual', false, knee.map(Math.round)]);
       assert.match(await queue.getByTestId('label-status').textContent(), /Saved film 2\.dcm\.veacom-plan\.json beside the film/);
@@ -576,7 +587,12 @@ async function checkStudy(study, mendeley, output, switches) {
     await panel.locator('[role="tab"]', { hasText: 'Left leg' }).click();
     const { status: suggested, run: suggestRun } = await suggest();
     assert.match(suggested, /Landmarks suggested: 14/);
-    assert(Number.isFinite(suggestRun.peak) && suggestRun.peak >= 0.02, `Mendeley 49_0: stage A's least peak ${suggestRun.peak} is 0.02 or more.`);
+    if (suggestRun.presence !== undefined) {
+      assert(Number.isFinite(suggestRun.presence) && suggestRun.presence >= 0.15 && Number.isFinite(suggestRun.peak) && suggestRun.peak >= 0.005,
+        `Mendeley 49_0: stage A v3 presence ${suggestRun.presence} >= 0.15 and peak ${suggestRun.peak} >= 0.005.`);
+    } else {
+      assert(Number.isFinite(suggestRun.peak) && suggestRun.peak >= 0.02, `Mendeley 49_0: stage A's least peak ${suggestRun.peak} is 0.02 or more.`);
+    }
     const rows = selector => panel.locator(`.deformity-landmarks li${selector}`).evaluateAll(items => items.map(item => item.dataset.landmark));
     const suggestedRows = () => rows('[data-suggested]');
     assert.deepEqual(await suggestedRows(), ['femoralHeadContour', 'greaterTrochanterTip', 'femoralShaftProximal', 'femoralShaftDistal', 'kneeCentre', 'femoralCondyleMedial',

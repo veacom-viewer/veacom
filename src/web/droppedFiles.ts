@@ -1,41 +1,9 @@
 import { HEAD_GROUP_SIZE, readHeads } from '../../web/file-heads.js';
-import { allowExternalDrop, externalDropEffect } from '../ui/fileDrop';
+import type { CapturedDrop } from './fileDropCapture';
 
 export interface SelectedFile { path: string; file: File }
 export type FileSource = SelectedFile | { path: string; entry: FileSystemFileEntry };
 export type ImportFiles = SelectedFile[] | { port: MessagePort; count: number };
-export interface CapturedDrop { files: File[]; entries: FileSystemEntry[] }
-
-/** Directory entries must be taken during the drop. Keep each early selection until the reader installs its handler. */
-export function watchFileDrops(target: Document) {
-  let pending: CapturedDrop[] | undefined = [];
-  let latest: CapturedDrop | null = null;
-  target.addEventListener('dragenter', allowExternalDrop, true);
-  target.addEventListener('dragover', allowExternalDrop, true);
-  target.addEventListener('drop', event => {
-    const transfer = event.dataTransfer, effect = externalDropEffect(transfer);
-    if (!transfer || !effect) return;
-    if (pending) event.preventDefault();
-    if (effect !== 'copy' || !transfer.files.length) return;
-    const drop = {
-      files: Array.from(transfer.files),
-      entries: Array.from(transfer.items, item => item.webkitGetAsEntry()).filter((entry): entry is FileSystemEntry => Boolean(entry)),
-    };
-    if (pending) pending.push(drop);
-    else latest = drop;
-  }, true);
-  return {
-    takePending() {
-      const early = pending ?? [];
-      pending = undefined;
-      target.removeEventListener('dragenter', allowExternalDrop, true);
-      target.removeEventListener('dragover', allowExternalDrop, true);
-      return early;
-    },
-    takeLatest() { const drop = latest; latest = null; return drop; },
-  };
-}
-
 function acquire(source: FileSource): Promise<SelectedFile> {
   if ('file' in source) return Promise.resolve(source);
   return new Promise((resolve, reject) => source.entry.file(file => resolve({ path: source.path, file }), reject));
@@ -68,19 +36,38 @@ export async function droppedFileGroups(files: File[], drop: CapturedDrop | null
   return files.map(file => [{ path: file.name, file }]);
 }
 
+const MAX_ACQUIRE_GROUPS = 4;
+
 /** Each group can reach the engine while the browser is still acquiring Files in another group. */
 export function importFileSources(sources: FileSource[]): ImportFiles {
   if (sources.every((source): source is SelectedFile => 'file' in source)) return sources;
   const { port1, port2 } = new MessageChannel();
-  const groups: Promise<void>[] = [];
-  for (let offset = 0; offset < sources.length; offset += HEAD_GROUP_SIZE) {
-    groups.push(Promise.all(sources.slice(offset, offset + HEAD_GROUP_SIZE).map(acquire)).then(files => {
-      port1.postMessage({ offset, files });
-    }));
-  }
-  void Promise.all(groups).catch(error => {
-    port1.postMessage({ error: error instanceof Error ? error.message : String(error) });
-  }).finally(() => port1.close());
+  let nextOffset = 0;
+  let stopped = false;
+  let failed: string | undefined;
+  const isDone = () => stopped || failed !== undefined;
+  port1.onmessage = () => { stopped = true; };
+  const worker = async (): Promise<void> => {
+    while (!isDone() && nextOffset < sources.length) {
+      const offset = nextOffset;
+      nextOffset += HEAD_GROUP_SIZE;
+      const batch = sources.slice(offset, offset + HEAD_GROUP_SIZE);
+      try {
+        const files = await Promise.all(batch.map(acquire));
+        if (isDone()) return;
+        port1.postMessage({ offset, files });
+      } catch (error) {
+        if (!isDone()) {
+          failed = error instanceof Error ? error.message : String(error);
+          port1.postMessage({ error: failed });
+        }
+        return;
+      }
+    }
+  };
+  const groupCount = Math.ceil(sources.length / HEAD_GROUP_SIZE);
+  const runners = Array.from({ length: Math.min(MAX_ACQUIRE_GROUPS, groupCount) }, () => worker());
+  void Promise.all(runners).finally(() => port1.close());
   return { port: port2, count: sources.length };
 }
 
@@ -110,5 +97,8 @@ export async function readImportFiles(source: ImportFiles, onFile?: (file: Selec
       if (error) throw error;
     }, register);
     return { files, heads };
-  } finally { port.close(); }
+  } finally {
+    try { port.postMessage({ stop: true }); } catch { /* Port may already be closed. */ }
+    port.close();
+  }
 }

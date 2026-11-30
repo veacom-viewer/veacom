@@ -4,16 +4,15 @@
 //
 // As on the desktop, a file choice becomes a one-time capability the page passes back to import, series carry the
 // engine generation they belong to, and a crashed engine is replaced by a fresh one with the next generation.
-import type { CoreState, DesktopBridge, ImportResult, Series, UpdateStatus } from '../model';
+import type { CoreState, DesktopBridge, ImportResult, LabelFolderBridge, Series, UpdateStatus, Volume } from '../model';
 import { coreErrorText, coreText } from '../i18n/core';
 import { t } from '../i18n';
 import { handOverPixels } from '../imaging/pixelHandoff';
 import type { EngineExport, EngineInfo, EnginePixels, EngineRequest } from './engine.worker';
-import { checkDecoderConfig, checkSample, mp4Header } from './mp4';
-import { zipStored, type ZipEntry } from './zip';
-import { cancelLandmarkModel, landmarkModel } from './landmarkModel';
-import { createLabelFolder, type FolderEntry } from './labelFolder';
-import { droppedFileGroups, importFileSources, watchFileDrops, type CapturedDrop, type FileSource, type SelectedFile } from './droppedFiles';
+import type { ZipEntry } from './zip';
+import type { FolderEntry } from './labelFolder';
+import { droppedFileGroups, importFileSources, type FileSource, type SelectedFile } from './droppedFiles';
+import { watchFileDrops, type CapturedDrop } from './fileDropCapture';
 
 type Request = EngineRequest extends infer R ? R extends { id: number } ? Omit<R, 'id'> : never : never;
 /** A request sent or waiting. `abandoned`: its caller gave up, so its answer is dropped. `cancelled`: Cancel set the
@@ -41,6 +40,41 @@ const RESTART_DELAYS_MS = [250, 1000];
 const REVIEW_PAGE = 12;
 /** How long the threads build's helpers may take to start before the engine runs on one thread instead. */
 const HELPER_START_MS = 15_000;
+/** Matches THREADS in engine.worker.ts so helper Workers pre-spawn in parallel with the engine Worker. */
+const HELPER_THREADS = Math.max(1, Math.min(4, Math.floor((navigator.hardwareConcurrency || 2) / 2))) - 1;
+const DEFAULT_WASM_CACHE_LIMIT = 256 * 1024 * 1024;
+
+let threadedWasmPromise: Promise<WebAssembly.Module> | null = null;
+async function compileThreadedWasm(): Promise<WebAssembly.Module> {
+  const response = await fetch(new URL('../../web/engine/pkg-threads/veacom_web_engine_bg.wasm', import.meta.url));
+  if (!response.ok) throw new Error(`failed to fetch Wasm: ${response.status}`);
+  if (typeof WebAssembly.compileStreaming === 'function' && response.headers.get('Content-Type')?.split(';')[0].trim() === 'application/wasm') {
+    return WebAssembly.compileStreaming(response);
+  }
+  return WebAssembly.compile(await response.arrayBuffer());
+}
+function loadThreadedWasm(): Promise<WebAssembly.Module> {
+  return (threadedWasmPromise ??= compileThreadedWasm().catch(error => {
+    threadedWasmPromise = null;
+    throw error;
+  }));
+}
+
+let mp4Module: Promise<typeof import('./mp4')> | null = null;
+const loadMp4 = () => (mp4Module ??= import('./mp4').catch(error => { mp4Module = null; throw error; }));
+let zipModule: Promise<typeof import('./zip')> | null = null;
+const loadZip = () => (zipModule ??= import('./zip').catch(error => { zipModule = null; throw error; }));
+let landmarkModule: Promise<typeof import('./landmarkModel')> | null = null;
+const loadLandmarkModel = () => (landmarkModule ??= import('./landmarkModel').catch(error => { landmarkModule = null; throw error; }));
+
+function pixelTypeOf(data: Volume['data']): string | null {
+  if (data instanceof Int16Array) return 'int16';
+  if (data instanceof Uint16Array) return 'uint16';
+  if (data instanceof Uint8Array) return 'uint8';
+  if (data instanceof Float32Array) return 'float32';
+  if (data instanceof Float64Array) return 'float64';
+  return null;
+}
 
 function storedLocale(): 'tr' | 'en' {
   try {
@@ -117,7 +151,8 @@ function download(name: string, data: Blob): void {
 }
 
 export function createWebBridge(): DesktopBridge {
-  const drops = watchFileDrops(document);
+  const drops = window.veacomFileDrops ?? watchFileDrops(document);
+  delete window.veacomFileDrops;
   let locale = storedLocale();
   let generation = 0, restartCount = 0, crashes = 0, requestId = 0, selectionNumber = 0;
   let worker: Worker | undefined;
@@ -129,6 +164,26 @@ export function createWebBridge(): DesktopBridge {
   const selections = new Map<string, Selection>();
   /** The current engine's series, including their revisions and the details shown for export review. */
   const openSeries = new Map<string, Series>();
+  // Mirrors Session::cache (LRU by decoded byte size) so whole-volume sample() seeds Wasm once per cached volume.
+  let wasmCacheLimit = DEFAULT_WASM_CACHE_LIMIT;
+  const wasmCached = new Map<string, { revision: number; bytes: number }>();
+  let wasmCachedBytes = 0;
+  function forgetWasmCached(seriesId: string): void {
+    const existing = wasmCached.get(seriesId);
+    if (!existing) return;
+    wasmCached.delete(seriesId);
+    wasmCachedBytes -= existing.bytes;
+  }
+  function markWasmCached(seriesId: string, revision: number, bytes: number): void {
+    if (bytes <= 0 || bytes > wasmCacheLimit) return;
+    forgetWasmCached(seriesId);
+    while (wasmCachedBytes + bytes > wasmCacheLimit && wasmCached.size) {
+      const oldest = wasmCached.keys().next().value!;
+      forgetWasmCached(oldest);
+    }
+    wasmCached.set(seriesId, { revision, bytes });
+    wasmCachedBytes += bytes;
+  }
   // The cancel flag the engine reads while it works: the bridge request id, or zero. Only a cross-origin
   // isolated page has shared memory. Elsewhere (a host without the site's headers) the single-thread engine runs and
   // cannot see a flag while it works, so a Cancel there replaces the engine once CANCEL_GRACE_MS have passed.
@@ -140,6 +195,9 @@ export function createWebBridge(): DesktopBridge {
   let exporting: { id: number; cancelled: boolean } | null = null;
   // The threads build's helper Workers and picture decoder, started here for the engine Worker (see startHelpers).
   let helpers: Worker[] = [];
+  // Pre-spawned Workers started alongside engine.worker.ts while the WASM module fetches and compiles, then claimed
+  // by startHelpers() or terminated if the engine falls back to single-thread mode.
+  let prewarmed: { helpers: Worker[]; picture: Worker; failed: string | null } | null = null;
 
   const publish = (next: CoreState) => { state = next; for (const listener of stateListeners) listener({ ...state }); };
   const setCancel = (value: number) => {
@@ -195,19 +253,39 @@ export function createWebBridge(): DesktopBridge {
   const releaseWhenDrained = () => { if (releaseWhenIdle && !pending.size) setTimeout(() => { if (releaseWhenIdle) releaseMemory(); }); };
 
   // Requests wait here and go to the engine one at a time, as it works through them in order. A slice for the screen
-  // (or a series' tags, or the list) goes ahead of whole series waiting before it: a series of 400 CT slices takes
-  // seconds to decode, a slice milliseconds, and the first image should not wait for the series.
+  // (or a series' tags, or the list) goes ahead of whole series waiting before it, and can preempt a chunked volume
+  // decode already in flight so interactive slice paging does not stall behind a multi-second volume load.
   let queue: { id: number; request: Request }[] = [];
-  let inFlight: number | null = null, dispatching = false;
+  let inFlight: number | null = null, inFlightQuick: number | null = null, dispatching = false;
+  let helperTimers = new Set<ReturnType<typeof setTimeout>>();
   const QUICK: ReadonlySet<string> = new Set(['frame', 'tags', 'list']);
+  const CATALOG_MUTATION: ReadonlySet<string> = new Set(['import', 'remove']);
+  function dispatchQuick(): void {
+    if (!worker || inFlightQuick !== null) return;
+    let index = -1;
+    for (let i = 0; i < queue.length; i++) {
+      const op = queue[i].request.op;
+      if (CATALOG_MUTATION.has(op)) break;
+      if (QUICK.has(op)) { index = i; break; }
+    }
+    if (index < 0) return;
+    const [next] = queue.splice(index, 1);
+    inFlightQuick = next.id;
+    worker.postMessage({ id: next.id, ...next.request });
+  }
   function dispatch(): void {
     dispatching = false;
-    if (!worker || inFlight !== null || !queue.length) return;
-    const first = queue.findIndex(item => item.request.op !== 'volume');
-    const [next] = queue.splice(first > 0 && QUICK.has(queue[first].request.op) ? first : 0, 1);
-    inFlight = next.id;
-    const source = next.request.op === 'import' ? next.request.files : undefined;
-    worker.postMessage({ id: next.id, ...next.request }, source && !Array.isArray(source) ? [source.port] : []);
+    if (!worker || !queue.length) return;
+    if (inFlight === null && inFlightQuick === null) {
+      const first = queue.findIndex(item => item.request.op !== 'volume');
+      const [next] = queue.splice(first > 0 && QUICK.has(queue[first].request.op) ? first : 0, 1);
+      inFlight = next.id;
+      const source = next.request.op === 'import' ? next.request.files : undefined;
+      worker.postMessage({ id: next.id, ...next.request }, source && !Array.isArray(source) ? [source.port] : []);
+      if (next.request.op === 'volume') dispatchQuick();
+      return;
+    }
+    if (inFlight !== null && pending.get(inFlight)?.op === 'volume') dispatchQuick();
   }
   // Requests made together (a series and its first slice) are sorted before the first one goes out.
   const dispatchSoon = () => { if (!dispatching) { dispatching = true; setTimeout(dispatch); } };
@@ -216,17 +294,46 @@ export function createWebBridge(): DesktopBridge {
   function stop(): void {
     worker?.terminate();
     worker = undefined;
+    for (const timer of helperTimers) clearTimeout(timer);
+    helperTimers.clear();
     for (const helper of helpers) helper.terminate();
     helpers = [];
-    queue = []; inFlight = null;
-    openSeries.clear(); clearTimeout(cancelTimer); cancelTimer = undefined; shared = null; setCancel(0);
+    prewarmed = null;
+    queue = []; inFlight = null; inFlightQuick = null;
+    openSeries.clear(); wasmCached.clear(); wasmCachedBytes = 0; wasmCacheLimit = DEFAULT_WASM_CACHE_LIMIT;
+    clearTimeout(cancelTimer); cancelTimer = undefined; shared = null; setCancel(0);
     progress = { running: false, stage: '', completed: 0, total: 0, cancelled: false };
+  }
+
+  function discardPrewarmed(): void {
+    const warm = prewarmed;
+    if (!warm) return;
+    prewarmed = null;
+    const drop = new Set<Worker>([...warm.helpers, warm.picture]);
+    for (const item of drop) item.terminate();
+    helpers = helpers.filter(item => !drop.has(item));
   }
 
   /** A fresh engine Worker, in place of the old one. */
   function spawn(): void {
     stop();
     const own = worker = new Worker(new URL('./engine.worker.ts', import.meta.url), { type: 'module' });
+    if (self.crossOriginIsolated) {
+      const preHelpers = Array.from({ length: HELPER_THREADS }, () => new Worker(new URL('./engine.helper.ts', import.meta.url), { type: 'module' }));
+      const prePicture = new Worker(new URL('./picture.worker.ts', import.meta.url), { type: 'module' });
+      const warm = { helpers: preHelpers, picture: prePicture, failed: null as string | null };
+      prewarmed = warm;
+      for (const item of [...preHelpers, prePicture]) {
+        helpers.push(item);
+        item.onerror = () => { warm.failed ??= 'a thread could not start'; };
+      }
+      void loadThreadedWasm().then(
+        module => { if (own === worker) own.postMessage({ startModule: module }); },
+        () => { if (own === worker) own.postMessage({ startModule: null }); },
+      );
+    } else {
+      own.postMessage({ startModule: null });
+    }
     own.onmessage = ({ data }) => {
       if (own !== worker) return;
       if (data.type === 'progress') {
@@ -234,10 +341,11 @@ export function createWebBridge(): DesktopBridge {
         return;
       }
       if (data.type === 'helpers') { startHelpers(own, data); return; }
-      if (data.id !== inFlight) return;
+      if (data.id !== inFlight && data.id !== inFlightQuick) return;
       const request = pending.get(data.id);
       if (!request) return;
-      inFlight = null;
+      if (data.id === inFlight) inFlight = null;
+      else inFlightQuick = null;
       pending.delete(data.id);
       releaseWhenDrained();
       if (request.cancelled) { clearTimeout(cancelTimer); cancelTimer = undefined; setCancel(0); }
@@ -256,6 +364,7 @@ export function createWebBridge(): DesktopBridge {
     own.onerror = () => { if (own === worker) crashed(); };
     void call<EngineInfo>({ op: 'init', ...(cancel ? { cancel: cancel.buffer as SharedArrayBuffer } : {}) }).then(info => {
       if (own !== worker) return;
+      if (prewarmed) discardPrewarmed();
       if (info.shared) shared = { cancel: new Int32Array(info.shared.buffer, info.shared.cancel, 1), progress: new Uint32Array(info.shared.buffer, info.shared.progress, 4) };
       // For the measurement tools (web/tools): how many threads decode.
       document.documentElement.dataset.engineThreads = String(info.threads);
@@ -268,12 +377,15 @@ export function createWebBridge(): DesktopBridge {
    * replaces the engine: an engine run waiting for that Worker would otherwise wait for ever, and its Worker could hear
    * nothing. */
   function startHelpers(engine: Worker, request: { module: WebAssembly.Module; memory: WebAssembly.Memory; count: number; port: MessagePort; files: MessagePort[] }): void {
+    const warm = engine === worker ? prewarmed : null;
+    if (warm) prewarmed = null;
     const started: Worker[] = [];
     let waiting = request.count + 1, settled = false;
     const settle = (error?: string) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      helperTimers.delete(timer);
       // Not started: the engine runs on one thread instead, without these.
       if (error) { for (const helper of started) helper.terminate(); helpers = helpers.filter(helper => !started.includes(helper)); }
       request.port.postMessage(error ? { ok: false, error } : { ok: true });
@@ -281,8 +393,15 @@ export function createWebBridge(): DesktopBridge {
     };
     const stopped = (error: string) => { if (!settled) settle(error); else if (engine === worker) crashed(); };
     const timer = setTimeout(() => settle('the threads did not start in time'), HELPER_START_MS);
+    helperTimers.add(timer);
+    if (warm?.failed) {
+      started.push(...warm.helpers, warm.picture);
+      settle(warm.failed);
+      return;
+    }
     const watch = (helper: Worker, files?: MessagePort) => {
-      started.push(helper); helpers.push(helper);
+      started.push(helper);
+      if (!helpers.includes(helper)) helpers.push(helper);
       helper.onmessage = ({ data }) => {
         if (data?.type === 'ready') { if (--waiting === 0) settle(); return; }
         if (data?.type === 'failed') {
@@ -293,8 +412,15 @@ export function createWebBridge(): DesktopBridge {
       helper.onerror = () => stopped('a thread could not start');
       helper.postMessage({ module: request.module, memory: request.memory, files }, files ? [files] : []);
     };
-    for (let index = 0; index < request.count; index++) watch(new Worker(new URL('./engine.helper.ts', import.meta.url), { type: 'module' }), request.files[index]);
-    watch(new Worker(new URL('./picture.worker.ts', import.meta.url), { type: 'module' }));
+    for (let index = 0; index < request.count; index++) {
+      watch(warm?.helpers[index] ?? new Worker(new URL('./engine.helper.ts', import.meta.url), { type: 'module' }), request.files[index]);
+    }
+    if (warm && warm.helpers.length > request.count) {
+      const surplus = new Set(warm.helpers.slice(request.count));
+      for (const item of surplus) item.terminate();
+      helpers = helpers.filter(item => !surplus.has(item));
+    }
+    watch(warm?.picture ?? new Worker(new URL('./picture.worker.ts', import.meta.url), { type: 'module' }));
   }
 
   function call<T>(request: Request, { busy = false, signal, onQueued }: CallOptions = {}): Promise<T> {
@@ -374,7 +500,10 @@ export function createWebBridge(): DesktopBridge {
 
   function catalog(result: ImportResult): ImportResult {
     const series = result.series.map(item => ({ ...item, engineGeneration: generation }) as Series);
-    for (const item of series) openSeries.set(item.id, item);
+    for (const item of series) {
+      if (openSeries.get(item.id)?.sourceRevision !== item.sourceRevision) forgetWasmCached(item.id);
+      openSeries.set(item.id, item);
+    }
     return { ...result, series };
   }
 
@@ -452,15 +581,47 @@ export function createWebBridge(): DesktopBridge {
 
     async openPaths(kind) { return remember(await chooseFiles(kind)); },
     // A folder to label, read and written where the browser lets the page write into it (src/web/labelFolder.ts).
-    labelFolder: createLabelFolder({
-      pick: writablePicker ? () => writablePicker.call(window, { mode: 'readwrite', id: 'veacom-label' }) : undefined,
-      chooseFiles: async () => (await chooseFiles('folder')).flat().map(item => item.file),
-      importFile: async file => remember([[{ path: file.name, file }]]),
-      download: (name, text) => download(name, new Blob([text], { type: 'application/json' })),
-      refused: { invalid: () => t('label.invalidPlan'), changed: () => t('label.planChanged'), notAPlan: () => t('label.notAPlan'), expired: () => t('label.expired') },
-    }),
+    labelFolder: (() => {
+      let inner: Promise<LabelFolderBridge> | null = null;
+      const pendingPicks: Promise<FolderEntry>[] = [];
+      const pendingChoices: Promise<SelectedFile[][]>[] = [];
+      const load = () => (inner ??= import('./labelFolder').then(({ createLabelFolder }) => createLabelFolder({
+        pick: writablePicker ? () => pendingPicks.shift() ?? writablePicker.call(window, { mode: 'readwrite', id: 'veacom-label' }) : undefined,
+        chooseFiles: async () => (await (pendingChoices.shift() ?? chooseFiles('folder'))).flat().map(item => item.file),
+        importFile: async file => remember([[{ path: file.name, file }]]),
+        download: (name, text) => download(name, new Blob([text], { type: 'application/json' })),
+        refused: { invalid: () => t('label.invalidPlan'), changed: () => t('label.planChanged'), notAPlan: () => t('label.notAPlan'), expired: () => t('label.expired') },
+      })).catch(error => { inner = null; throw error; }));
+      return {
+        async open() {
+          // Start the browser folder picker synchronously before awaiting the module import so transient user activation stays valid.
+          let pendingPick: Promise<FolderEntry> | undefined;
+          let pendingChoice: Promise<SelectedFile[][]> | undefined;
+          if (writablePicker) {
+            pendingPick = writablePicker.call(window, { mode: 'readwrite', id: 'veacom-label' });
+            pendingPick.catch(() => {});
+            pendingPicks.push(pendingPick);
+          } else {
+            pendingChoice = chooseFiles('folder');
+            pendingChoice.catch(() => {});
+            pendingChoices.push(pendingChoice);
+          }
+          try {
+            const folder = await load();
+            return await folder.open();
+          } catch (error) {
+            if (pendingPick) { const i = pendingPicks.indexOf(pendingPick); if (i >= 0) pendingPicks.splice(i, 1); }
+            if (pendingChoice) { const i = pendingChoices.indexOf(pendingChoice); if (i >= 0) pendingChoices.splice(i, 1); }
+            throw error;
+          }
+        },
+        film: (token, index) => (inner ? inner.then(folder => folder.film(token, index)) : Promise.reject(new Error(t('label.expired')))),
+        write: (token, index, text) => (inner ? inner.then(folder => folder.write(token, index, text)) : Promise.reject(new Error(t('label.expired')))),
+      } satisfies LabelFolderBridge;
+    })(),
     importFiles: files => droppedPaths(files, drops.takeLatest()),
     takePendingFileDrops: () => drops.takePending().map(drop => () => droppedPaths(drop.files, drop)),
+    discardPendingDrop: () => { drops.takeLatest(); },
     async importSelected(capabilities) {
       const chosen = capabilities.map(token => selections.get(token));
       if (!chosen.length || chosen.some(selection => !selection)) throw new Error('This file selection is invalid or expired. Choose it again.');
@@ -493,17 +654,36 @@ export function createWebBridge(): DesktopBridge {
       return call({ op: 'tags', seriesId, ...(revision === undefined ? {} : { revision }), ...(frame === undefined ? {} : { frame }) });
     },
     // A region's statistics or a window from the source pixels (imaging/nativeMeasurements.ts).
-    async measure(seriesId, requestGeneration, revision, operation) {
+    async measure(seriesId, requestGeneration, revision, operation, volume) {
       requireGeneration(requestGeneration);
-      return call({ op: 'sample', seriesId, revision, operation: JSON.stringify(operation) });
+      const cachedEntry = wasmCached.get(seriesId);
+      const alreadyCached = cachedEntry?.revision === revision;
+      const pixelType = volume && volume.sourceFrameIndex === undefined ? pixelTypeOf(volume.data) : null;
+      const shouldSeed = !alreadyCached && operation.frame === undefined && Boolean(volume && pixelType)
+        && volume!.series.id === seriesId && volume!.series.sourceRevision === revision
+        && volume!.data.byteLength <= wasmCacheLimit;
+      const seed = shouldSeed
+        ? {
+          bytes: new Uint8Array(volume!.data.buffer, volume!.data.byteOffset, volume!.data.byteLength),
+          pixelType: pixelType!,
+          catalogRevision: volume!.series.catalogRevision,
+        }
+        : undefined;
+      const result = await call({ op: 'sample', seriesId, revision, operation: JSON.stringify(operation), ...(seed ? { seed } : {}) });
+      if (requestGeneration === generation && operation.frame === undefined) {
+        if (seed) markWasmCached(seriesId, revision, volume!.data.byteLength);
+        else if (cachedEntry?.revision === revision) markWasmCached(seriesId, revision, cachedEntry.bytes);
+      }
+      return result;
     },
     async removeSeries(ids, requestGeneration) {
       requireGeneration(requestGeneration);
       const mine = [...new Set(ids)].filter(id => openSeries.has(id));
       if (!mine.length) return { removed: 0 };
       const result = await call<{ removed: number; remaining: number }>({ op: 'remove', ids: mine });
-      for (const id of mine) openSeries.delete(id);
-      if (result.remaining === 0 && requestGeneration === generation) releaseMemory();
+      if (requestGeneration !== generation) return result;
+      for (const id of mine) { openSeries.delete(id); forgetWasmCached(id); }
+      if (result.remaining === 0) releaseMemory();
       return result;
     },
     getPixels: () => Promise.reject(new Error('The browser build hands pixels over with fetchPixels.')),
@@ -515,6 +695,12 @@ export function createWebBridge(): DesktopBridge {
         ? call<EnginePixels>({ op: 'volume', seriesId, revision }, { busy: true, signal })
         : call<EnginePixels>({ op: 'frame', seriesId, index, revision }, { signal }));
       performance.mark(index === undefined ? 'veacom:volume-done' : 'veacom:frame-done');
+      if (index === undefined && requestGeneration === generation) {
+        if (pixels.cacheLimit !== undefined) wasmCacheLimit = pixels.cacheLimit;
+        const sourceRevision = openSeries.get(seriesId)?.sourceRevision;
+        if (pixels.cached && sourceRevision !== undefined) markWasmCached(seriesId, sourceRevision, pixels.bytes.byteLength);
+        else forgetWasmCached(seriesId);
+      }
       const headers = new Headers({
         'Content-Type': 'application/octet-stream', 'Content-Length': String(pixels.bytes.byteLength),
         'X-Pixel-Type': pixels.pixelType, 'X-Components': String(pixels.components),
@@ -531,8 +717,8 @@ export function createWebBridge(): DesktopBridge {
 
     openExternal: async url => { window.open(url, '_blank', 'noopener,noreferrer'); },
     async saveFile(suggestedName, data) { download(suggestedName, new Blob([data])); return suggestedName; },
-    landmarkModel: (part, onProgress) => landmarkModel(part, onProgress),
-    async cancelLandmarkModel() { cancelLandmarkModel(); },
+    landmarkModel: (part, onProgress) => loadLandmarkModel().then(module => module.landmarkModel(part, onProgress)),
+    async cancelLandmarkModel() { if (landmarkModule) await landmarkModule.then(module => module.cancelLandmarkModel(), () => {}); },
     copyText: text => navigator.clipboard.writeText(text),
 
     // Exports end in the browser's downloads: DICOM (with a DICOMDIR when asked) and pictures as one ZIP, video as MP4.
@@ -545,13 +731,16 @@ export function createWebBridge(): DesktopBridge {
       if (full && !reviewPixels(ids, options.frame)) return null;
       const reviewed = full ? Object.fromEntries(ids.flatMap(id => { const revision = openSeries.get(id)?.catalogRevision; return revision === undefined ? [] : [[id, revision]]; })) : {};
       const job = { id: 0, cancelled: false };
+      const isCancelled = () => job.cancelled;
       exporting = job;
       try {
+        const { zipStored } = await loadZip();
+        if (isCancelled()) throw new Error(t('export.cancelled'));
         const exported = await call<EngineExport>({ op: 'export', ids, ...(options.frame === undefined ? {} : { frame: options.frame }),
           options: { anonymize: options.anonymize, full: Boolean(options.full), dicomdir: options.dicomdir, decompress: Boolean(options.decompress) }, reviewed },
           { onQueued: id => { job.id = id; } });
         // Cancelled as the engine finished: nothing is downloaded, as a cancelled desktop export leaves nothing behind.
-        if (job.cancelled) throw new Error(t('export.cancelled'));
+        if (isCancelled()) throw new Error(t('export.cancelled'));
         const name = `${exported.result.directory.split('/').pop() || 'VEACOM'}.zip`;
         download(name, zipStored(exported.files));
         return { ...exported.result, directory: name };
@@ -570,6 +759,7 @@ export function createWebBridge(): DesktopBridge {
     async beginImages(suggestedName) {
       const id = crypto.randomUUID();
       pictures.set(id, { name: `${safeName(suggestedName)}.zip`, files: [] });
+      void loadZip().catch(() => {});
       return { id, directory: `${safeName(suggestedName)}.zip` };
     },
     async appendImage(id, name, data) {
@@ -579,8 +769,13 @@ export function createWebBridge(): DesktopBridge {
     },
     async finishImages(id) {
       const job = pictures.get(id);
+      if (!job?.files.length) {
+        pictures.delete(id);
+        throw new Error(t('video.noFrames'));
+      }
+      const { zipStored } = await loadZip();
+      if (pictures.get(id) !== job) throw new Error(t('export.cancelled'));
       pictures.delete(id);
-      if (!job?.files.length) throw new Error(t('video.noFrames'));
       download(job.name, zipStored(job.files));
       return job.name;
     },
@@ -595,12 +790,14 @@ export function createWebBridge(): DesktopBridge {
       const job = videos.get(id);
       if (!job) throw new Error(t('video.inactive'));
       if (!Number.isInteger(width) || !Number.isInteger(height) || width < 2 || height < 2 || width * height > 36_000_000) throw new Error('Invalid video size.');
+      const { checkDecoderConfig } = await loadMp4();
       job.config = { width, height, config: checkDecoderConfig(description) };
     },
     async appendVideo(id, sample, key) {
       const job = videos.get(id);
       if (!job?.config) throw new Error(t('video.inactive'));
       if (!job.sizes.length && !key) throw new Error('A video must start with a key frame.');
+      const { checkSample } = await loadMp4();
       const bytes = checkSample(sample);
       if (key) job.keyFrames.push(job.sizes.length);
       job.samples.push(bytes); job.sizes.push(bytes.length);
@@ -609,6 +806,7 @@ export function createWebBridge(): DesktopBridge {
       const job = videos.get(id);
       videos.delete(id);
       if (!job?.config || !job.sizes.length) throw new Error(t('video.noFrames'));
+      const { mp4Header } = await loadMp4();
       const header = mp4Header({ ...job.config, fps: job.fps, sizes: job.sizes, keyFrames: job.keyFrames });
       download(job.name, new Blob([header, ...job.samples], { type: 'video/mp4' }));
       return job.name;

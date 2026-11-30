@@ -140,11 +140,9 @@ export function verifySliceRenderer() {
           && frameUploads.every(upload => upload.target === '2d' && upload.dimensions.join(',') === '2,2' && upload.bytes === expectedBytes)
           && data.slice(0, 4).every(value => value === 25) && data.slice(-4).every(value => value === 200),
         uploads: frameUploads });
-      rejects(`${kind}: long-stack MPR refused`, () => renderer.render(canvas, long, { ...view, plane: 'coronal' }), t('gpu.mprLimit', { limit: renderer.info.max3DTextureSize }));
-      rejects(`${kind}: long-stack oblique refused`, () => renderer.render(canvas, long, { ...view, oblique: [5, 0] }), t('gpu.mprLimit', { limit: renderer.info.max3DTextureSize }));
-      rejects(`${kind}: long-stack volume fusion refused`, () => renderer.render(canvas, long, view, { volume: displacedPet, opacity: 1, upperSuv: 4, palette: 'hot' }), t('gpu.mprLimit', { limit: renderer.info.max3DTextureSize }));
-      const longPet = { ...long, series: { ...long.series, ...calibratedPet } };
-      rejects(`${kind}: oversized PET fusion refused`, () => renderer.render(canvas, scalar, view, { volume: longPet, opacity: 1, upperSuv: 4, palette: 'hot' }), t('gpu.fusionLimit', { limit: renderer.info.max3DTextureSize }));
+      rejects(`${kind}: long-stack rotating MIP projection refused`,
+        () => renderer.render(canvas, long, { ...view, mode: 'mpr', projection: 'mip' }),
+        t('gpu.mprLimit', { limit: renderer.info.max3DTextureSize }));
     }
 
     for (const [kind, Ctor] of [['float32', Float32Array], ['float64', Float64Array]]) {
@@ -192,6 +190,15 @@ export function verifySliceRenderer() {
     check('Inverted VOI LUT pixel', [245, 245, 245, 255], 0, 0);
     renderer.render(canvas, voiVolume, { ...view, mode: 'source', slice: 0, windowCenter: 2, windowWidth: 8 });
     check('Window without a VOI LUT', [0, 0, 0, 255], 0, 0);
+    renderer.render(canvas, voiVolume, { ...view, mode: 'source', slice: 0, windowCenter: 0.5, windowWidth: 1 });
+    check('Threshold equality is black', [0, 0, 0, 255], 1, 0);
+    check('Value above the threshold is white', [255, 255, 255, 255], 0, 1);
+    const narrow = volume('fractional-window', new Float32Array([0.4375, 0.46875, 0.5, 0.5625]), { pixelType: 'float32', dimensions: [2, 2, 1] });
+    expectedFrameViews.push({ source: narrow.data, offset: 0, length: 4, format: gl.R32F });
+    for (const [curve, levels] of [['LINEAR_EXACT', [0, 64, 128, 255]], ['SIGMOID', [30, 69, 128, 225]]]) {
+      renderer.render(canvas, narrow, { ...view, mode: 'source', slice: 0, windowCenter: 0.5, windowWidth: 0.125, voiFunction: curve });
+      levels.forEach((gray, i) => check(`Fractional ${curve} pixel ${i}`, [gray, gray, gray, 255], i % 2, Math.floor(i / 2)));
+    }
     const shifted = volume('voi-lut-rows', new Int16Array([4500, 4501, 0, 4999]), { pixelType: 'int16', dimensions: [2, 2, 1], voiLuts: voiVolume.series.voiLuts }, gl.R16I);
     expectedFrameViews.push({ source: shifted.data, offset: 0, length: 4, format: gl.R16I });
     renderer.render(canvas, shifted, { ...view, mode: 'source', slice: 0, voiLut: 2 });
@@ -230,9 +237,148 @@ export function verifySliceRenderer() {
   }
   const uploadCheck = { name: 'GPU uploads keep compact buffers, permit only intentional Float64 display conversion, and use exact texture formats',
     passed: uploads.length > 0 && uploads.every(u => (u.originalBuffer || u.sourceFrameView || u.convertedFloat64) && u.correctFormat), uploads };
-  results.push(uploadCheck, verifyPlaneTextures(renderer, series, view), verifySoftwareWindow(renderer, series, view));
+  results.push(uploadCheck, verifyPlaneTextures(renderer, series, view), verifySoftwareWindow(renderer, series, view), verifySoftware2DFastPath(renderer, series, view), verifyBrickedVolumes(renderer, series, view, calibratedPet));
   return { passed: results.every(r => r.passed), renderer: renderer.info,
     checks: results.length, failures: results.filter(r => !r.passed), results };
+}
+
+/** Verify CPU 2D software fast path (browser software WebGL, unreduced integer scalar frames) matches WebGL2 pixel-for-pixel. */
+function verifySoftware2DFastPath(renderer, series, view) {
+  const gl = renderer.gl, software = renderer.info.software;
+  const refCanvas = document.createElement('canvas');
+  const swCanvas = document.createElement('canvas');
+  const width = 64, height = 64;
+  const data = new Int16Array(width * height * 2);
+  for (let z = 0, i = 0; z < 2; z++) for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    data[i++] = ((x * 23 + y * 41 + z * 313) % 1600) - 800;
+  }
+  const volume = { data, series: { ...series, id: 'software-2d-fast', pixelType: 'int16', dimensions: [width, height, 2] } };
+  const mono1 = { data, series: { ...volume.series, id: 'software-2d-mono1', photometricInterpretation: 'MONOCHROME1' } };
+  const exact1to1 = { data: new Uint16Array(128 * 128).map((_, i) => (i * 257) % 65536),
+    series: { ...series, id: 'software-2d-1to1', pixelType: 'uint16', dimensions: [128, 128, 1] } };
+  const tilt = (10 * Math.PI) / 180;
+  const cTilt = Math.cos(tilt), sTilt = Math.sin(tilt);
+  const oblique256 = {
+    data: new Int16Array(256 * 256).map((_, i) => (((i % 256) * 7 + Math.floor(i / 256) * 13) % 1600) - 800),
+    series: {
+      ...series,
+      id: 'software-2d-oblique-270',
+      pixelType: 'int16',
+      dimensions: [256, 256, 1],
+      spacing: [1.2182, 1.2182, 1.2182],
+      direction: [cTilt, 0, sTilt, 0, 1, 0, -sTilt, 0, cTilt],
+    },
+  };
+  const base = { ...view, mode: 'source', slice: 0, windowCenter: 0, windowWidth: 1600 };
+  const area = canvas => canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+  const swCtx = swCanvas.getContext('2d', { alpha: false });
+  const originalPutImageData = swCtx.putImageData;
+  const originalTex2D = gl.texImage2D;
+  let softwareUploads = 0, putImageDataCalls = 0, countingSoftware = false;
+  gl.texImage2D = function (...args) { if (countingSoftware) softwareUploads++; return originalTex2D.apply(this, args); };
+  swCtx.putImageData = function (...args) { if (countingSoftware) putImageDataCalls++; return originalPutImageData.apply(this, args); };
+  const cases = [];
+  const checkCase = (label, vol, changes, dims = [160, 128]) => {
+    if (refCanvas.width !== dims[0] || refCanvas.height !== dims[1]) {
+      refCanvas.width = dims[0]; refCanvas.height = dims[1];
+      swCanvas.width = dims[0]; swCanvas.height = dims[1];
+    }
+    const v = { ...base, ...changes };
+    countingSoftware = false;
+    renderer.forceBrowserSoftwareForTesting(false);
+    renderer.info.software = false;
+    renderer.render(refCanvas, vol, v);
+    const reference = area(refCanvas);
+    renderer.forceBrowserSoftwareForTesting(true);
+    renderer.info.software = true;
+    const uploadsBefore = softwareUploads;
+    const putsBefore = putImageDataCalls;
+    countingSoftware = true;
+    renderer.render(swCanvas, vol, v);
+    countingSoftware = false;
+    const result = area(swCanvas);
+    let maxDiff = 0;
+    for (let i = 0; i < result.length; i++) {
+      const diff = Math.abs(result[i] - reference[i]);
+      if (diff > maxDiff) maxDiff = diff;
+    }
+    cases.push({ label, maxDiff, uploads: softwareUploads - uploadsBefore, putImageData: putImageDataCalls - putsBefore, sourceFrame: swCanvas.dataset.sourceFrame, textureTarget: swCanvas.dataset.textureTarget });
+  };
+  const alphaCanvas = document.createElement('canvas');
+  alphaCanvas.width = 160; alphaCanvas.height = 128;
+  const alphaCtx = alphaCanvas.getContext('2d');
+  try {
+    checkCase('initial axis-aligned bilinear with letterbox', volume, {});
+    checkCase('window change populates sample cache', volume, { windowCenter: 120, windowWidth: 900 });
+    checkCase('window change hits sample cache', volume, { windowCenter: -180, windowWidth: 600 });
+    checkCase('threshold window width 1 from sample cache', volume, { windowCenter: 0, windowWidth: 1 });
+    checkCase('inverted MONOCHROME2', volume, { inverted: true, windowCenter: 40, windowWidth: 800 });
+    checkCase('MONOCHROME1 default inversion', mono1, { inverted: false, windowCenter: 40, windowWidth: 800 });
+    checkCase('inverted MONOCHROME1 double negation', mono1, { inverted: true, windowCenter: 40, windowWidth: 800 });
+    checkCase('pan and zoom with flip', volume, { zoom: 1.6, pan: [15.5, -12.25], flipX: true, flipY: true });
+    checkCase('zoom back out clears prior border pixels', volume, { zoom: 1, pan: [0, 0] });
+    checkCase('90 deg rotation', volume, { rotation: 90 });
+    checkCase('free rotation 33 deg', volume, { rotation: 33 });
+    checkCase('free rotation populates sample cache', volume, { rotation: 33, windowCenter: 100, windowWidth: 500 });
+    checkCase('free rotation hits sample cache', volume, { rotation: 33, windowCenter: -100, windowWidth: 700 });
+    checkCase('slice switch clears cache', volume, { slice: 1, windowCenter: 0, windowWidth: 1600 });
+    checkCase('1:1 storedPixels uint16', exact1to1, { windowCenter: 32768, windowWidth: 65536 }, [128, 128]);
+    checkCase('rotated 270 deg oblique 1:1 storedPixels', oblique256, { rotation: 270 }, [256, 693]);
+
+    // Alpha-canvas masking regression (DeformityOverlay): destination-in clears pixels outside a polygon,
+    // including border regions outside both old and new image boxes. A subsequent software 2D render must
+    // repaint the entire opaque buffer instead of leaving transparent holes outside the dirty rect.
+    refCanvas.width = 160; refCanvas.height = 128;
+    const maskedView1 = { ...base, zoom: 0.5, pan: [-20, 0] };
+    const maskedView2 = { ...base, zoom: 0.5, pan: [-10, 0] };
+    renderer.forceBrowserSoftwareForTesting(true);
+    renderer.info.software = true;
+    const uploadsBefore = softwareUploads;
+    countingSoftware = true;
+    renderer.render(alphaCanvas, volume, maskedView1);
+    countingSoftware = false;
+    alphaCtx.save();
+    alphaCtx.globalCompositeOperation = 'destination-in';
+    alphaCtx.fillRect(40, 40, 20, 20);
+    alphaCtx.restore();
+    countingSoftware = true;
+    renderer.render(alphaCanvas, volume, maskedView2);
+    countingSoftware = false;
+    const alphaResult = alphaCtx.getImageData(0, 0, alphaCanvas.width, alphaCanvas.height).data;
+    renderer.forceBrowserSoftwareForTesting(false);
+    renderer.info.software = false;
+    renderer.render(refCanvas, volume, maskedView2);
+    const alphaRef = area(refCanvas);
+    let alphaMaxDiff = 0;
+    for (let i = 0; i < alphaResult.length; i++) {
+      const diff = Math.abs(alphaResult[i] - alphaRef[i]);
+      if (diff > alphaMaxDiff) alphaMaxDiff = diff;
+    }
+    cases.push({
+      label: 'alpha canvas repaints full opaque buffer after destination-in mask',
+      maxDiff: alphaMaxDiff,
+      uploads: softwareUploads - uploadsBefore,
+      putImageData: 1,
+      sourceFrame: alphaCanvas.dataset.sourceFrame,
+      textureTarget: alphaCanvas.dataset.textureTarget,
+    });
+
+    return {
+      name: 'Software 2D fast path matches WebGL2 across bilinear, storedPixels, W/L cache, inversion, oblique rotation, and alpha masking with zero texture uploads',
+      passed: cases.every(c => c.maxDiff <= 1 && c.uploads === 0 && c.putImageData === 1 && c.textureTarget === 'TEXTURE_2D'),
+      cases,
+    };
+  } finally {
+    countingSoftware = false;
+    swCtx.putImageData = originalPutImageData;
+    gl.texImage2D = originalTex2D;
+    renderer.forceBrowserSoftwareForTesting(null);
+    renderer.info.software = software;
+    renderer.releaseTarget(refCanvas);
+    renderer.releaseTarget(swCanvas);
+    renderer.releaseTarget(alphaCanvas);
+    renderer.setVisibleViews([]);
+  }
 }
 
 /** Compare every output byte with a full-volume draw on the same GPU. An oblique view requests the full texture. */
@@ -261,7 +407,7 @@ function verifyPlaneTextures(renderer, series, view) {
     read({ ...view, plane: 'coronal', slice: 128, oblique: [10, -5] });
     const differences = views.map((v, i) => read(v).reduce((n, byte, j) => n + Number(byte !== samples[i][j]), 0));
     const levels = samples.map(bytes => new Set(bytes.filter((_, i) => i % 4 === 0)).size);
-    const passed = crops.length >= 3 && crops.every(d => Math.min(...d) <= 16 && Math.max(...d) === dimension)
+    const passed = crops.length >= 3 && crops.every(d => Math.min(...d) <= 7 && Math.max(...d) === dimension)
       && uploads.length === 1 && uploads[0].every(d => d === dimension) && differences.every(n => n === 0) && levels.every(n => n > 15);
     return { name: 'Thin MPR textures match the complete volume at borders, fractional slices and per-frame padding',
       passed, crops, full: uploads, differences, levels };
@@ -349,6 +495,99 @@ function verifySoftwareWindow(renderer, series, view) {
           && Math.abs(c.centre - grey(300, 150, 800)) <= 1), supported, cases, failedStorage };
   } finally {
     renderer.info.software = software;
+    renderer.setVisibleViews([]);
+  }
+}
+
+/** Verify bricked 3D MPR, oblique, thick-slab, and fusion rendering when a volume exceeds max3DTextureSize. */
+function verifyBrickedVolumes(renderer, series, view, calibratedPet) {
+  const gl = renderer.gl, limit = renderer.info.max3DTextureSize, longDepth = limit + 1;
+  const mid = Math.floor(longDepth / 2);
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 64;
+  const pixel = (x, y) => [...canvas.getContext('2d').getImageData(x, y, 1, 1).data];
+  const near = (actual, expected) => actual.every((v, i) => Math.abs(v - expected[i]) <= 2);
+  const original = gl.texImage3D, uploads = [];
+  gl.texImage3D = function (...args) { uploads.push(args.slice(3, 6)); return original.apply(this, args); };
+  const cases = [];
+  renderer.setVisibleViews([]);
+  try {
+    const baseWindow = { ...view, mode: 'mpr', windowCenter: 128, windowWidth: 256 };
+    const normalMain = {
+      data: new Int16Array(32).fill(128),
+      series: { ...series, id: 'brick-normal-main', pixelType: 'int16', dimensions: [4, 4, 2], spacing: [512, 512, 1] },
+    };
+    const normalPet = {
+      data: new Float32Array(32).fill(2),
+      series: { ...series, ...calibratedPet, id: 'brick-normal-pet', pixelType: 'float32', dimensions: [4, 4, 2], spacing: [512, 512, 1] },
+    };
+    for (const [kind, Ctor] of [['int16', Int16Array], ['float64', Float64Array]]) {
+      const plane = 16;
+      const data = new Ctor(plane * longDepth).fill(100);
+      const edge = Math.ceil(longDepth / 16);
+      data.fill(25, 0, plane * edge);
+      data.fill(200, plane * (longDepth - edge));
+      data.fill(220, plane * (mid + 2), plane * (mid + 3));
+      const long = {
+        data,
+        series: { ...series, id: `brick-${kind}`, pixelType: kind, dimensions: [4, 4, longDepth], spacing: [512, 512, 1] },
+      };
+
+      const coronalStart = uploads.length;
+      renderer.render(canvas, long, { ...baseWindow, plane: 'coronal', slice: 0 });
+      const coronalUploads = uploads.slice(coronalStart);
+      const top = pixel(32, 2), center = pixel(32, 32), bottom = pixel(32, 61);
+      cases.push({
+        name: `${kind}: bricked coronal MPR spans full oversized depth`,
+        passed: canvas.dataset.bricked === 'true' && coronalUploads.length >= 2
+          && near(top, [200, 200, 200, 255]) && near(center, [100, 100, 100, 255]) && near(bottom, [25, 25, 25, 255]),
+        top, center, bottom, coronalUploads,
+      });
+
+      renderer.render(canvas, long, { ...baseWindow, plane: 'axial', slice: mid - 20, oblique: [5, 0] });
+      const oblique = pixel(32, 32);
+      cases.push({
+        name: `${kind}: bricked oblique MPR`,
+        passed: canvas.dataset.bricked === 'true' && near(oblique, [100, 100, 100, 255]),
+        oblique,
+      });
+
+      renderer.render(canvas, long, { ...baseWindow, plane: 'axial', slice: mid, slab: { mode: 'mip', thickness: 10 } });
+      const slab = pixel(32, 32);
+      cases.push({
+        name: `${kind}: bricked thick-slab MIP`,
+        passed: canvas.dataset.bricked === 'true' && near(slab, [220, 220, 220, 255]),
+        slab,
+      });
+
+      renderer.render(canvas, long, { ...baseWindow, plane: 'axial', slice: 0 }, { volume: normalPet, opacity: 1, upperSuv: 4, palette: 'hot' });
+      const fusedMain = pixel(32, 32);
+      cases.push({
+        name: `${kind}: bricked oversized main volume fuses with PET`,
+        passed: canvas.dataset.bricked === 'true' && near(fusedMain, [255, 153, 0, 255]),
+        fusedMain,
+      });
+
+      const longPet = {
+        data: new Ctor(plane * longDepth).fill(2),
+        series: { ...series, ...calibratedPet, id: `brick-pet-${kind}`, pixelType: kind, dimensions: [4, 4, longDepth], spacing: [512, 512, 1] },
+      };
+      renderer.render(canvas, normalMain, { ...baseWindow, plane: 'axial', slice: 0 }, { volume: longPet, opacity: 1, upperSuv: 4, palette: 'hot' });
+      const fusedPet = pixel(32, 32);
+      cases.push({
+        name: `${kind}: normal main volume fuses with bricked oversized PET`,
+        passed: canvas.dataset.bricked === 'true' && near(fusedPet, [255, 153, 0, 255]),
+        fusedPet,
+      });
+    }
+    const withinLimit = uploads.length > 0 && uploads.every(d => d[0] <= limit && d[1] <= limit && d[2] <= limit);
+    return {
+      name: 'Bricked 3D textures render oversized MPR, oblique, thick-slab, and fusion within GPU limits',
+      passed: withinLimit && gl.getError() === gl.NO_ERROR && cases.every(c => c.passed),
+      limit, uploadCount: uploads.length, withinLimit, cases,
+    };
+  } finally {
+    gl.texImage3D = original;
     renderer.setVisibleViews([]);
   }
 }

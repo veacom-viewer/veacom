@@ -149,12 +149,43 @@ try {
   await cdp.send('Input.dispatchTouchEvent',{type:'touchMove',touchPoints:[{x:210,y:320,id:1},{x:410,y:320,id:2}]});
   await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});await settle();
   check('Two-finger touch gesture zooms and pans',Math.abs((await state()).view.zoom-2)<0.01&&(await state()).view.pan[1]!==0);
+  // The harness omits the app stylesheet. Its keyboard instructions must stay out of the image area.
+  await page.addStyleTag({content:'.sr-only{position:absolute;clip-path:inset(50%)}'});
+  await page.evaluate(() => {
+    const harness = window.viewportTest, [coronal, sagittal] = harness.referencePlanes;
+    harness.reset(); harness.clear(); harness.setCrosshair([32, 32, 32]);
+    harness.setOptions({ onRotateReference() {}, referencePlanes: [
+      coronal, { ...sagittal, view: { ...sagittal.view, plane: 'sagittal', oblique: undefined, slice: 32 } },
+    ] });
+  });
+  await settle();
+  const middle = await page.getByTestId('annotation-overlay').evaluate(overlay => {
+    const horizontal = overlay.querySelector('[data-reference-plane="reference-coronal"] path').getBoundingClientRect();
+    const vertical = overlay.querySelector('[data-reference-plane="reference-oblique"] path').getBoundingClientRect();
+    return { x: vertical.x + vertical.width / 2, y: horizontal.y + horizontal.height / 2, id: 1 };
+  });
+  const touch = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+  const held = page.locator('[data-reference-plane] path[stroke-width="3"]');
+  const initialPoint = (await state()).crosshair;
+  await touch('touchStart', [middle]); await settle();
+  check('One finger takes hold of the MPR crossing', await held.count() === 2);
+  const second = { x: middle.x + 45, y: middle.y, id: 2 };
+  await touch('touchStart', [second]);
+  const moved = { ...second, x: second.x + 40 };
+  await touch('touchMove', [moved]);
+  await page.waitForFunction(() => window.viewportTest.state().view.zoom > 1.25);
+  check('Pinching releases both MPR lines', await held.count() === 0);
+  await touch('touchEnd', [moved]);
+  await touch('touchMove', [{ ...middle, y: middle.y + 30 }]);
+  await touch('touchEnd', []); await settle();
+  check('The remaining finger leaves the MPR crosshair in place',
+    JSON.stringify((await state()).crosshair) === JSON.stringify(initialPoint));
+  await page.evaluate(() => window.viewportTest.setOptions({}));
   await page.evaluate(()=>{window.viewportTest.clear();window.viewportTest.reset();window.viewportTest.setGrid(5);});await settle();
   await page.waitForFunction(()=>document.querySelectorAll('canvas[data-renderer]').length===25);
   check('5×5 grid renders all25 viewports',await page.locator('canvas[data-renderer]').count()===25);
   for(const width of [780,900,640]){await page.setViewportSize({width,height:640});await settle();}
   check('Layout resize has no observer loop errors',(await page.evaluate(()=>window.viewportWindowErrors)).length===0);
-  await page.addStyleTag({content:'.sr-only{position:absolute;clip-path:inset(50%)}'});
   await page.evaluate(()=>{
     const root=document.getElementById('root');
     Object.assign(root.style,{position:'absolute',left:'3px',top:'5px',width:'333px',height:'267px'});
@@ -171,18 +202,41 @@ try {
       return c && c.width===Math.round(c.getBoundingClientRect().width*scale);
     },scale);
     await settle();
-    const bounds=await page.locator('canvas').boundingBox();
-    const surface=await cdp.send('Page.captureScreenshot',{format:'png',fromSurface:true});
-    const shot=decodePng(Buffer.from(surface.data,'base64'));
-    const y=Math.round((bounds.y+bounds.height*.31)*scale),start=Math.ceil((bounds.x+bounds.width*.35)*scale);
-    const count=Math.floor(bounds.width*.3*scale);
-    const expected=await page.locator('canvas').evaluate((canvas,{x,y,count})=>{
-      const rgba=canvas.getContext('2d').getImageData(x,y,count,1).data;
-      return Array.from({length:count},(_,i)=>rgba[4*i]);
-    },{x:start-Math.round(bounds.x*scale),y:y-Math.round(bounds.y*scale),count});
-    const levels=new Set(expected);
-    check('Desktop surface preserves each bar pixel at '+scale+'x',levels.size===2&&levels.has(32)&&levels.has(224)
-      &&expected.every((value,i)=>shot.data[(y*shot.width+start+i)*4]===value));
+    const pane = await page.getByTestId('dicom-viewport').boundingBox();
+    const fit = Math.min(pane.width, pane.height) * scale / 64;
+    const midpoint = (pane.x + pane.width / 2) * scale;
+    const y = Math.round((pane.y + pane.height / 2) * scale);
+    const start = Math.round(midpoint) - 16, count = 32;
+    for (const magnification of [1, fit]) {
+      const native = magnification === 1;
+      const centre = native ? Math.round(midpoint) : midpoint;
+      const frames = await page.evaluate(({ zoom, pan }) => {
+        const before = window.viewportTest.state().frames;
+        window.viewportTest.setView({ zoom, pan: [pan, 0] });
+        return before;
+      }, { zoom: magnification / fit, pan: (centre - midpoint) / scale });
+      await page.waitForFunction(before => window.viewportTest.state().frames > before, frames);
+      await settle();
+      const bounds = await page.locator('canvas').boundingBox();
+      const surface = await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+      const shot = decodePng(Buffer.from(surface.data, 'base64'));
+      const backing = await page.locator('canvas').evaluate((canvas, { x, y, count }) => {
+        const rgba = canvas.getContext('2d').getImageData(x, y, count, 1).data;
+        return Array.from({ length: count }, (_, i) => rgba[4 * i]);
+      }, { x: start - Math.round(bounds.x * scale), y: y - Math.round(bounds.y * scale), count });
+      const bar = x => x % 2 ? 224 : 32;
+      const reference = backing.map((_, i) => {
+        // The 64-column image is centred at source index 31.5; measure at the centre of each physical screen pixel.
+        const x = 31.5 + (start + i + 0.5 - centre) / magnification;
+        const left = Math.floor(x), fraction = x - left;
+        return native ? bar(Math.round(x)) : Math.round(bar(left) * (1 - fraction) + bar(left + 1) * fraction);
+      });
+      const mode = native ? 'native' : 'magnified';
+      check('Acquired ' + mode + ' bars match the source at ' + scale + 'x desktop scale',
+        backing.every((value, i) => Math.abs(value - reference[i]) <= (native ? 0 : 1)));
+      check('Desktop surface preserves every ' + mode + ' bar pixel at ' + scale + 'x',
+        backing.every((value, i) => shot.data[(y * shot.width + start + i) * 4] === value));
+    }
   }
   check('No runtime or GPU errors',errors.length===0&&await page.locator('[role="alert"]').count()===0);
   console.log(JSON.stringify({passed:true,checks:results.length,renderer:await page.locator('canvas').first().getAttribute('data-renderer'),results},null,2));

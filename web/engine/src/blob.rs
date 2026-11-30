@@ -93,14 +93,14 @@ fn sources() -> std::sync::MutexGuard<'static, Sources> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
-/// Lists a dropped or chosen file at `path` (such as `/in/Study/1.dcm`). `head`: its first 64 KiB, if read already.
+/// Lists a dropped or chosen file at `path` (such as `/in/Study/1.dcm`). `head`: an initial byte prefix, if read already.
 /// Returns the number the file is known by, for `unheld` and `hold_read`.
 pub fn add(path: &str, blob: web_sys::Blob, head: Option<Vec<u8>>) -> u32 {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let length = blob.size() as u64;
-    // Kept only when it is exactly the file's first piece.
+    // Keep any non-empty file prefix up to the first piece; reads past `head.len()` fall through to `piece()`.
     let head = head
-        .filter(|head| head.len() as u64 == length.min(piece_size(length)))
+        .filter(|head| !head.is_empty() && head.len() as u64 <= length.min(piece_size(length)))
         .map(Arc::new);
     BLOBS.with_borrow_mut(|blobs| blobs.insert(id, blob));
     let source = Arc::new(BlobSource {
@@ -110,9 +110,8 @@ pub fn add(path: &str, blob: web_sys::Blob, head: Option<Vec<u8>>) -> u32 {
         whole: Mutex::new(None),
         on_helpers: std::sync::atomic::AtomicBool::new(false),
     });
-    memory_fs::add(path, source.clone());
-    // Under the path the engine's series name it by (`.` and `..` resolved), so `retain` and `hold` find it.
-    let key = memory_fs::canonicalize(Path::new(path)).unwrap_or_else(|_| PathBuf::from(path));
+    // `memory_fs::add` returns the normalized path the engine's series name it by (`.` and `..` resolved).
+    let key = memory_fs::add(path, source.clone());
     let mut sources = sources();
     sources.by_id.insert(id, source.clone());
     if let Some(replaced) = sources.by_path.insert(key, source) {
@@ -171,6 +170,14 @@ pub fn on_helpers(paths: &[&Path]) -> bool {
 /// The numbers of the files listed now.
 pub fn listed() -> Vec<u32> {
     sources().by_id.keys().copied().collect()
+}
+
+/// The browser Blob id and size registered for `path`, when it is a page-supplied file (not an extracted ZIP entry).
+pub fn file_for_path(path: &Path) -> Option<(u32, u64)> {
+    sources()
+        .by_path
+        .get(path)
+        .map(|source| (source.id, source.length))
 }
 
 /// The page files at these paths that are not held whole yet, by number, for the Worker to read itself, several at a
@@ -342,6 +349,27 @@ pub fn release() {
     }
 }
 
+/// Gives back the memory of only the listed files held whole, leaving any other preloaded files intact.
+#[cfg_attr(
+    not(feature = "threads"),
+    allow(dead_code, reason = "only the threaded build calls it")
+)]
+pub fn release_paths(paths: &[&Path]) {
+    let wanted: Vec<Arc<BlobSource>> = {
+        let sources = sources();
+        paths
+            .iter()
+            .filter_map(|path| sources.by_path.get(*path).cloned())
+            .collect()
+    };
+    for source in wanted {
+        *source
+            .whole
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+}
+
 /// Reads made from the Blobs since `clear`: how many, the bytes they returned, the milliseconds they took.
 pub fn stats() -> (u64, u64, f64) {
     STATS.with_borrow(|stats| (stats.reads, stats.bytes, stats.ms))
@@ -438,7 +466,9 @@ impl Source for BlobSource {
         let mut done = 0;
         while done < output.len() {
             let position = offset + done as u64;
-            if let (0, Some(head)) = (position / size, &head) {
+            if let Some(head) = &head
+                && position < head.len() as u64
+            {
                 let start = position as usize;
                 let count = (output.len() - done).min(head.len() - start);
                 output[done..done + count].copy_from_slice(&head[start..start + count]);

@@ -4,14 +4,20 @@ import { assertClose } from './support';
 import type { Series, ViewState } from '../src/model';
 import { screenMapping, sourceFrameSeries, worldToScreen } from '../src/imaging/geometry';
 import { deformity, filmKey, withPlan, type FilmPlans } from '../src/ui/deformityStore';
-import { acceptSuggestions, clearSuggestions, dragContinues, fromUnchecked, imageSideOnScreen, LEG_AXIS, MEASURED_FROM, movedView, moveHandle, nextLandmark, pixelToWorld, place, planView, putBackSuggestion, settleMoved, withSuggestions, worldToPixel } from '../src/ui/deformityPlan';
-import { MODEL, suggestionsFrom, suggestionTarget, UNSURE_PEAK } from '../src/ui/landmarkSuggestions';
+import {
+  acceptSuggestions, addCoraCut, addFragmentVertex, applyAutoPlan, cancelDragRestore, clearSuggestions, deleteFragmentVertex, dragContinues,
+  fragmentViews, fromUnchecked, imageSideOnScreen, LEG_AXIS, MEASURED_FROM, movedView, moveHandle, nextLandmark,
+  pixelToWorld, place, planView, putBackSuggestion, removeOsteotomy, resetCutFragment, resetCutShifts,
+  rotatedOsteotomy, selectOsteotomy, settleMoved, translatedOsteotomy, updateOsteotomy, withSuggestions, worldToPixel,
+} from '../src/ui/deformityPlan';
+import { MODEL, suggestionsFrom, suggestionTarget, UNSURE_PEAK, UNSURE_PEAK_V3, UNSURE_PRESENCE } from '../src/ui/landmarkSuggestions';
 import { lateralOnImage, type Landmarks } from '../src/imaging/deformity/measure';
 import { LANDMARKS } from '../src/imaging/deformity/landmarks';
 import { UNCHECKED } from '../src/imaging/deformity/suggest';
 import { parsePlanFile, planFile, PLAN_SCHEMA } from '../src/ui/deformityFile';
-import { reportHeader } from '../src/ui/deformityReport';
-import type { Point } from '../src/imaging/deformity/plane';
+import { reportHeader, reportTableScale, type ReportSection } from '../src/ui/deformityReport';
+import { composeRigid, type Point } from '../src/imaging/deformity/plane';
+import { fragmentFor, moved, type Osteotomy } from '../src/imaging/deformity/osteotomy';
 
 const deg = Math.PI / 180;
 /** A DX film of 400 × 1000 pixels of 0.33 mm, at the detector, with Patient Orientation L\F. */
@@ -138,6 +144,36 @@ describe('placing and moving landmarks', () => {
     deformity.restore(before);
     assert.deepEqual(deformity.get().films[key]?.plans[0].points.kneeCentre, [[200, 500]]);
   });
+
+  it('restores a cancelled drag on the dragged plan across a plan switch without clobbering Undo', () => {
+    const both = deformity.ensure(series, 0, ['R', 'L']);
+    const [planA, planB] = both.plans;
+    const key = filmKey(series, 0);
+    const placed = place(both, { film: key, kind: 'landmark', name: 'kneeCentre' }, [200, 500], frame).film;
+    const handle = { kind: 'landmark' as const, name: 'kneeCentre' as const, index: 0 };
+    const dragged = moveHandle(placed, handle, [240, 520]);
+
+    // Switching active plan from A -> B mid-drag must still revert plan A while keeping active === B and plan B intact.
+    const switchedToB: FilmPlans = { ...dragged, active: planB.id };
+    const restoredAfterSwitch = cancelDragRestore(switchedToB, planA.id, placed, dragged, false);
+    assert.equal(restoredAfterSwitch.active, planB.id);
+    assert.deepEqual(restoredAfterSwitch.plans.find(p => p.id === planA.id)?.points.kneeCentre, [[200, 500]]);
+    assert.equal(restoredAfterSwitch.plans.find(p => p.id === planB.id), planB);
+
+    // If Undo already replaced plan A while the drag was still held, pointercancel must preserve the undone state.
+    const undoneToEarlier = withPlan(placed, { ...placed.plans[0], points: {} });
+    const afterCancel = cancelDragRestore(undoneToEarlier, planA.id, placed, dragged, false);
+    assert.equal(afterCancel, undoneToEarlier);
+
+    // Marker drags restore only marker when unchanged externally, and preserve Undo otherwise.
+    const withMarker = place(placed, { film: key, kind: 'ruler' }, [10, 10], frame).film;
+    const markerDragged = moveHandle(withMarker, { kind: 'marker', index: 0 }, [30, 40]);
+    const markerRestored = cancelDragRestore({ ...markerDragged, active: planB.id }, planA.id, withMarker, markerDragged, true);
+    assert.equal(markerRestored.active, planB.id);
+    assert.deepEqual(markerRestored.marker?.points, [[10, 10]]);
+    const markerUndone: FilmPlans = { ...markerDragged, marker: null };
+    assert.equal(cancelDragRestore(markerUndone, planA.id, withMarker, markerDragged, true), markerUndone);
+  });
 });
 
 describe('the plan file', () => {
@@ -189,7 +225,7 @@ describe('the plan file', () => {
     assert.deepEqual(await parsePlanFile('{', current, frame), { error: 'json' });
     assert.deepEqual(await parsePlanFile('{"schema":"other"}', current, frame), { error: 'schema' });
     const value = JSON.parse(text);
-    assert.deepEqual(await parsePlanFile(JSON.stringify({ ...value, version: 2 }), current, frame), { error: 'version' });
+    assert.deepEqual(await parsePlanFile(JSON.stringify({ ...value, version: 3 }), current, frame), { error: 'version' });
     const far = structuredClone(value); far.plans[0].landmarks[0].points = [[1e9, 0]];
     assert.deepEqual(await parsePlanFile(JSON.stringify(far), current, frame), { error: 'content' });
     const many = structuredClone(value); many.plans[0].landmarks[0].points = Array.from({ length: 13 }, () => [10, 10]);
@@ -294,7 +330,7 @@ describe('landmark suggestions', () => {
     current = acceptSuggestions(settleMoved(moveHandle(current, { kind: 'suggestion', name: 'tibialPlateauMedial', index: 0 }, [231, 529]), 'tibialPlateauMedial', 0));
     current = place(current, { film: key, kind: 'landmark', name: 'plafondMedial' }, [225, 890], frame).film;
     const file = await planFile(current, frame), labels = Object.fromEntries(file.plans[0].landmarks.map(label => [label.name, label]));
-    assert.deepEqual(labels.kneeCentre.confidence, { model: 'veacom-landmarks-r2', sha256: { stageA: MODEL.sha256.stageA, stageB: MODEL.sha256.stageB } });
+    assert.deepEqual(labels.kneeCentre.confidence, { model: MODEL.model, sha256: { stageA: MODEL.sha256.stageA, stageB: MODEL.sha256.stageB } });
     assert.match(MODEL.sha256.stageA, /^[0-9a-f]{64}$/);
     assert.deepEqual([labels.kneeCentre.provenance, labels.kneeCentre.suggestionShown], [['accepted'], true]);
     assert.deepEqual([labels.tibialPlateauMedial.provenance, labels.tibialPlateauMedial.confidence], [['moved'], MODEL]);
@@ -391,10 +427,10 @@ describe('landmark suggestions', () => {
     assert.deepEqual(foreign.plans[0].origin?.femoralShaftProximal, { shown: true, model: other });
     assert.deepEqual(foreign.plans[0].origin?.kneeCentre, { shown: true, model: other, unchecked: true });
     assert.deepEqual([foreign.plans[0].origin?.ankleCentre, foreign.plans[0].provenance.ankleCentre], [{ shown: true }, ['placed']]);
-    // That model's unchecked knee centre, accepted as it was, marks every value, step and CORA measured from it, the
-    // subluxation step, which measures across the leg's axis through it, included.
-    assert.deepEqual([...fromUnchecked(foreign.plans[0])].sort(), ['AMA', 'HKA', 'LDTA', 'MAD', 'MPTA', 'coraFemur', 'coraTibia', 'femurLength',
-      'mLDFA', 'mLPFA', 'subluxation', 'tibiaLength']);
+    // Under the default two-point convention, the plateau points are checked so only femoral / combined values
+    // depending on the unchecked kneeCentre (and subluxation's leg axis) are marked unchecked.
+    assert.deepEqual([...fromUnchecked(foreign.plans[0])].sort(), ['AMA', 'HKA', 'coraFemur', 'femurLength',
+      'mLDFA', 'mLPFA', 'subluxation']);
   });
 
   it('forget a landmark\'s model once the reader places it by hand, and an unchecked suggestion once it is taken', async () => {
@@ -436,7 +472,11 @@ describe('landmark suggestions', () => {
       const { [name]: _gone, ...rest } = full, without = measured(rest);
       // The subluxation step measures across the axis any two of the hip, knee and ankle give: no one of them is needed.
       const axisOnly = (key: keyof typeof MEASURED_FROM) => key === 'subluxation' && (LEG_AXIS as readonly string[]).includes(name);
-      for (const key of keys) assert.equal(without(key), axisOnly(key) || !MEASURED_FROM[key].includes(name), `${key} without ${name}`);
+      // Under two_point, LDTA, HKA, MAD and tibiaLength use the plateau midpoint when placed and fall back to kneeCentre otherwise.
+      const plateauFallback = (key: keyof typeof MEASURED_FROM) =>
+        (key === 'LDTA' || key === 'HKA' || key === 'MAD' || key === 'tibiaLength')
+        && (name === 'tibialPlateauMedial' || name === 'tibialPlateauLateral');
+      for (const key of keys) assert.equal(without(key), axisOnly(key) || plateauFallback(key) || !MEASURED_FROM[key].includes(name), `${key} without ${name}`);
     }
   });
 
@@ -454,8 +494,10 @@ describe('landmark suggestions', () => {
     assert.deepEqual(suggestionTarget(planView({ ...current, patientRight: 'right' }, unoriented), unoriented), { leg: 'right' });
     const colour = { ...frame, components: 3 as const };
     assert.deepEqual(suggestionTarget(planView(current, colour), colour), { block: 'colour' });
-    const tall = { ...frame, dimensions: [400, 5000, 1] as [number, number, number] };
-    assert.deepEqual(suggestionTarget(planView(current, tall), tall), { block: 'size' });
+    const tallFits = { ...frame, dimensions: [400, 5000, 1] as [number, number, number] };
+    assert.deepEqual(suggestionTarget(planView(current, tallFits), tallFits), { leg: 'left' }, 'A 1650 mm tall film fits the 1728 mm v3 canvas.');
+    const tooTall = { ...frame, dimensions: [400, 5500, 1] as [number, number, number] };
+    assert.deepEqual(suggestionTarget(planView(current, tooTall), tooTall), { leg: 'left' }, 'A film larger than the canvas is read through windows, not refused.');
     const most = acceptSuggestions(withSuggestions(current, points, MODEL, UNCHECKED));
     assert.deepEqual(suggestionTarget(planView(most, frame), frame), { leg: 'left' }, 'The trochanter, shafts and plafond are still to suggest.');
     const rest = Object.fromEntries(LANDMARKS.filter(name => !(name in points)).map((name, i) => [name, [[150 + i, 300 + 80 * i]] as Point[]]));
@@ -485,11 +527,37 @@ describe('landmark suggestions', () => {
       'Both hips found within 50 mm (140 px of 0.33 mm, 46 mm): both on one leg.');
     assert.deepEqual(suggestionsFrom(legs({ hip: [100, 120], knee: [200, 500], ankle: [205, 900] }), 'left', { femoralCondyleMedial: { point: [-1, 500] as Point, confidence: 0.06 } }, mm, size),
       {}, 'Every point off the film leaves nothing to suggest (the panel then says the model found nothing).');
+    // Stage A v3 presence gate: uses presence >= UNSURE_PRESENCE and peak >= UNSURE_PEAK_V3 when presence is present.
+    assert.equal(UNSURE_PRESENCE, 0.15);
+    assert.equal(UNSURE_PEAK_V3, 0.005);
+    const v3Legs = (presence: number, peak: number) => ({
+      left: { hip: [100, 120] as Point, knee: [200, 500] as Point, ankle: [205, 900] as Point, peak, presence },
+      right,
+    });
+    assert.deepEqual(Object.keys(suggestionsFrom(v3Legs(UNSURE_PRESENCE, UNSURE_PEAK_V3), 'left', channels, mm, size) as object), ['kneeCentre'],
+      'v3 accepts a calibrated present leg even when peak is between 0.005 and 0.02.');
+    for (const [presence, peak] of [[0.149, 0.08], [0.99, 0.0049], [Number.NaN, 0.08]] as const) {
+      assert.equal(suggestionsFrom(v3Legs(presence, peak), 'left', channels, mm, size), 'unsure', `v3 rejects presence=${presence}, peak=${peak}.`);
+    }
   });
 });
 
 /** A label's confidence when it names a model. */
 const isModel = (value: unknown): value is { unchecked?: boolean } => typeof value === 'object' && value !== null;
+
+describe('the A4 report table', () => {
+  it('fits six cuts with a caution under every affected value', () => {
+    const rows = (count: number, caution?: string): ReportSection['rows'] =>
+      Array.from({ length: count }, () => ['Label', 'Value', '', caution]);
+    const sections = [
+      { title: 'Values', rows: rows(13, 'Unchecked') }, { title: 'Malalignment', rows: rows(5, 'Unchecked') },
+      { title: 'CORA', rows: rows(2, 'Unchecked') }, { title: 'Osteotomy', rows: [...rows(13), ...rows(8, 'Unchecked')] },
+    ];
+    // At full size the last caution is 3,164 px below the header. The footer leaves 2,934 px for the table.
+    assert.ok(3164 * reportTableScale(sections, 2934) < 2934);
+    assert.equal(reportTableScale(sections.slice(0, 2), 2934), 1);
+  });
+});
 
 describe('the report header', () => {
   const named: Series = { ...series, patientName: 'DOE^JANE', patientId: 'ID-77', studyDate: '20000101', studyTime: '120000', description: 'Long leg standing',
@@ -503,5 +571,315 @@ describe('the report header', () => {
     const lines = reportHeader(named, sourceFrameSeries(named, 0), true).join('\n');
     for (const hidden of ['DOE', 'JANE', 'ID-77', '2000', 'Long leg standing', 'Lower limbs', 'Synthetic Hospital', 'ACC-1']) assert.doesNotMatch(lines, new RegExp(hidden), hidden);
     assert.match(lines, /DX/); assert.match(lines, /Both sides · Detector plane, not corrected/);
+  });
+});
+
+describe('multi-level osteotomies, backward-compatible files and direct canvas gestures', () => {
+  const fullLandmarks = (): Landmarks => ({
+    femoralHeadContour: [[120, 120], [150, 90], [180, 120], [150, 150]],
+    greaterTrochanterTip: [[85, 130]],
+    femoralShaftProximal: [[135, 250]], femoralShaftDistal: [[155, 420]],
+    kneeCentre: [[160, 500]],
+    femoralCondyleMedial: [[190, 510]], femoralCondyleLateral: [[130, 514]],
+    tibialPlateauMedial: [[190, 520]], tibialPlateauLateral: [[130, 520]],
+    tibialShaftProximal: [[165, 620]], tibialShaftDistal: [[175, 780]],
+    plafondMedial: [[210, 898]], plafondLateral: [[170, 908]],
+    ankleCentre: [[190, 895]],
+  });
+
+  const plannedLeg = () => {
+    const base = film();
+    return withPlan(base, { ...base.plans[0], points: fullLandmarks() });
+  };
+
+  it('deserialises legacy single-osteotomy JSON and round-trips multi-level osteotomy files', async () => {
+    const base = plannedLeg(), leg = planView(base, frame).leg;
+    const dfoCut: [Point, Point] = [[180, 380], [130, 380]];
+    const htoCut: [Point, Point] = [[185, 590], [135, 590]];
+    const dfo: Osteotomy = {
+      bone: 'femur', cut: dfoCut, hinge: dfoCut[1], wedge: 'opening', degrees: 5.5, direction: 'varus',
+      shiftLateral: 2, shiftDistal: -1, lengthen: 0, fragment: fragmentFor(dfoCut, 'femur', leg, [0.33, 0.33])!,
+    };
+    const hto: Osteotomy = {
+      bone: 'tibia', cut: htoCut, hinge: htoCut[1], wedge: 'opening', degrees: 8.2, direction: 'valgus',
+      shiftLateral: 0, shiftDistal: 1.5, lengthen: 3, fragment: fragmentFor(htoCut, 'tibia', leg, [0.33, 0.33])!,
+    };
+
+    // Single-cut plan writes legacy `osteotomy` with no extra `osteotomies` array.
+    const single = withPlan(base, { ...base.plans[0], osteotomies: [hto] });
+    const singleFile = await planFile(single, frame);
+    assert.equal(singleFile.version, 1);
+    assert.equal(singleFile.plans[0].osteotomies, undefined);
+    assert.equal(singleFile.plans[0].osteotomy?.degrees, 8.2);
+    const openedLegacy = await parsePlanFile(JSON.stringify(singleFile), single, frame);
+    assert.ok(!('error' in openedLegacy));
+    assert.equal(openedLegacy.plans[0].osteotomies.length, 1);
+    assert.equal(openedLegacy.plans[0].osteotomies[0].degrees, 8.2);
+
+    // A single-cut reader refuses version 2 before it can show a partial plan.
+    const double = withPlan(base, { ...base.plans[0], osteotomies: [dfo, hto] });
+    const doubleFile = await planFile(double, frame);
+    assert.equal(doubleFile.version, 2);
+    assert.equal(doubleFile.plans[0].osteotomy, undefined);
+    assert.equal(doubleFile.plans[0].osteotomies?.length, 2);
+    const openedDouble = await parsePlanFile(JSON.stringify(doubleFile), double, frame);
+    assert.ok(!('error' in openedDouble));
+    assert.equal(openedDouble.plans[0].osteotomies.length, 2);
+    assert.deepEqual(openedDouble.plans[0].osteotomies.map(c => [c.bone, c.degrees, c.direction]), [['femur', 5.5, 'varus'], ['tibia', 8.2, 'valgus']]);
+
+    const mixed = { ...double, plans: [...single.plans, ...double.plans] };
+    const mixedFile = await planFile(mixed, frame);
+    assert.equal(mixedFile.version, 2);
+    assert.deepEqual(mixedFile.plans.map(plan => plan.osteotomies?.length), [1, 2]);
+    const missingList = { ...doubleFile, plans: [{ ...singleFile.plans[0] }] };
+    assert.deepEqual(await parsePlanFile(JSON.stringify(missingList), double, frame), { error: 'content' });
+
+    // Invalid multi-level payloads are refused cleanly.
+    const tooMany = structuredClone(doubleFile);
+    tooMany.plans[0].osteotomies = Array.from({ length: 7 }, () => hto);
+    assert.deepEqual(await parsePlanFile(JSON.stringify(tooMany), double, frame), { error: 'content' });
+    const badList = { ...doubleFile, plans: [{ ...doubleFile.plans[0], osteotomies: 'not-an-array' }] };
+    assert.deepEqual(await parsePlanFile(JSON.stringify(badList), double, frame), { error: 'content' });
+  });
+
+  it('lands every pixel of a composed 2nd-level fragment via movedView on rotated and flipped panes', () => {
+    const base = plannedLeg(), leg = planView(base, frame).leg;
+    const dfoCut: [Point, Point] = [[180, 380], [130, 380]];
+    const htoCut: [Point, Point] = [[185, 590], [135, 590]];
+    const current = withPlan(base, {
+      ...base.plans[0],
+      osteotomies: [
+        { bone: 'femur', cut: dfoCut, hinge: dfoCut[1], wedge: 'opening', degrees: 6, direction: 'valgus', shiftLateral: 4, shiftDistal: -2, lengthen: 0, fragment: fragmentFor(dfoCut, 'femur', leg, [0.33, 0.33])! },
+        { bone: 'tibia', cut: htoCut, hinge: htoCut[1], wedge: 'opening', degrees: 9, direction: 'varus', shiftLateral: -3, shiftDistal: 5, lengthen: 2, fragment: fragmentFor(htoCut, 'tibia', leg, [0.33, 0.33])! },
+      ],
+    });
+    const pv = planView(current, frame);
+    const layers = fragmentViews(pv);
+    assert.equal(layers.length, 2);
+    const distal = layers[1];
+    const composed = composeRigid(layers[0].cut.localMotion, layers[1].cut.localMotion);
+    assertClose(distal.cut.totalMotion.degrees, composed.degrees, 9);
+    for (const patch of [{}, { rotation: 25, flipX: true }, { flipY: true, rotation: 180 }]) {
+      const baseView = view(patch), size: [number, number] = [640, 900];
+      const fragView = movedView(frame, baseView, size, distal.hinge, distal.hingeMoved, distal.degrees);
+      const before = screenMapping(frame, baseView, ...size), after = screenMapping(frame, fragView, ...size);
+      for (const p of [[185, 590], [190, 895], [135, 760]] as Point[]) {
+        const want = worldToScreen(before, pixelToWorld(frame, moved(distal.cut.totalMotion, p, pv.mm)));
+        const got = worldToScreen(after, pixelToWorld(frame, p));
+        assertClose(got[0], want[0], 8); assertClose(got[1], want[1], 8);
+      }
+    }
+  });
+
+  it('supports direct rotation, bone-axis translation, CORA preset, and editable polygon cutouts', () => {
+    // Rotation helper: smooth, Shift-snapped, direction flip across 0°, and 45° clamping.
+    assert.deepEqual(rotatedOsteotomy(5, 3.4, 1, 0, 'valgus'), { degrees: 8.4, direction: 'valgus' });
+    assert.deepEqual(rotatedOsteotomy(5, 3.4, 1, 1, 'valgus'), { degrees: 8, direction: 'valgus' });
+    assert.deepEqual(rotatedOsteotomy(4, -7.2, 1, 0, 'valgus'), { degrees: 3.2, direction: 'varus' });
+    assert.deepEqual(rotatedOsteotomy(40, 15, 1, 0, 'valgus'), { degrees: 45, direction: 'valgus' });
+
+    // Translation helper: projects along rotated bone axes, snaps with Shift, and clamps to 200.
+    const movedShift = translatedOsteotomy(2, -1, [10, 0], [0, 1], [-1, 0], 0);
+    assert.deepEqual(movedShift, { shiftLateral: -8, shiftDistal: -1 });
+    assert.deepEqual(translatedOsteotomy(0, 0, [-3.6, 5.4], [0, 1], [-1, 0], 1), { shiftLateral: 4, shiftDistal: 5 });
+    assert.deepEqual(translatedOsteotomy(190, 0, [-50, 0], [0, 1], [-1, 0], 0), { shiftLateral: 200, shiftDistal: 0 });
+
+    // Plan actions: CORA preset refuses off-bone CORA and places in-bone CORA, multi-cut select/remove, shift reset, vertex insert/delete/reset.
+    let current = plannedLeg();
+    const corasBefore = planView(current, frame).cora;
+    assert.ok(corasBefore.femur && corasBefore.femur.level < 0);
+    assert.equal(addCoraCut(current, 'femur', frame).plans[0].osteotomies.length, 0);
+    const coraBefore = corasBefore.tibia;
+    assert.ok(coraBefore && coraBefore.magnitude >= 1.5 && coraBefore.level >= 0 && coraBefore.level <= 1);
+    current = addCoraCut(current, 'tibia', frame);
+    assert.equal(current.plans[0].osteotomies.length, 1);
+    assert.equal(current.plans[0].osteotomies[0].bone, 'tibia');
+    const rule = planView(current, frame).rule!;
+    assert.equal(rule.rule, 1);
+
+    // Add a second cut on femur via 2-click placement.
+    const key = filmKey(series, 0);
+    let step = place(current, { film: key, kind: 'cut', bone: 'femur' }, [180, 380], frame);
+    step = place(step.film, step.placing!, [130, 380], frame);
+    current = step.film;
+    assert.equal(current.plans[0].osteotomies.length, 2);
+    assert.equal(current.plans[0].activeCut, 1);
+
+    // Edit polygon vertices & reset.
+    const origCount = current.plans[0].osteotomies[1].fragment.length;
+    current = addFragmentVertex(current, 1, 0, [155, 378]);
+    assert.equal(current.plans[0].osteotomies[1].fragment.length, origCount + 1);
+    current = moveHandle(current, { kind: 'fragment', cutIndex: 1, index: 1 }, [155, 372]);
+    assert.deepEqual(current.plans[0].osteotomies[1].fragment[1], [155, 372]);
+    current = deleteFragmentVertex(current, 1, 1);
+    assert.equal(current.plans[0].osteotomies[1].fragment.length, origCount);
+    current = resetCutFragment(current, 1, frame);
+    assert.equal(current.plans[0].osteotomies[1].fragment.length, 4);
+
+    // Shifts & reset shifts, select, and remove.
+    current = updateOsteotomy(current, 1, { shiftLateral: 5, shiftDistal: -3, lengthen: 2 });
+    current = resetCutShifts(current, 1);
+    assert.deepEqual([current.plans[0].osteotomies[1].shiftLateral, current.plans[0].osteotomies[1].shiftDistal, current.plans[0].osteotomies[1].lengthen], [0, 0, 0]);
+    current = selectOsteotomy(current, 0);
+    assert.equal(current.plans[0].activeCut, 0);
+    current = removeOsteotomy(current, 0);
+    assert.equal(current.plans[0].osteotomies.length, 1);
+    assert.equal(current.plans[0].osteotomies[0].bone, 'femur');
+  });
+
+  it('round-trips accepted model sigmaMm through planFile and parsePlanFile, while rejecting hostile sigmaMm', async () => {
+    const base = film();
+    const withSug = withSuggestions(
+      base,
+      { kneeCentre: [[200, 500]], ankleCentre: [[205, 900]] },
+      MODEL,
+      UNCHECKED,
+      { kneeCentre: [1.1, 1.4], ankleCentre: [0.8, 0.9] },
+    );
+    const accepted = acceptSuggestions(withSug);
+    const saved = await planFile(accepted, frame);
+    const kneeLabel = saved.plans[0].landmarks.find(l => l.name === 'kneeCentre')!;
+    assert.deepEqual(kneeLabel.sigmaMm, [1.1, 1.4]);
+
+    const reopened = await parsePlanFile(JSON.stringify(saved), accepted, frame);
+    assert.ok(!('error' in reopened));
+    assert.deepEqual(reopened.plans[0].sigmaMm?.kneeCentre, [1.1, 1.4]);
+    assert.deepEqual(reopened.plans[0].sigmaMm?.ankleCentre, [0.8, 0.9]);
+
+    // Hostile out-of-range sigmaMm is rejected cleanly.
+    const bad = structuredClone(saved);
+    bad.plans[0].landmarks.find(l => l.name === 'kneeCentre')!.sigmaMm = [-1, 999];
+    assert.deepEqual(await parsePlanFile(JSON.stringify(bad), accepted, frame), { error: 'content' });
+  });
+
+  it('widens WBL plateau by 0.46 while both model plateau points remain accepted and measures directly once moved', () => {
+    const base = film();
+    const withSug = withSuggestions(
+      base,
+      {
+        femoralHeadContour: [[180, 100], [200, 80], [220, 100]],
+        kneeCentre: [[200, 500]],
+        ankleCentre: [[240, 900]],
+        tibialPlateauMedial: [[224, 510]],
+        tibialPlateauLateral: [[176, 510]],
+      },
+      MODEL,
+      UNCHECKED,
+    );
+    const accepted = acceptSuggestions(withSug);
+    const widenedView = planView(accepted, frame);
+    assert.equal(widenedView.plateauRimExtensionSpanRatio, 0.46);
+    assert.ok(widenedView.leg.values.WBL.value !== null);
+
+    // Moving a plateau point to the rim turns off widening so WBL measures directly between the marked rims.
+    const moved = moveHandle(accepted, { kind: 'landmark', name: 'tibialPlateauMedial', index: 0 }, [224, 510]);
+    const directView = planView(moved, frame);
+    assert.equal(directView.plateauRimExtensionSpanRatio, 0);
+    assert.ok(directView.leg.values.WBL.value !== null);
+    assert.ok(Math.abs(widenedView.leg.values.WBL.value - directView.leg.values.WBL.value) > 5);
+  });
+
+  it('tracks cut provenance and autoPlanShown across edits, Undo, and plan file round-trips', async () => {
+    const key = filmKey(series, 0);
+    const base = plannedLeg(), leg = planView(base, frame).leg;
+    const htoCut: [Point, Point] = [[185, 590], [135, 590]];
+    const autoCut: Osteotomy = {
+      bone: 'tibia', cut: htoCut, hinge: htoCut[1], wedge: 'opening', degrees: 8.2, direction: 'valgus',
+      shiftLateral: 0, shiftDistal: 0, lengthen: 0, fragment: fragmentFor(htoCut, 'tibia', leg, [0.33, 0.33])!,
+    };
+
+    // 1. Hand-placed cut with Auto-plan never shown stays provenance='placed', autoPlanShown=false even after angle/hinge edits.
+    let step = place(base, { film: key, kind: 'cut', bone: 'tibia' }, htoCut[0], frame);
+    step = place(step.film, step.placing!, htoCut[1], frame);
+    let manual = updateOsteotomy(step.film, 0, { degrees: 7.5 });
+    manual = moveHandle(manual, { kind: 'hinge', cutIndex: 0 }, [134, 591]);
+    const manualFile = await planFile(manual, frame, new Date('2026-11-30T10:05:00.000Z'), { openedAt: '2026-11-30T10:00:00.000Z', activeSeconds: 42.34 });
+    assert.equal(manualFile.openedAt, '2026-11-30T10:00:00.000Z');
+    assert.equal(manualFile.activeSeconds, 42.3);
+    assert.equal(manualFile.plans[0].osteotomy?.provenance, 'placed');
+    assert.equal(manualFile.plans[0].osteotomy?.autoPlanShown, false);
+
+    // 2. Auto-plan cut starts accepted + autoPlanShown=true; visual cutout edits keep accepted, cut geometry edits mark moved.
+    const autoApplied = applyAutoPlan(base, [autoCut]);
+    assert.equal(autoApplied.plans[0].autoPlanShown, true);
+    assert.equal(autoApplied.plans[0].osteotomies[0].provenance, 'accepted');
+    const cutoutOnly = addFragmentVertex(autoApplied, 0, 0, [160, 590]);
+    assert.equal(cutoutOnly.plans[0].osteotomies[0].provenance, 'accepted');
+    const sameAngle = updateOsteotomy(autoApplied, 0, { degrees: 8.2 });
+    assert.equal(sameAngle.plans[0].osteotomies[0].provenance, 'accepted');
+    const autoUntouchedFile = await planFile(autoApplied, frame);
+    assert.equal(autoUntouchedFile.openedAt, undefined);
+    assert.equal(autoUntouchedFile.activeSeconds, undefined);
+    assert.equal(autoUntouchedFile.plans[0].osteotomy?.provenance, 'accepted');
+    assert.equal(autoUntouchedFile.plans[0].osteotomy?.autoPlanShown, true);
+
+    const autoMoved = updateOsteotomy(autoApplied, 0, { degrees: 9.0 });
+    assert.equal(autoMoved.plans[0].osteotomies[0].provenance, 'moved');
+    const autoMovedHinge = moveHandle(autoApplied, { kind: 'hinge', cutIndex: 0 }, [132, 592]);
+    assert.equal(autoMovedHinge.plans[0].osteotomies[0].provenance, 'moved');
+    const autoMovedFile = await planFile(autoMoved, frame);
+    assert.equal(autoMovedFile.plans[0].osteotomy?.provenance, 'moved');
+    assert.equal(autoMovedFile.plans[0].osteotomy?.autoPlanShown, true);
+
+    // 3. Place at CORA starts accepted and flips to moved when edited.
+    const cora = addCoraCut(base, 'tibia', frame);
+    assert.equal(cora.plans[0].osteotomies[0].provenance, 'accepted');
+    assert.equal(updateOsteotomy(cora, 0, { degrees: 6.5 }).plans[0].osteotomies[0].provenance, 'moved');
+
+    // 4. markAutoPlanShown survives Undo via keepShown so a later hand-placed cut still records autoPlanShown=true.
+    deformity.change(key, () => base);
+    const beforeAuto = deformity.snapshot();
+    deformity.markAutoPlanShown(key, base.plans[0].id);
+    assert.equal(deformity.get().films[key]?.plans[0].autoPlanShown, true);
+    deformity.restore(beforeAuto);
+    assert.equal(deformity.get().films[key]?.plans[0].autoPlanShown, true);
+    const afterUndo = deformity.get().films[key]!;
+    let s2 = place(afterUndo, { film: key, kind: 'cut', bone: 'tibia' }, htoCut[0], frame);
+    s2 = place(s2.film, s2.placing!, htoCut[1], frame);
+    const handAfterAutoFile = await planFile(s2.film, frame);
+    assert.equal(handAfterAutoFile.plans[0].osteotomy?.provenance, 'placed');
+    assert.equal(handAfterAutoFile.plans[0].osteotomy?.autoPlanShown, true);
+
+    // 5. Round-trip and untrusted input validation for openedAt, activeSeconds, cut provenance and autoPlanShown.
+    const reopenedManual = await parsePlanFile(JSON.stringify(manualFile), manual, frame);
+    assert.ok(!('error' in reopenedManual));
+    assert.equal(reopenedManual.openedAt, '2026-11-30T10:00:00.000Z');
+    assert.equal(reopenedManual.activeSeconds, 42.3);
+    assert.equal(reopenedManual.plans[0].osteotomies[0].provenance, 'placed');
+    assert.equal(reopenedManual.plans[0].osteotomies[0].autoPlanShown, false);
+    assert.equal(reopenedManual.plans[0].autoPlanShown, undefined);
+
+    const reopenedAuto = await parsePlanFile(JSON.stringify(autoMovedFile), autoMoved, frame);
+    assert.ok(!('error' in reopenedAuto));
+    assert.equal(reopenedAuto.plans[0].osteotomies[0].provenance, 'moved');
+    assert.equal(reopenedAuto.plans[0].osteotomies[0].autoPlanShown, true);
+    assert.equal(reopenedAuto.plans[0].autoPlanShown, true);
+
+    // Older files lacking timing and cut provenance fields still parse cleanly.
+    const legacy = structuredClone(manualFile);
+    delete legacy.openedAt;
+    delete legacy.activeSeconds;
+    delete legacy.plans[0].osteotomy!.provenance;
+    delete legacy.plans[0].osteotomy!.autoPlanShown;
+    const reopenedLegacy = await parsePlanFile(JSON.stringify(legacy), manual, frame);
+    assert.ok(!('error' in reopenedLegacy));
+    assert.equal(reopenedLegacy.openedAt, undefined);
+    assert.equal(reopenedLegacy.activeSeconds, undefined);
+
+    // Hostile timing or cut metadata values are rejected cleanly.
+    for (const badPatch of [
+      { openedAt: 'not-a-date' },
+      { openedAt: 12345 },
+      { activeSeconds: -1 },
+      { activeSeconds: 40_000_000 },
+      { activeSeconds: '12' },
+    ]) {
+      assert.deepEqual(await parsePlanFile(JSON.stringify({ ...manualFile, ...badPatch }), manual, frame), { error: 'content' }, JSON.stringify(badPatch));
+    }
+    for (const badCutPatch of [{ provenance: 'auto' }, { provenance: 1 }, { autoPlanShown: 'yes' }, { autoPlanShown: 1 }]) {
+      const hostile = structuredClone(manualFile);
+      Object.assign(hostile.plans[0].osteotomy!, badCutPatch);
+      assert.deepEqual(await parsePlanFile(JSON.stringify(hostile), manual, frame), { error: 'content' }, JSON.stringify(badCutPatch));
+    }
   });
 });

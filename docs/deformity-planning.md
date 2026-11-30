@@ -99,8 +99,8 @@ supplements.
 
 Suggest landmarks runs the landmark model on the film, on this computer (docs/landmark-model.md), and suggests all 14
 landmarks of the active plan's leg, unless the model is not sure of the leg's hip, knee and ankle (as on a film that
-stops above the ankles): then it suggests nothing and says so. Eleven were checked on real films: the femoral head, knee centre, condyles, plateau
-edges and ankle centre against the reader's points (the points behind mLDFA, MPTA, JLCA, HKA and MAD), the lower
+stops above the ankles): then it suggests nothing and says so. Eleven were checked on BMPLE's 69 test films: the femoral head, knee centre, condyles, plateau
+points and ankle centre against the BMPLE readers' points (note that those readers mark both medial and lateral plateau points inboard of the outer cortical rims, typically near 0.20 and 0.82 of outer plateau width, so the plateau points are checked against an inboard convention rather than outer cortical rims), the lower
 femoral shaft against the reader's point, and the other three shaft points against shaft midlines traced between the
 cortices. Three were not: the trochanter and the plafond, which the model learnt from synthetic films only. Beside the
 button, one line says what the model was trained on and that it
@@ -170,30 +170,46 @@ parallel only when nothing is missing.
 
 ### Osteotomy
 
-Place the cut takes two clicks: the cortex that opens (or closes), then the hinge's. The hinge starts at the second
-click and can be dragged. The fragment is a polygon around the leg below the cut (the cut carried 40% further each side,
-25 mm at least, down to 60 mm past the ankle), never a half-plane, so a film of both legs moves one leg only; its
-corners can be dragged. Then:
+**Auto-plan (AO / Paley)** (`src/imaging/deformity/autoplan.ts`, `src/imaging/deformity/autoplanRules.ts`, headless CLI `tools/autoplan-cli.ts`) evaluates single tibial (HTO), single femoral (DFO), double-level (DFO + HTO) and mid-shaft CORA strategies against a chosen target weight-bearing line (`50%`, `55%`, `62.5%`, `67.5%` or custom, defaulting to `62.5%` in varus and `50%` in neutral/valgus). Target WBL percentage is defined explicitly in `PLATEAU_WIDTH_DEFINITION` between `tibialPlateauMedial` (0%) and `tibialPlateauLateral` (100%) with an optional `plateauRimExtensionSpanRatio` rule (default `0.46` for inboard model plateau points; `0` when plateau rims are placed or moved manually) and `KNEE_CENTRE_CONVENTION` (published `two_point` default: femoral axis to notch top, tibial axis from plateau midpoint; `plateau_midpoint` and `intercondylar_notch_top` selectable), and the chosen target point (`targetWblPoint`) is drawn directly on the tibial plateau on the radiograph so the reader verifies plateau width visually. When a leg is already within `minSingleCutAngle` (`0.5°`) of the requested target WBL, the planner reports `status: "at_target"` rather than `"unavailable"`. Every numerical threshold and geometric offset lives as sourced data in `autoplanRules.ts` (`AUTOPLAN_RULES_VERSION`) with its verified DOI citation (`Paley 2002`, `Fujisawa 1979`, `Lobenhoffer & Agneskirchner 2003`, `Bellemans 2012`, `Feucht 2014`, `Nakayama 2018`, `Schröter 2019`, `Micicoi 2020`, `Lin JPOSNA 2020`, `Feucht 2021`) or an explicit `"Proposal for the surgeons"` status. Strategy choice follows an ordered, surgeon-readable rule list (no arbitrary numeric weights) recorded verbatim in `why`, enforcing editable post-op guardrails (`MPTA 85°–95°`, `mLDFA 85°–90°`, standing knee joint-line obliquity `|KJLO| ≤ 5°` per Nakayama 2018, and single-cut angle `≤ 15°`), favouring the single-level plan at the limit (badge "At the limit", the miss shown, the double-level plan named in `why` as the alternative within every guardrail) when it misses a guardrail by at most `dloSingleMissMinDeg` and a double-level plan meets them all, and the double-level plan above that margin, favouring a single-level plan that is within every guardrail when both bones are outside normal and no double-level plan fits (the angle left outside normal is named), never refusing while a tibial, femoral or double-level candidate is within every guardrail, requiring shaft-midline bend corroboration whenever proximal and distal shaft landmarks are present (and gating unchecked plafond/trochanter landmarks so nothing unchecked silently sets `origin: "diaphyseal"`, listing any contributing unchecked landmarks in `originUncheckedLandmarks`), and returning `status: "no_strategy_within_limits"` with `recommendedId: null` only when no tibial, femoral or double-level strategy meets the guardrails. Correction angle is the primary output; wedge height in mm uses an assumed metaphyseal width (`assumedBoneWidth`) and is labelled approximate until cortices are marked. Optional JLCA compensation subtracts `jlcaCompFactor * (|JLCA| - 2°)` directly from the solved bony cut angle. When optional per-landmark 1-sigma uncertainty (`sigmaMm`, supplied automatically from Stage B v3 suggestions until a landmark is moved by hand) is present, analytic central differences give pre-op `metricSigma` and deterministic seeded Monte Carlo perturbation (`borderlineSampleCount`, default 200) computes strategy `stability`, `borderline` (`flipShare >= 0.15`), `alternativeId`, and covariance-preserving `postSigma`; when absent, uncertainty is `null` and never fabricated. In direct JSON inputs to `tools/autoplan-cli.ts`, `lateral` is a direction vector in image pixel space (the same space as `points`): for anisotropic pixel spacing `[sx, sy]`, a physical vector `(lx, ly)` converts to `[lx / sx, ly / sy]`. A collapsible **Compare strategies** table displays every candidate side by side (limits, cut angles, estimated wedge, post-op mLDFA/MPTA/KJLO/WBL and Monte Carlo stability share); clicking any strategy card or comparison column applies its cuts onto the radiograph in one Undo step for live adjustment. The planner is a research planning aid only: it shows which geometry fits the chosen target if an osteotomy is indicated.
 
+Place the cut takes two clicks: the cortex that opens (or closes), then the hinge's; where a bone has a CORA of 1.5° or
+more, **Place at CORA** pre-places a Paley rule 1 cut right through the CORA along its transverse bisector, hinged on
+the convex cortex at the CORA angle. Multiple cuts (up to six, e.g. combined DFO + HTO or bifocal tibial cuts) can be
+planned on the same leg: their rigid motions compose proximally to distally (`M_0 ∘ M_1 ∘ …`) so intermediate and distal
+segments stay joined at every moved hinge and render cleanly without double-drawing or gaps.
+
+The fragment starts as a polygon around the leg below the cut (the cut carried 40% further each side, 25 mm at least,
+down to 60 mm past the ankle), never a half-plane, so a film of both legs moves one leg only. **Edit cutout** lets the
+reader drag corners, click or double-click edges to insert vertices (up to 32) and right-click or double-click a vertex
+to remove it; **Trace cutout** draws a freehand bone-hugging polygon; **Reset cutout** restores the default outline.
+Then:
+
+- On the film while simulating, grab the green rotation handle on a moved distal fragment to swing it live, drag the
+  moved bone fragment itself to translate along its lateral and distal axes (Shift snaps to 1° or 1 mm, Alt gives fine
+  precision), or drag the hinge and cut endpoints live against the subtle CORA bisector to watch Paley's rules respond.
 - Opening or closing wedge, the angle and its direction (valgus turns the distal end laterally). Which wedge a cut
   makes follows from the hinge's side and the direction: the first cortex moving away from the proximal fragment opens
   the cut, moving into it closes it. The panel says so when that differs from the wedge chosen, and the report and the
   drawing give the wedge the geometry makes.
-- Solve for MAD 0, or for the weight-bearing line at 62.5% of the plateau (Fujisawa), between 45° of varus and valgus,
-  on the leg measured again: a femoral cut moves the knee and the plateau too.
-- Shift lateral and distal, and lengthen along the bone, in mm.
+- Solve each cut for MAD 0, for the weight-bearing line at 62.5% of the plateau (Fujisawa), or for joint-specific
+  targets (`mLDFA 87°` on the femur, `MPTA 87°` and `LDTA 89°` on the tibia) between 45° of varus and valgus, on the
+  combined simulated leg: for a double-level correction, solve the femur to `mLDFA 87°` first and then solve the tibia
+  to the final WBL or MAD.
+- Shift lateral and distal, and lengthen along the bone, in mm, with one-click **Reset shifts**.
+- **Planning guides** toggles calibrated millimetre wedge ticks and extended intramedullary shaft reference lines.
 - The wedge height at the opening (or closing) cortex, 2 w sin(θ/2) with w the distance from the hinge to that cortex
   (Rolim 2016), and the limb's change in length.
 - Paley's rule: 1 with the cut through the CORA and the hinge on its transverse bisector; 2 with the hinge on the
   bisector and the cut away from the CORA; 3 with the hinge more than 5 mm off it, and the translation it leaves,
   2 d sin(θ/2) for a hinge d off the bisector. The distances are in mm, so a film measured in pixels gets no rule.
 
-Every landmark beyond the cut's line, distally along the bone, moves with the fragment and the leg is measured again at
-once (the outline says only which pixels are drawn moved); the panel lists now and planned
-side by side. The pane shows the fragment moved and the place it left dimmed, and says "Simulated". The fragment is the
-film itself, drawn by the pane's renderer with the fragment's turn and shift as its view and cut to its outline: no
-pixel is changed or copied into a new image, and the fragment can move past the film's edge. Show simulation turns this
-off to edit the landmarks it moved.
+Every landmark beyond a cut's line, distally along the bone, moves with the cumulative transform of all cuts proximal to
+it and the leg is measured again at once (the outline says only which pixels are drawn moved); the panel lists now and
+planned side by side, together with a per-cut summary for multi-level plans. The pane shows the moved fragments and the
+vacated area uniformly dimmed, carries a crisp angle/wedge HUD near each cut, and says "Simulated". Each fragment is the
+film itself, drawn by the pane's renderer with the segment's turn and shift as its view and cut to its outline: no pixel
+is changed or copied into a new image, and the fragment can move past the film's edge. Show simulation turns this off
+to edit the landmarks it moved.
 
 ### Undo, plans and saving
 
@@ -223,12 +239,11 @@ write beside the films; other browsers download each plan instead.
 - **The films** are the DICOM files directly inside the chosen folder (a Part 10 preamble, or a .dcm name), in the order
   a person would number them (2 before 10). Each has a state, read from the plan file beside it,
   `<film's file name>.veacom-plan.json`: no plan, plan saved, plan saved with suggestions shown (any landmark's
-  `suggestionShown`), plan saved with no landmark, or a plan file that cannot be read (not a version 1 plan, or over
+  `suggestionShown`), plan saved with no landmark, or a plan file that cannot be read (unsupported plan version, or over
   2 MB). The run starts at the first film without a plan, so a run stopped halfway goes on where it was. With patient
   data hidden, the folder's and the files' names are not shown: file names can name the patient.
 - **Above the plan**, the queue shows the film, Previous and Next, a list to go to any film, and two settings:
-  - **Suggestions** on or off. Off, Suggest landmarks cannot be pressed on the queue's films, so a film labelled with
-    them off records no suggestion shown (`suggestionShown` false).
+  - **Suggestions** on or off. Off disables Suggest landmarks, Auto-plan (including its plateau target marker) and Place at CORA on the queue's films, so an unaided run records no suggestion or automatic plan shown (`suggestionShown` and `autoPlanShown` stay false).
   - **Legs**: right, left or both, for each film that has no plan yet (among those the film shows). A film whose
     laterality names only the other leg gets that leg: a film is never given a leg it does not show.
 - **Opening a film** imports it, opens the plan on it, and takes the film shown before off the list (its files are not
@@ -238,7 +253,7 @@ write beside the films; other browsers download each plan instead.
   Save and next waits, and the queue says why. A file that does not open as an image, opens into the series of a film
   opened before it in the run, or holds several frames (a plan file holds one), is the queue's place with nothing to
   save, so Next goes past it. While pictures or a video are made from the pane, the queue waits.
-- **Save and next** is the only control that writes. It writes the film's plans (docs/deformity-labels.md) beside the
+- **Save and next** is the only control that writes. It writes the film's plans (docs/deformity-labels.md), together with the film's queue open time and active seconds (pointer or key activity on the pane or panel, excluding gaps over 60 s and summed across revisits), beside the
   film, then opens the next. The desktop's main process keeps the folder's paths and writes only beside the folder's
   own films, given by their place in the list; in the browser the page writes through the folder handle it was given.
   Either way it writes only a deformity plan, only over the plan file it read when the folder was opened (or wrote
@@ -267,5 +282,5 @@ would (`tests/source-renderer.browser.mjs`). Before, such a film failed to draw 
 - A keyboard way to place and nudge points: they are placed and moved with the mouse, pen or touch only.
 - A real-film check of the trochanter and plafond suggestions: no public dataset the model learnt from labels them, and
   no reference traced on its films is reliable enough yet.
-- Snapping points to bone edges, automatic ball detection, stitched films, implant templates, double-level and dome
-  osteotomies, sagittal analysis and printing the report through the system print dialog (PR #31's path).
+- Snapping points to bone edges, automatic ball detection, stitched films, implant templates, dome osteotomies,
+  sagittal analysis and printing the report through the system print dialog (PR #31's path).
