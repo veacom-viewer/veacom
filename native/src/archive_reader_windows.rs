@@ -1,16 +1,18 @@
-//! The system's archive reader (system_archive.rs), confined from before its first instruction to the archive it is
-//! given and the pipes it writes to.
+//! The system's archive reader (system_archive.rs), confined from before its first instruction: no network, no window
+//! manager, and of the files and registry keys only those Windows grants every less privileged AppContainer, and its
+//! own.
 //!
 //! Windows creates the reader suspended and already inside its job (PROC_THREAD_ATTRIBUTE_JOB_LIST), in an AppContainer
 //! of its own, with its calls into the window manager turned off, and with no handle of the engine's but the three it
 //! is given (PROC_THREAD_ATTRIBUTE_HANDLE_LIST). Its first thread runs only once Windows says the reader is in that job.
 //!
 //! - The AppContainer (AppContainer isolation, in the Windows security documentation) has no capability, so the reader
-//!   has no network. It is a less privileged one, outside ALL APPLICATION PACKAGES: of the files and registry keys it
-//!   opens only those granted to all restricted application packages, by default the Windows and Program Files
-//!   folders. None of the user's files, registry or folders is granted to it, nor any folder that lets the Users group
-//!   in, as a new drive's do by default. It runs at low integrity, made from a token that holds no privilege but
-//!   bypassing traverse checking.
+//!   has no network, file shares included. It is a less privileged one, outside ALL APPLICATION PACKAGES: of the files
+//!   and registry keys it opens only those granted to all restricted application packages, by default the Windows and
+//!   Program Files folders and parts of the machine's registry, and its own profile's folder and registry key, which it
+//!   may also write until it ends. None of the user's files, registry or folders is granted to it, nor any folder that
+//!   lets the Users group in, as a new drive's do by default. Volumes without access lists (FAT, exFAT, discs) were not
+//!   checked. It runs at low integrity, made from a token that holds no privilege but bypassing traverse checking.
 //! - It makes no call into the window manager or its graphics (win32k): Windows refuses them all, from its start
 //!   (PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON). It opens no desktop, so it reads no
 //!   screen. The user's desktop lets all restricted application packages read it, and from a desktop of its own the
@@ -282,7 +284,7 @@ pub(crate) fn pipe(bytes: u32) -> io::Result<(io::PipeReader, io::PipeWriter)> {
 /// Removes the profiles of readers whose engine stopped before they ended: those whose marker no engine holds open.
 /// Gives how many it removed. A marker it cannot read or remove is left for the next start.
 pub fn remove_left_profiles() -> io::Result<usize> {
-    let entries = match fs::read_dir(markers()) {
+    let entries = match fs::read_dir(markers()?) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(error) => return Err(error),
@@ -313,9 +315,15 @@ pub fn remove_left_profiles() -> io::Result<usize> {
     Ok(removed)
 }
 
-/// Where the markers of live profiles are: one file for each, named as its profile.
-fn markers() -> PathBuf {
-    std::env::temp_dir().join("veacom-reader-profiles")
+/// Where the markers of live profiles are: one file for each, named as its profile. They are kept in the local
+/// application data folder, which a clean-up of temporary files leaves alone: a marker removed there would leave its
+/// profile for good.
+fn markers() -> io::Result<PathBuf> {
+    let local = std::env::var_os("LOCALAPPDATA")
+        .ok_or_else(|| io::Error::other("LOCALAPPDATA is not set"))?;
+    Ok(PathBuf::from(local)
+        .join("VEAcom")
+        .join("archive-reader-profiles"))
 }
 
 /// Whether `name` is a reader's profile's: no other AppContainer profile is ever removed.
@@ -336,7 +344,7 @@ struct Profile {
 
 impl Profile {
     fn new() -> io::Result<Self> {
-        let folder = markers();
+        let folder = markers()?;
         fs::create_dir_all(&folder)?;
         let name = format!(
             "{PROFILE}{}",
@@ -632,24 +640,28 @@ mod tests {
     use crate::system_archive::{READ, reader, tests::stored_rar};
     use std::io::Read;
     use windows_sys::Win32::{
-        Foundation::{ERROR_SUCCESS, INVALID_HANDLE_VALUE, LUID, LocalFree},
+        Foundation::{
+            ERROR_ACCESS_DENIED, ERROR_NETWORK_ACCESS_DENIED, ERROR_SUCCESS, INVALID_HANDLE_VALUE,
+            LUID, LocalFree,
+        },
         NetworkManagement::WindowsFirewall::{
             INET_FIREWALL_APP_CONTAINER, NetworkIsolationEnumAppContainers,
             NetworkIsolationFreeAppContainers,
         },
         Security::{
             ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AccessCheck, AddAccessAllowedAceEx,
+            AddMandatoryAce,
             Authorization::{ConvertStringSidToSidW, SE_FILE_OBJECT, SetNamedSecurityInfoW},
             CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, DuplicateTokenEx,
             EqualSid, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetFileSecurityW, GetLengthSid,
             GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, InitializeAcl,
-            LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, OBJECT_INHERIT_ACE,
-            OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SecurityImpersonation,
-            TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS, TOKEN_IMPERSONATE,
-            TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_USER,
-            TokenAppContainerSid, TokenCapabilities, TokenImpersonation, TokenIntegrityLevel,
-            TokenIsAppContainer, TokenPrivileges, TokenUser, WELL_KNOWN_SID_TYPE,
-            WinBuiltinUsersSid, WinWorldSid,
+            LABEL_SECURITY_INFORMATION, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
+            OBJECT_INHERIT_ACE, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+            SYSTEM_MANDATORY_LABEL_ACE, SecurityImpersonation, TOKEN_APPCONTAINER_INFORMATION,
+            TOKEN_GROUPS, TOKEN_IMPERSONATE, TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL,
+            TOKEN_PRIVILEGES, TOKEN_USER, TokenAppContainerSid, TokenCapabilities,
+            TokenImpersonation, TokenIntegrityLevel, TokenIsAppContainer, TokenPrivileges,
+            TokenUser, WELL_KNOWN_SID_TYPE, WinBuiltinUsersSid, WinLowLabelSid, WinWorldSid,
         },
         Storage::FileSystem::{
             FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
@@ -668,7 +680,7 @@ mod tests {
             },
             SystemServices::{
                 JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT, PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY,
-                SECURITY_MANDATORY_LOW_RID,
+                SECURITY_MANDATORY_LOW_RID, SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
             },
             Threading::{GetProcessMitigationPolicy, ProcessSystemCallDisablePolicy},
         },
@@ -942,6 +954,60 @@ mod tests {
         assert!(set);
     }
 
+    /// Gives what is at `path`, and what is made in it, a low integrity label: a process at low integrity may write
+    /// there where the access list lets it.
+    fn label_low(path: &Path) {
+        let low = Sid::known(WinLowLabelSid).unwrap();
+        // SAFETY: the SID is valid.
+        let length = size_of::<ACL>() as u32
+            + (size_of::<SYSTEM_MANDATORY_LABEL_ACE>() - size_of::<u32>()) as u32
+            + unsafe { GetLengthSid(low.sid()) };
+        let mut storage = vec![0u32; (length as usize).div_ceil(size_of::<u32>())];
+        let list: *mut ACL = storage.as_mut_ptr().cast();
+        let path = wide(path.as_os_str());
+        // SAFETY: the list's storage holds `length` bytes, its one entry counted in; the name is NUL-terminated.
+        let set = unsafe {
+            InitializeAcl(list, length, ACL_REVISION) != 0
+                && AddMandatoryAce(
+                    list,
+                    ACL_REVISION,
+                    OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+                    SYSTEM_MANDATORY_LABEL_NO_WRITE_UP,
+                    low.sid(),
+                ) != 0
+                && SetNamedSecurityInfoW(
+                    path.as_ptr(),
+                    SE_FILE_OBJECT,
+                    LABEL_SECURITY_INFORMATION,
+                    null_mut(),
+                    null_mut(),
+                    null_mut(),
+                    list,
+                ) == ERROR_SUCCESS
+        };
+        assert!(set);
+    }
+
+    /// ALL RESTRICTED APPLICATION PACKAGES, which a less privileged AppContainer is one of.
+    fn all_restricted_packages() -> Sid {
+        let name = wide(OsStr::new("S-1-15-2-2"));
+        let mut converted = null_mut();
+        // SAFETY: the name is NUL-terminated, and `converted` receives a SID freed below.
+        assert_ne!(
+            unsafe { ConvertStringSidToSidW(name.as_ptr(), &mut converted) },
+            0
+        );
+        let mut sid = Sid::empty();
+        // SAFETY: the storage holds any SID; the converted one is copied there, then freed once.
+        let copied = unsafe {
+            let copied = CopySid(SECURITY_MAX_SID_SIZE, sid.0.as_mut_ptr().cast(), converted);
+            LocalFree(converted);
+            copied
+        };
+        assert_ne!(copied, 0);
+        sid
+    }
+
     /// The user's own SID, from the engine's token.
     fn user_of(own: &OwnedHandle) -> Vec<usize> {
         token_information(own, TokenUser).unwrap()
@@ -1142,7 +1208,7 @@ mod tests {
     }
 
     #[test]
-    fn the_reader_opens_no_file_of_this_users_nor_of_another_drive_and_writes_nowhere() {
+    fn the_reader_writes_only_where_windows_lets_its_confinement() {
         let Some(program) = reader() else {
             eprintln!("skipped: this system has no bsdtar");
             return;
@@ -1151,12 +1217,14 @@ mod tests {
         let user = user_of(&own);
         // SAFETY: Windows wrote a TOKEN_USER there, whose SID points into the storage.
         let user = unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
-        let (users, everyone) = (
+        let (users, everyone, packages) = (
             Sid::known(WinBuiltinUsersSid).unwrap(),
             Sid::known(WinWorldSid).unwrap(),
+            all_restricted_packages(),
         );
         // An import's extraction folder, which lets in the user and the system alone (archive_temp.rs); a folder the
-        // Users group may read, as a new drive's folders are; and one that lets everyone do everything.
+        // Users group may read, as a new drive's folders are; one that lets everyone do everything; and one that lets
+        // all restricted application packages write, at low integrity.
         let private = crate::archive_temp::create("veacom-import-").unwrap();
         let parent = crate::test_dir::tempdir().unwrap();
         let shared = folder(
@@ -1168,26 +1236,100 @@ mod tests {
             ],
         );
         let open = folder(parent.path(), "open", &[(everyone.sid(), FILE_ALL_ACCESS)]);
-        for at in [private.path(), shared.as_path()] {
-            std::fs::write(at.join("own.dcm"), b"a file of this user's").unwrap();
-        }
+        let granted = folder(
+            parent.path(),
+            "packages",
+            &[
+                (user, FILE_ALL_ACCESS),
+                (
+                    packages.sid(),
+                    FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE,
+                ),
+            ],
+        );
+        label_low(&granted);
         let run = |args: &[&str]| {
             let (reader, stream, complaints) = created(&program, args, &[("a.dcm", b"first file")]);
             reader.start().unwrap();
             finished(&reader, stream, complaints)
         };
-        // Asked for a file by its name, the reader cannot open it, in the user's folder or the shared one;
-        for at in [private.path(), shared.as_path()] {
-            let own = at.join("own.dcm");
-            let (written, said, code) = run(&["-cf", "-", own.to_str().unwrap()]);
-            assert_ne!(code, Some(0), "{said}");
-            assert!(!holds(&written, b"a file of this user's"));
-        }
-        // asked to write the archive's files into any of the three, it writes nothing there.
+        // Asked to write the archive's files where Windows lets it, the reader writes them;
+        let (_, said, code) = run(&["-xf", "-", "-C", granted.to_str().unwrap()]);
+        assert_eq!(code, Some(0), "{said}");
+        assert_eq!(std::fs::read(granted.join("a.dcm")).unwrap(), b"first file");
+        // asked to write them into any of the other three, it writes nothing there.
         for at in [private.path(), shared.as_path(), open.as_path()] {
             let (_, said, code) = run(&["-xf", "-", "-C", at.to_str().unwrap()]);
             assert_ne!(code, Some(0), "{said}");
             assert!(!at.join("a.dcm").exists());
+        }
+    }
+
+    #[test]
+    #[allow(
+        clippy::print_stdout,
+        reason = "run in the reader's confinement, the test answers its own first run on its standard output"
+    )]
+    fn the_reader_opens_no_file_of_this_users() {
+        if in_an_appcontainer() {
+            // This test, started by itself below in the reader's confinement, with one path a line as its standard
+            // input: it reads each, and says how it went.
+            let mut paths = String::new();
+            io::stdin().read_to_string(&mut paths).unwrap();
+            for path in paths.lines() {
+                match fs::read(path) {
+                    Ok(bytes) => println!("probe: read {} bytes of {path}", bytes.len()),
+                    Err(error) => println!(
+                        "probe: error {} for {path}",
+                        error.raw_os_error().unwrap_or(0)
+                    ),
+                }
+            }
+            return;
+        }
+        let Some(program) = reader() else {
+            eprintln!("skipped: this system has no bsdtar");
+            return;
+        };
+        let own = own_token().unwrap();
+        let user = user_of(&own);
+        // SAFETY: Windows wrote a TOKEN_USER there, whose SID points into the storage.
+        let user = unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        let users = Sid::known(WinBuiltinUsersSid).unwrap();
+        // A file in an import's extraction folder, which lets in the user and the system alone (archive_temp.rs), and
+        // one in a folder the Users group may read, as a new drive's folders are.
+        let private = crate::archive_temp::create("veacom-import-").unwrap();
+        let parent = crate::test_dir::tempdir().unwrap();
+        let shared = folder(
+            parent.path(),
+            "users",
+            &[
+                (user, FILE_ALL_ACCESS),
+                (users.sid(), FILE_GENERIC_READ | FILE_GENERIC_EXECUTE),
+            ],
+        );
+        let files = [private.path().join("own.dcm"), shared.join("own.dcm")];
+        for file in &files {
+            fs::write(file, b"a file of this user's").unwrap();
+        }
+        let paths = [files[0].as_path(), files[1].as_path(), program.as_path()];
+        let input: Vec<&str> = paths.iter().map(|path| path.to_str().unwrap()).collect();
+        let told = run_confined(
+            "archive_reader_windows::tests::the_reader_opens_no_file_of_this_users",
+            input.join("\n").as_bytes(),
+        );
+        // Run in the reader's confinement, the test may open neither of the user's files,
+        for file in &files {
+            let refused = format!("probe: error {ERROR_ACCESS_DENIED} for {}", file.display());
+            assert!(told.contains(&refused), "{told}");
+        }
+        // while it reads the system's archive reader, which Windows lets all restricted application packages read.
+        let size = fs::metadata(&program).unwrap().len();
+        let read = format!("probe: read {size} bytes of {}", program.display());
+        assert!(told.contains(&read), "{told}");
+        // The engine itself reads all three.
+        for path in paths {
+            fs::read(path).unwrap();
         }
     }
 
@@ -1288,12 +1430,47 @@ mod tests {
             "archive_reader_windows::tests::the_reader_reaches_no_network",
             listener.local_addr().unwrap().to_string().as_bytes(),
         );
-        // Run in the reader's confinement, the test could not connect: nothing reached the port.
+        // Run in the reader's confinement, the test could not connect: nothing reached the port. Windows closes this
+        // computer's own addresses to every AppContainer; what keeps the reader off every other network is that it holds
+        // no capability (the_reader_is_in_its_job_and_its_appcontainer_before_its_first_instruction).
         assert!(told.contains("probe: not connected"), "{told}");
         assert_eq!(reached(), Err(io::ErrorKind::WouldBlock));
         // From the engine itself, the port is reached.
         std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         assert_eq!(reached(), Ok(()));
+    }
+
+    /// A file on a share this computer does not have: its file server tells the engine it has no such share.
+    const NO_SUCH_SHARE: &str = r"\\localhost\VEAcomNoSuchShare\file";
+
+    /// Windows' error code for asking for `NO_SUCH_SHARE`.
+    fn share_error() -> i32 {
+        fs::metadata(NO_SUCH_SHARE)
+            .err()
+            .and_then(|error| error.raw_os_error())
+            .unwrap_or(0)
+    }
+
+    #[test]
+    #[allow(
+        clippy::print_stdout,
+        reason = "run in the reader's confinement, the test answers its own first run on its standard output"
+    )]
+    fn the_reader_reaches_no_file_share() {
+        let refused = ERROR_NETWORK_ACCESS_DENIED as i32;
+        if in_an_appcontainer() {
+            // This test, started by itself below in the reader's confinement: it asks for a file on a share.
+            println!("probe: error {}", share_error());
+            return;
+        }
+        let told = run_confined(
+            "archive_reader_windows::tests::the_reader_reaches_no_file_share",
+            b"",
+        );
+        // Run in the reader's confinement, the test is refused network access before any file server is asked;
+        assert!(told.contains(&format!("probe: error {refused}")), "{told}");
+        // the engine itself is answered, by the file server or for want of one.
+        assert_ne!(share_error(), refused);
     }
 
     /// DESKTOP_READOBJECTS (winuser.h): what reading a desktop, and the screen it shows, starts with.
@@ -1373,13 +1550,6 @@ mod tests {
         let folder = crate::test_dir::tempdir().unwrap();
         let probe = folder.path().join("probe.exe");
         fs::copy(std::env::current_exe().unwrap(), &probe).unwrap();
-        let mut packages = null_mut();
-        let packages_name = wide(OsStr::new("S-1-15-2-2"));
-        // SAFETY: the name is NUL-terminated, and `packages` receives a SID freed below.
-        assert_ne!(
-            unsafe { ConvertStringSidToSidW(packages_name.as_ptr(), &mut packages) },
-            0
-        );
         let own = own_token().unwrap();
         let user = user_of(&own);
         // SAFETY: Windows wrote a TOKEN_USER there, whose SID points into the storage.
@@ -1388,11 +1558,12 @@ mod tests {
             &probe,
             &[
                 (user, FILE_ALL_ACCESS),
-                (packages, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE),
+                (
+                    all_restricted_packages().sid(),
+                    FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
+                ),
             ],
         );
-        // SAFETY: the SID came from ConvertStringSidToSidW, and is freed once.
-        unsafe { LocalFree(packages) };
         let given = folder.path().join("input");
         fs::write(&given, input).unwrap();
         let (stream, output) = io::pipe().unwrap();
@@ -1454,12 +1625,13 @@ mod tests {
         assert_eq!(made, S_OK);
         // SAFETY: the SID came from CreateAppContainerProfile, and is freed once.
         unsafe { FreeSid(sid) };
-        fs::create_dir_all(markers()).unwrap();
-        fs::write(markers().join(&name), b"").unwrap();
+        let markers = markers().unwrap();
+        fs::create_dir_all(&markers).unwrap();
+        fs::write(markers.join(&name), b"").unwrap();
         assert!(listed(&name));
         remove_left_profiles().unwrap();
         assert!(!listed(&name));
-        assert!(!markers().join(&name).exists());
+        assert!(!markers.join(&name).exists());
     }
 
     #[test]

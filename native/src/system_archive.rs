@@ -8,8 +8,8 @@
 //! almost empty environment and no window. Every name and size in its stream is checked here before a file is made,
 //! as a ZIP entry's is (ingest.rs): the reader's own checks are not relied on. The archive's own headers are walked
 //! first (rar_headers.rs), and each file written is compared with the CRC-32 they give. The reader is confined from
-//! its first instruction to the archive and the pipes it writes to, with no network (archive_reader_windows.rs). macOS
-//! and Linux have no reader confined that way here, and refuse RAR (ingest.rs).
+//! its first instruction, with no network and none of the user's files (archive_reader_windows.rs). macOS and Linux
+//! have no reader confined that way here, and refuse RAR (ingest.rs).
 
 use crate::archive_reader_windows::Reader;
 use anyhow::{Context, Result, anyhow, bail};
