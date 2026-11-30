@@ -45,9 +45,9 @@ pub mod pictures;
 pub mod progress;
 pub mod projection;
 pub mod random;
-// RAR, through the system's archive reader started restricted: Windows only (system_archive.rs).
+// RAR, through the system's archive reader confined from its start: Windows only (system_archive.rs).
 #[cfg(windows)]
-mod archive_reader_windows;
+pub mod archive_reader_windows;
 #[cfg(windows)]
 mod rar_headers;
 pub mod rle_guard;

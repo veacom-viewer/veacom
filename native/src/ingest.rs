@@ -2864,7 +2864,7 @@ pub fn import_session_from(
             archives.push(dir);
             root
         } else if is_rar_file(path) {
-            // Only Windows starts the system's archive reader restricted from its first instruction
+            // Only Windows starts the system's archive reader confined from its first instruction
             // (archive_reader_windows.rs); macOS, Linux and the browser do not ask a reader at all.
             #[cfg(not(windows))]
             bail!(coded!(

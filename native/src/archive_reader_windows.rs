@@ -1,44 +1,48 @@
-//! The system's archive reader (system_archive.rs), started with its restrictions in place before its first
-//! instruction.
+//! The system's archive reader (system_archive.rs), confined from before its first instruction to the archive it is
+//! given and the pipes it writes to.
 //!
-//! Windows creates the reader suspended and already inside its job (PROC_THREAD_ATTRIBUTE_JOB_LIST), whose limits are
-//! set before the reader exists, with a token of its own and with no handle of the engine's but the three it is given
-//! (PROC_THREAD_ATTRIBUTE_HANDLE_LIST). Its first thread runs only once Windows says the reader is in that job.
+//! Windows creates the reader suspended and already inside its job (PROC_THREAD_ATTRIBUTE_JOB_LIST), in an AppContainer
+//! of its own, with its calls into the window manager turned off, and with no handle of the engine's but the three it
+//! is given (PROC_THREAD_ATTRIBUTE_HANDLE_LIST). Its first thread runs only once Windows says the reader is in that job.
 //!
+//! - The AppContainer (AppContainer isolation, in the Windows security documentation) has no capability, so the reader
+//!   has no network. It is a less privileged one, outside ALL APPLICATION PACKAGES: of the files and registry keys it
+//!   opens only those granted to all restricted application packages, by default the Windows and Program Files
+//!   folders. None of the user's files, registry or folders is granted to it, nor any folder that lets the Users group
+//!   in, as a new drive's do by default. It runs at low integrity, made from a token that holds no privilege but
+//!   bypassing traverse checking.
+//! - It makes no call into the window manager or its graphics (win32k): Windows refuses them all, from its start
+//!   (PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON). It opens no desktop, so it reads no
+//!   screen. The user's desktop lets all restricted application packages read it, and from a desktop of its own the
+//!   reader could still open the user's. The system's reader makes no such call to read an archive.
 //! - The job ends the reader with the engine, lets it start no program, shows no error window for it, keeps it from
 //!   other programs' windows, the clipboard, other desktops and the computer's settings, and bounds its memory.
-//! - The token is the engine's, restricted (Restricted Tokens, in the Windows security documentation): every access is
-//!   checked a second time against the restricting SIDs alone, which the user's own folders and registry do not name.
-//!   It holds no privilege but bypassing traverse checking, and runs at low integrity (Mandatory Integrity Control): it
-//!   can write nowhere the user can, and open none of the user's programs.
 //! - It starts with no console, so no console host runs beside it.
 //!
-//! Neither the job nor the token separates the reader from the desktop it runs on or from the network: a window
-//! station of its own, or an AppContainer, would.
+//! Windows keeps an AppContainer's profile in the user's registry and local application data. The reader's is made for
+//! it and removed once it has ended. A marker, which the engine holds open while the profile lives, lets the next
+//! engine to start remove a profile left behind by an engine that stopped abruptly (remove_left_profiles).
 
 use std::{
     ffi::OsStr,
-    fs::File,
+    fs::{self, File},
     io, iter,
     marker::PhantomData,
     os::windows::{
         ffi::OsStrExt,
+        fs::OpenOptionsExt,
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    path::Path,
+    path::{Path, PathBuf},
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
-    Foundation::{GENERIC_ALL, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0},
+    Foundation::{HANDLE, HANDLE_FLAG_INHERIT, S_OK, SetHandleInformation, WAIT_OBJECT_0},
     Security::{
-        ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AddAccessAllowedAce, CreateRestrictedToken,
-        CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, GetLengthSid, GetSidSubAuthority,
-        GetTokenInformation, InitializeAcl, InitializeSid, PSID, SECURITY_MAX_SID_SIZE,
-        SID_AND_ATTRIBUTES, SID_IDENTIFIER_AUTHORITY, SetTokenInformation, TOKEN_ADJUST_DEFAULT,
-        TOKEN_ASSIGN_PRIMARY, TOKEN_DEFAULT_DACL, TOKEN_DUPLICATE, TOKEN_GROUPS,
-        TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TOKEN_USER, TokenDefaultDacl,
-        TokenGroups, TokenIntegrityLevel, TokenUser, WELL_KNOWN_SID_TYPE, WinBuiltinUsersSid,
-        WinLocalSystemSid, WinLowLabelSid, WinWorldSid,
+        CopySid, CreateRestrictedToken, DISABLE_MAX_PRIVILEGE, FreeSid,
+        Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile},
+        PSID, SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
+        TOKEN_QUERY,
     },
     System::{
         JobObjects::{
@@ -53,14 +57,15 @@ use windows_sys::Win32::{
             JobObjectExtendedLimitInformation, SetInformationJobObject,
         },
         Pipes::CreatePipe,
-        SystemServices::{SE_GROUP_INTEGRITY, SE_GROUP_LOGON_ID},
         Threading::{
             CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, DETACHED_PROCESS,
             DeleteProcThreadAttributeList, EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess,
             GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList, OpenProcessToken,
-            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST, PROCESS_INFORMATION,
-            ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
-            UpdateProcThreadAttribute, WaitForSingleObject,
+            PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES,
+            PROCESS_INFORMATION, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
+            TerminateProcess, UpdateProcThreadAttribute, WaitForSingleObject,
         },
     },
 };
@@ -83,13 +88,27 @@ const SCREEN: JOB_OBJECT_UILIMIT = JOB_OBJECT_UILIMIT_DESKTOP
     | JOB_OBJECT_UILIMIT_READCLIPBOARD
     | JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS
     | JOB_OBJECT_UILIMIT_WRITECLIPBOARD;
+/// PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT (winbase.h): the AppContainer is a less privileged one.
+const LESS_PRIVILEGED: u32 = 1;
+/// PROCESS_CREATION_MITIGATION_POLICY_WIN32K_SYSTEM_CALL_DISABLE_ALWAYS_ON (winbase.h): Windows refuses the reader every
+/// call into the window manager and its graphics.
+const NO_WINDOW_MANAGER: u64 = 1 << 28;
+/// How every reader's profile is named: this, then 24 random hexadecimal digits.
+const PROFILE: &str = "VEAcom.ArchiveReader.";
+/// How long a reader that has been ended is waited for before its profile goes, in ms.
+const ENDING: u32 = 5_000;
 
-/// The reader's process and its job.
+/// The reader's process, its job and its profile. Dropped, it ends the reader, then removes its profile.
 pub(crate) struct Reader {
     process: OwnedHandle,
     thread: OwnedHandle,
     /// The engine's handle to the job, the only one: the job ends the reader when it closes.
     job: OwnedHandle,
+    #[allow(
+        dead_code,
+        reason = "held until the reader has ended, then removed when dropped"
+    )]
+    profile: Profile,
 }
 
 impl Reader {
@@ -132,8 +151,18 @@ impl Reader {
     }
 }
 
-/// Creates the reader suspended, in its job, with its token, `input` as its standard input and the other two as its
-/// standard output and error, which are all it inherits. The engine's copies of the three close on return.
+impl Drop for Reader {
+    fn drop(&mut self) {
+        // The fields drop after this, in their order: the job, then the profile, both once the reader has ended.
+        self.end();
+        // SAFETY: the process's handle is open.
+        unsafe { WaitForSingleObject(self.process.as_raw_handle(), ENDING) };
+    }
+}
+
+/// Creates the reader suspended, in its job and AppContainer and with no window manager, with `input` as its standard
+/// input and the other two as its standard output and error, which are all it inherits. The engine's copies of the
+/// three close on return.
 pub(crate) fn create(
     program: &Path,
     args: &[&str],
@@ -144,8 +173,10 @@ pub(crate) fn create(
     let folder = program
         .parent()
         .ok_or_else(|| io::Error::other("The archive reader has no folder"))?;
+    let environment = environment()?;
+    let profile = Profile::new()?;
     let job = job()?;
-    let token = token()?;
+    let token = token(&own_token()?)?;
     let given: [HANDLE; 3] = [
         input.as_raw_handle(),
         output.as_raw_handle(),
@@ -160,9 +191,24 @@ pub(crate) fn create(
         }
     }
     let jobs = [job.as_raw_handle()];
-    let mut attributes = Attributes::new(2)?;
+    // No capability: no network, no library, no device.
+    let container = [SECURITY_CAPABILITIES {
+        AppContainerSid: profile.container.sid(),
+        Capabilities: null_mut(),
+        CapabilityCount: 0,
+        Reserved: 0,
+    }];
+    let less_privileged = [LESS_PRIVILEGED];
+    let no_window_manager = [NO_WINDOW_MANAGER];
+    let mut attributes = Attributes::new(5)?;
     attributes.set(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &given)?;
     attributes.set(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+    attributes.set(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &container)?;
+    attributes.set(
+        PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
+        &less_privileged,
+    )?;
+    attributes.set(PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, &no_window_manager)?;
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -172,15 +218,14 @@ pub(crate) fn create(
         startup.StartupInfo.hStdError,
     ] = given;
     startup.lpAttributeList = attributes.list();
-    let (application, mut line, environment, folder) = (
+    let (application, mut line, folder) = (
         wide(program.as_os_str()),
         command_line(program, args),
-        environment(),
         wide(folder.as_os_str()),
     );
     let mut created = PROCESS_INFORMATION::default();
     // SAFETY: the strings are NUL-terminated, the environment ends with its empty string, the startup information is
-    // of its own size and its list holds values that live through the call, and the token is open for assigning.
+    // whole and its list holds values that live through the call, and the token is open for assigning.
     let made = unsafe {
         CreateProcessAsUserW(
             token.as_raw_handle(),
@@ -213,6 +258,7 @@ pub(crate) fn create(
         process,
         thread,
         job,
+        profile,
     })
 }
 
@@ -231,6 +277,144 @@ pub(crate) fn pipe(bytes: u32) -> io::Result<(io::PipeReader, io::PipeWriter)> {
         )
     };
     Ok((read.into(), write.into()))
+}
+
+/// Removes the profiles of readers whose engine stopped before they ended: those whose marker no engine holds open.
+/// Gives how many it removed. A marker it cannot read or remove is left for the next start.
+pub fn remove_left_profiles() -> io::Result<usize> {
+    let entries = match fs::read_dir(markers()) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let Some(name) = entry
+            .file_name()
+            .to_str()
+            .filter(|name| is_profile(name))
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        // An engine holds the marker of a profile in use, and it cannot be opened.
+        let Ok(marker) = File::options().read(true).share_mode(0).open(entry.path()) else {
+            continue;
+        };
+        let name = wide(OsStr::new(&name));
+        // SAFETY: the name is NUL-terminated. Windows reports a profile that is not there as removed.
+        if unsafe { DeleteAppContainerProfile(name.as_ptr()) } == S_OK {
+            removed += 1;
+            drop(marker);
+            // An engine starting at the same moment may have opened the marker since; it removes it then.
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    Ok(removed)
+}
+
+/// Where the markers of live profiles are: one file for each, named as its profile.
+fn markers() -> PathBuf {
+    std::env::temp_dir().join("veacom-reader-profiles")
+}
+
+/// Whether `name` is a reader's profile's: no other AppContainer profile is ever removed.
+fn is_profile(name: &str) -> bool {
+    name.strip_prefix(PROFILE)
+        .is_some_and(|rest| rest.len() == 24 && rest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// One reader's AppContainer profile, made for it and removed when dropped.
+struct Profile {
+    name: Vec<u16>,
+    /// The AppContainer's SID.
+    container: Sid,
+    /// The profile's marker, open, and so locked, as long as the profile lives.
+    marker: Option<File>,
+    path: PathBuf,
+}
+
+impl Profile {
+    fn new() -> io::Result<Self> {
+        let folder = markers();
+        fs::create_dir_all(&folder)?;
+        let name = format!(
+            "{PROFILE}{}",
+            crate::random::hex(&crate::random::bytes::<12>())
+        );
+        let path = folder.join(&name);
+        // The marker comes first and stays open while the profile lives: an engine that stops abruptly leaves it for
+        // the next engine to find.
+        let marker = File::options()
+            .write(true)
+            .create_new(true)
+            .share_mode(0)
+            .open(&path)?;
+        let (name, description) = (
+            wide(OsStr::new(&name)),
+            wide(OsStr::new("Reads one RAR archive for VEAcom")),
+        );
+        let mut sid = null_mut();
+        // SAFETY: the strings are NUL-terminated, there is no capability, and `sid` receives a SID freed when dropped.
+        let made = unsafe {
+            CreateAppContainerProfile(
+                name.as_ptr(),
+                name.as_ptr(),
+                description.as_ptr(),
+                null(),
+                0,
+                &mut sid,
+            )
+        };
+        if made != S_OK {
+            drop(marker);
+            // No profile was made: its marker stands for nothing, and a marker left here is removed at the next start.
+            let _ = fs::remove_file(&path);
+            return Err(io::Error::other(format!(
+                "The archive reader's profile could not be made ({made:#x})"
+            )));
+        }
+        let mut profile = Self {
+            name,
+            container: Sid::empty(),
+            marker: Some(marker),
+            path,
+        };
+        // SAFETY: the SID came from CreateAppContainerProfile; it is copied into storage that holds any SID, then freed
+        // once.
+        let failure = unsafe {
+            let copied = CopySid(
+                SECURITY_MAX_SID_SIZE,
+                profile.container.0.as_mut_ptr().cast(),
+                sid,
+            );
+            let failure = (copied == 0).then(io::Error::last_os_error);
+            FreeSid(sid);
+            failure
+        };
+        match failure {
+            // Dropping the profile removes it again.
+            Some(error) => Err(error),
+            None => Ok(profile),
+        }
+    }
+}
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        // SAFETY: the name is NUL-terminated.
+        let removed = unsafe { DeleteAppContainerProfile(self.name.as_ptr()) };
+        drop(self.marker.take());
+        if removed == S_OK {
+            // The profile is gone, and so is what its marker stood for. A marker that stays is removed at the next
+            // start, which finds no profile behind it.
+            let _ = fs::remove_file(&self.path);
+        } else {
+            eprintln!(
+                "A RAR reader's profile could not be removed ({removed:#x}); the next start removes it"
+            );
+        }
+    }
 }
 
 /// The reader's job, its limits set.
@@ -270,17 +454,14 @@ fn job() -> io::Result<OwnedHandle> {
     Ok(job)
 }
 
-/// The reader's token: the engine's, restricted to what the Users group and everyone may reach (the system's own
-/// files), a SID made for this reader alone (what the reader makes itself, below) and this logon session (its desktop
-/// and named objects), with no privilege but bypassing traverse checking, at low integrity. RESTRICTED, the SID
-/// Windows has for restricted code, is not among them: the user's registry lets it read.
-fn token() -> io::Result<OwnedHandle> {
+/// The engine's own token, open for making the reader's from it.
+fn own_token() -> io::Result<OwnedHandle> {
     let mut own = null_mut();
     // SAFETY: the pseudo-handle of this process needs no closing, and `own` receives a handle the engine owns.
     if unsafe {
         OpenProcessToken(
             GetCurrentProcess(),
-            TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT,
+            TOKEN_DUPLICATE | TOKEN_QUERY | TOKEN_ASSIGN_PRIMARY,
             &mut own,
         )
     } == 0
@@ -288,45 +469,13 @@ fn token() -> io::Result<OwnedHandle> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: the token's handle was just opened, and nothing else owns it.
-    let own = unsafe { OwnedHandle::from_raw_handle(own) };
-    let (group_storage, user_storage) = (
-        token_information(&own, TokenGroups)?,
-        token_information(&own, TokenUser)?,
-    );
-    // SAFETY: Windows wrote a TOKEN_GROUPS and a TOKEN_USER there, aligned by their storage; the groups run on from
-    // the first in the same storage, and their SIDs point into it. The storage lives to the end of this function.
-    let (groups, user) = unsafe {
-        let groups = group_storage.as_ptr().cast::<TOKEN_GROUPS>();
-        (
-            std::slice::from_raw_parts(
-                (&raw const (*groups).Groups).cast::<SID_AND_ATTRIBUTES>(),
-                (*groups).GroupCount as usize,
-            ),
-            (*user_storage.as_ptr().cast::<TOKEN_USER>()).User.Sid,
-        )
-    };
-    let logon_session = SE_GROUP_LOGON_ID as u32;
-    let logon = groups
-        .iter()
-        .find(|group| group.Attributes & logon_session == logon_session)
-        .map(|group| group.Sid);
-    let (users, everyone, alone, system, low) = (
-        Sid::known(WinBuiltinUsersSid)?,
-        Sid::known(WinWorldSid)?,
-        Sid::random()?,
-        Sid::known(WinLocalSystemSid)?,
-        Sid::known(WinLowLabelSid)?,
-    );
-    let restricting: Vec<SID_AND_ATTRIBUTES> = [users.sid(), everyone.sid(), alone.sid()]
-        .into_iter()
-        .chain(logon)
-        .map(|sid| SID_AND_ATTRIBUTES {
-            Sid: sid,
-            Attributes: 0,
-        })
-        .collect();
+    Ok(unsafe { OwnedHandle::from_raw_handle(own) })
+}
+
+/// The token the reader's AppContainer is made from: the engine's, with no privilege but bypassing traverse checking.
+fn token(own: &OwnedHandle) -> io::Result<OwnedHandle> {
     let mut token = null_mut();
-    // SAFETY: the SIDs live through the call, and `token` receives a handle the engine owns.
+    // SAFETY: the engine's token is open for duplicating, and `token` receives a handle the engine owns.
     if unsafe {
         CreateRestrictedToken(
             own.as_raw_handle(),
@@ -335,8 +484,8 @@ fn token() -> io::Result<OwnedHandle> {
             null(),
             0,
             null(),
-            restricting.len() as u32,
-            restricting.as_ptr(),
+            0,
+            null(),
             &mut token,
         )
     } == 0
@@ -344,112 +493,15 @@ fn token() -> io::Result<OwnedHandle> {
         return Err(io::Error::last_os_error());
     }
     // SAFETY: the token's handle was just created, and nothing else owns it.
-    let token = unsafe { OwnedHandle::from_raw_handle(token) };
-    // What the reader makes itself, a thread say, lets in the user, the system and the reader's own SID, so that the
-    // reader passes both checks for its own objects.
-    let owners = [user, system.sid(), alone.sid()];
-    // An entry is its header and access mask, then its SID in place of SidStart.
-    let entry = |sid: PSID| {
-        // SAFETY: each SID is valid: the user's from the token, the others made above.
-        (size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>()) as u32 + unsafe { GetLengthSid(sid) }
-    };
-    let length = size_of::<ACL>() as u32 + owners.iter().map(|&sid| entry(sid)).sum::<u32>();
-    // u32 storage keeps the list and its entries on the 4-byte boundaries the system puts them on.
-    let mut storage = vec![0u32; (length as usize).div_ceil(size_of::<u32>())];
-    let list: *mut ACL = storage.as_mut_ptr().cast();
-    let dacl = TOKEN_DEFAULT_DACL { DefaultDacl: list };
-    let label = TOKEN_MANDATORY_LABEL {
-        Label: SID_AND_ATTRIBUTES {
-            Sid: low.sid(),
-            Attributes: SE_GROUP_INTEGRITY as u32,
-        },
-    };
-    // SAFETY: the list's storage holds `length` bytes, which its entries are counted into; each structure is passed
-    // with its own size; the SIDs and the list live through the calls.
-    let made = unsafe {
-        InitializeAcl(list, length, ACL_REVISION) != 0
-            && owners
-                .iter()
-                .all(|&sid| AddAccessAllowedAce(list, ACL_REVISION, GENERIC_ALL, sid) != 0)
-            && SetTokenInformation(
-                token.as_raw_handle(),
-                TokenDefaultDacl,
-                (&raw const dacl).cast(),
-                size_of_val(&dacl) as u32,
-            ) != 0
-            && SetTokenInformation(
-                token.as_raw_handle(),
-                TokenIntegrityLevel,
-                (&raw const label).cast(),
-                size_of_val(&label) as u32,
-            ) != 0
-    };
-    if !made {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(token)
-}
-
-/// What `class` says of `token`, in storage aligned for the structure Windows writes there.
-fn token_information(
-    token: &OwnedHandle,
-    class: TOKEN_INFORMATION_CLASS,
-) -> io::Result<Vec<usize>> {
-    let mut length = 0;
-    // SAFETY: with no buffer the call only says how long one must be.
-    unsafe { GetTokenInformation(token.as_raw_handle(), class, null_mut(), 0, &mut length) };
-    let mut storage = vec![0usize; (length as usize).div_ceil(size_of::<usize>())];
-    // SAFETY: the storage holds at least `length` bytes.
-    if unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            class,
-            storage.as_mut_ptr().cast(),
-            length,
-            &mut length,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(storage)
+    Ok(unsafe { OwnedHandle::from_raw_handle(token) })
 }
 
 /// A SID, in storage of the largest size.
 struct Sid([usize; (SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<usize>())]);
 
 impl Sid {
-    /// A SID Windows knows by name.
-    fn known(kind: WELL_KNOWN_SID_TYPE) -> io::Result<Self> {
-        let mut sid = Self([0; (SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<usize>())]);
-        let mut length = SECURITY_MAX_SID_SIZE;
-        // SAFETY: the storage holds SECURITY_MAX_SID_SIZE bytes, the length the call is given.
-        if unsafe { CreateWellKnownSid(kind, null_mut(), sid.0.as_mut_ptr().cast(), &mut length) }
-            == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(sid)
-    }
-
-    /// A SID no object names: the null authority's, with four random numbers.
-    fn random() -> io::Result<Self> {
-        let mut sid = Self([0; (SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<usize>())]);
-        let authority = SID_IDENTIFIER_AUTHORITY { Value: [0; 6] };
-        // SAFETY: the storage holds SECURITY_MAX_SID_SIZE bytes, more than a SID of four numbers takes.
-        if unsafe { InitializeSid(sid.0.as_mut_ptr().cast(), &authority, 4) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let random = crate::random::bytes::<16>();
-        let (numbers, _) = random.as_chunks::<4>();
-        for (index, number) in numbers.iter().enumerate() {
-            // SAFETY: the SID was just made with four numbers, and this is one of them.
-            unsafe {
-                *GetSidSubAuthority(sid.0.as_mut_ptr().cast(), index as u32) =
-                    u32::from_le_bytes(*number);
-            }
-        }
-        Ok(sid)
+    fn empty() -> Self {
+        Self([0; (SECURITY_MAX_SID_SIZE as usize).div_ceil(size_of::<usize>())])
     }
 
     fn sid(&self) -> PSID {
@@ -553,23 +605,25 @@ fn command_line(program: &Path, args: &[&str]) -> Vec<u16> {
     line
 }
 
-/// The reader's environment: the system folder's two names, which Windows' own programs read, and nothing else.
-fn environment() -> Vec<u16> {
+/// The reader's environment: the system folder's two names, which Windows' own programs read, and the local
+/// application data folder, without which Windows starts no AppContainer process (ERROR_ENVVAR_NOT_FOUND).
+fn environment() -> io::Result<Vec<u16>> {
     let mut block = Vec::new();
-    for name in ["SystemRoot", "windir"] {
-        if let Some(value) = std::env::var_os(name) {
-            block.extend(OsStr::new(name).encode_wide());
-            block.push(u16::from(b'='));
-            block.extend(value.encode_wide());
-            block.push(0);
-        }
-    }
-    // The block ends with an empty string: one more NUL, two where it holds nothing.
-    if block.is_empty() {
+    for name in ["SystemRoot", "windir", "LOCALAPPDATA"] {
+        let Some(value) = std::env::var_os(name) else {
+            if name == "LOCALAPPDATA" {
+                return Err(io::Error::other("LOCALAPPDATA is not set"));
+            }
+            continue;
+        };
+        block.extend(OsStr::new(name).encode_wide());
+        block.push(u16::from(b'='));
+        block.extend(value.encode_wide());
         block.push(0);
     }
+    // The block ends with an empty string.
     block.push(0);
-    block
+    Ok(block)
 }
 
 #[cfg(test)]
@@ -578,15 +632,24 @@ mod tests {
     use crate::system_archive::{READ, reader, tests::stored_rar};
     use std::io::Read;
     use windows_sys::Win32::{
-        Foundation::{ERROR_SUCCESS, INVALID_HANDLE_VALUE, LUID},
+        Foundation::{ERROR_SUCCESS, INVALID_HANDLE_VALUE, LUID, LocalFree},
+        NetworkManagement::WindowsFirewall::{
+            INET_FIREWALL_APP_CONTAINER, NetworkIsolationEnumAppContainers,
+            NetworkIsolationFreeAppContainers,
+        },
         Security::{
-            AccessCheck, AddAccessAllowedAceEx,
-            Authorization::{SE_FILE_OBJECT, SetNamedSecurityInfoW},
-            CONTAINER_INHERIT_ACE, DACL_SECURITY_INFORMATION, DuplicateTokenEx, GENERIC_MAPPING,
-            GROUP_SECURITY_INFORMATION, GetFileSecurityW, GetSidSubAuthorityCount,
-            IsTokenRestricted, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, OBJECT_INHERIT_ACE,
+            ACCESS_ALLOWED_ACE, ACL, ACL_REVISION, AccessCheck, AddAccessAllowedAceEx,
+            Authorization::{ConvertStringSidToSidW, SE_FILE_OBJECT, SetNamedSecurityInfoW},
+            CONTAINER_INHERIT_ACE, CreateWellKnownSid, DACL_SECURITY_INFORMATION, DuplicateTokenEx,
+            EqualSid, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION, GetFileSecurityW, GetLengthSid,
+            GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, InitializeAcl,
+            LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, OBJECT_INHERIT_ACE,
             OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, SecurityImpersonation,
-            TOKEN_IMPERSONATE, TOKEN_PRIVILEGES, TokenImpersonation, TokenPrivileges,
+            TOKEN_APPCONTAINER_INFORMATION, TOKEN_GROUPS, TOKEN_IMPERSONATE,
+            TOKEN_INFORMATION_CLASS, TOKEN_MANDATORY_LABEL, TOKEN_PRIVILEGES, TOKEN_USER,
+            TokenAppContainerSid, TokenCapabilities, TokenImpersonation, TokenIntegrityLevel,
+            TokenIsAppContainer, TokenPrivileges, TokenUser, WELL_KNOWN_SID_TYPE,
+            WinBuiltinUsersSid, WinWorldSid,
         },
         Storage::FileSystem::{
             FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
@@ -598,13 +661,59 @@ mod tests {
                 JobObjectAssociateCompletionPortInformation, JobObjectBasicAccountingInformation,
                 QueryInformationJobObject,
             },
+            LibraryLoader::{GetProcAddress, LoadLibraryW},
             Registry::{
                 HKEY_CURRENT_USER, KEY_ALL_ACCESS, KEY_EXECUTE, KEY_READ, KEY_WRITE,
                 RegGetKeySecurity,
             },
-            SystemServices::{JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT, SECURITY_MANDATORY_LOW_RID},
+            SystemServices::{
+                JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT, PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY,
+                SECURITY_MANDATORY_LOW_RID,
+            },
+            Threading::{GetProcessMitigationPolicy, ProcessSystemCallDisablePolicy},
         },
     };
+
+    /// What `class` says of `token`, in storage aligned for the structure Windows writes there.
+    fn token_information(
+        token: &OwnedHandle,
+        class: TOKEN_INFORMATION_CLASS,
+    ) -> io::Result<Vec<usize>> {
+        let mut length = 0;
+        // SAFETY: with no buffer the call only says how long one must be.
+        unsafe { GetTokenInformation(token.as_raw_handle(), class, null_mut(), 0, &mut length) };
+        let mut storage = vec![0usize; (length as usize).div_ceil(size_of::<usize>())];
+        // SAFETY: the storage holds at least `length` bytes.
+        if unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                class,
+                storage.as_mut_ptr().cast(),
+                length,
+                &mut length,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(storage)
+    }
+
+    impl Sid {
+        /// A SID Windows knows by name.
+        fn known(kind: WELL_KNOWN_SID_TYPE) -> io::Result<Self> {
+            let mut sid = Self::empty();
+            let mut length = SECURITY_MAX_SID_SIZE;
+            // SAFETY: the storage holds SECURITY_MAX_SID_SIZE bytes, the length the call is given.
+            if unsafe {
+                CreateWellKnownSid(kind, null_mut(), sid.0.as_mut_ptr().cast(), &mut length)
+            } == 0
+            {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(sid)
+        }
+    }
 
     /// The reader asked to do `args` with a RAR archive of `files` as its standard input, created and not started,
     /// with its standard output and error.
@@ -651,7 +760,27 @@ mod tests {
         bytes.windows(part.len()).any(|window| window == part)
     }
 
-    /// The reader's own token, as Windows gave it to the process: `TOKEN_DUPLICATE` and `TOKEN_QUERY`.
+    /// What Windows says of `job` in a structure of type `T`.
+    fn job_information<T: Default>(
+        job: &OwnedHandle,
+        class: windows_sys::Win32::System::JobObjects::JOBOBJECTINFOCLASS,
+    ) -> T {
+        let mut information = T::default();
+        // SAFETY: the structure is passed with its own size, and the job's handle is open.
+        let read = unsafe {
+            QueryInformationJobObject(
+                job.as_raw_handle(),
+                class,
+                (&raw mut information).cast(),
+                size_of::<T>() as u32,
+                null_mut(),
+            )
+        };
+        assert_ne!(read, 0, "{}", io::Error::last_os_error());
+        information
+    }
+
+    /// The token Windows gave the reader's process, open for querying and duplicating.
     fn token_of(reader: &Reader) -> OwnedHandle {
         let mut token = null_mut();
         // SAFETY: the process's handle is open, and `token` receives a handle owned below.
@@ -692,7 +821,7 @@ mod tests {
         let mut privileges = [0usize; 64];
         let mut length = size_of_val(&privileges) as u32;
         let (mut granted, mut allowed) = (0, 0);
-        // SAFETY: the descriptor is a whole self-relative one, the buffers are of the sizes given.
+        // SAFETY: the descriptor is a whole self-relative one, and the buffers are of the sizes given.
         let checked = unsafe {
             AccessCheck(
                 descriptor.as_ptr().cast_mut().cast(),
@@ -711,6 +840,18 @@ mod tests {
 
     const OWNER_GROUP_LIST: u32 =
         OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+    const FILES: GENERIC_MAPPING = GENERIC_MAPPING {
+        GenericRead: FILE_GENERIC_READ,
+        GenericWrite: FILE_GENERIC_WRITE,
+        GenericExecute: FILE_GENERIC_EXECUTE,
+        GenericAll: FILE_ALL_ACCESS,
+    };
+    const KEYS: GENERIC_MAPPING = GENERIC_MAPPING {
+        GenericRead: KEY_READ,
+        GenericWrite: KEY_WRITE,
+        GenericExecute: KEY_EXECUTE,
+        GenericAll: KEY_ALL_ACCESS,
+    };
 
     /// The owner, group and access list of the file or folder at `path`.
     fn file_descriptor(path: &Path) -> Vec<usize> {
@@ -752,31 +893,44 @@ mod tests {
         descriptor
     }
 
-    /// A new folder in `parent` whose own access list, not inherited, lets everyone do everything in it: only an
-    /// integrity level keeps a process out.
-    fn open_to_everyone(parent: &Path) -> std::path::PathBuf {
-        let folder = parent.join("open");
+    /// A new folder `name` in `parent` whose own access list, not inherited, lets in `whom` with `access` and no one
+    /// else.
+    fn folder(parent: &Path, name: &str, whom: &[(PSID, u32)]) -> PathBuf {
+        let folder = parent.join(name);
         std::fs::create_dir(&folder).unwrap();
-        let everyone = Sid::known(WinWorldSid).unwrap();
-        // SAFETY: the SID was made above.
+        let_in(&folder, whom);
+        folder
+    }
+
+    /// Gives what is at `path` an access list of its own, not inherited, that lets in `whom` with `access` and no one
+    /// else.
+    fn let_in(path: &Path, whom: &[(PSID, u32)]) {
         let length = size_of::<ACL>() as u32
-            + (size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>()) as u32
-            + unsafe { GetLengthSid(everyone.sid()) };
+            + whom
+                .iter()
+                .map(|&(sid, _)| {
+                    // SAFETY: each SID is valid.
+                    (size_of::<ACCESS_ALLOWED_ACE>() - size_of::<u32>()) as u32
+                        + unsafe { GetLengthSid(sid) }
+                })
+                .sum::<u32>();
         let mut storage = vec![0u32; (length as usize).div_ceil(size_of::<u32>())];
         let list: *mut ACL = storage.as_mut_ptr().cast();
-        let name = wide(folder.as_os_str());
-        // SAFETY: the list's storage holds `length` bytes, its one entry counted in; the name is NUL-terminated.
+        let path = wide(path.as_os_str());
+        // SAFETY: the list's storage holds `length` bytes, every entry counted in; the name is NUL-terminated.
         let set = unsafe {
             InitializeAcl(list, length, ACL_REVISION) != 0
-                && AddAccessAllowedAceEx(
-                    list,
-                    ACL_REVISION,
-                    OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
-                    FILE_ALL_ACCESS,
-                    everyone.sid(),
-                ) != 0
+                && whom.iter().all(|&(sid, access)| {
+                    AddAccessAllowedAceEx(
+                        list,
+                        ACL_REVISION,
+                        OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE,
+                        access,
+                        sid,
+                    ) != 0
+                })
                 && SetNamedSecurityInfoW(
-                    name.as_ptr(),
+                    path.as_ptr(),
                     SE_FILE_OBJECT,
                     DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
                     null_mut(),
@@ -785,32 +939,47 @@ mod tests {
                     null_mut(),
                 ) == ERROR_SUCCESS
         };
-        assert!(set, "{}", io::Error::last_os_error());
-        folder
+        assert!(set);
     }
 
-    /// What Windows says of `job` in a structure of type `T`.
-    fn job_information<T: Default>(
-        job: &OwnedHandle,
-        class: windows_sys::Win32::System::JobObjects::JOBOBJECTINFOCLASS,
-    ) -> T {
-        let mut information = T::default();
-        // SAFETY: the structure is passed with its own size, and the job's handle is open.
-        let read = unsafe {
-            QueryInformationJobObject(
-                job.as_raw_handle(),
-                class,
-                (&raw mut information).cast(),
-                size_of::<T>() as u32,
-                null_mut(),
-            )
-        };
-        assert_ne!(read, 0, "{}", io::Error::last_os_error());
-        information
+    /// The user's own SID, from the engine's token.
+    fn user_of(own: &OwnedHandle) -> Vec<usize> {
+        token_information(own, TokenUser).unwrap()
+    }
+
+    /// Whether Windows lists an AppContainer profile named `name` (its names are kept in lower case).
+    fn listed(name: &str) -> bool {
+        let (mut count, mut profiles): (u32, *mut INET_FIREWALL_APP_CONTAINER) = (0, null_mut());
+        // SAFETY: Windows writes the count and a list freed below.
+        assert_eq!(
+            unsafe { NetworkIsolationEnumAppContainers(0, &mut count, &mut profiles) },
+            0
+        );
+        let found = (0..count as usize).any(|index| {
+            // SAFETY: the list holds `count` entries, each with a NUL-terminated name.
+            let listed = unsafe {
+                let profile = &*profiles.add(index);
+                let length = (0..)
+                    .take_while(|&at| *profile.appContainerName.add(at) != 0)
+                    .count();
+                String::from_utf16_lossy(std::slice::from_raw_parts(
+                    profile.appContainerName,
+                    length,
+                ))
+            };
+            listed.eq_ignore_ascii_case(name)
+        });
+        // SAFETY: the list came from the enumeration above, and is freed once.
+        unsafe { NetworkIsolationFreeAppContainers(profiles) };
+        found
+    }
+
+    fn name_of(profile: &Profile) -> String {
+        String::from_utf16_lossy(&profile.name[..profile.name.len() - 1])
     }
 
     #[test]
-    fn the_reader_is_in_its_job_with_its_token_before_its_first_instruction() {
+    fn the_reader_is_in_its_job_and_its_appcontainer_before_its_first_instruction() {
         let Some(program) = reader() else {
             eprintln!("skipped: this system has no bsdtar");
             return;
@@ -836,17 +1005,42 @@ mod tests {
         let screen: JOBOBJECT_BASIC_UI_RESTRICTIONS =
             job_information(&reader.job, JobObjectBasicUIRestrictions);
         assert_eq!(screen.UIRestrictionsClass, SCREEN);
-        // with a restricted token at low integrity, which holds no privilege but bypassing traverse checking.
-        let mut token = null_mut();
-        // SAFETY: the process's handle is open, and `token` receives a handle owned below.
-        assert_ne!(
-            unsafe { OpenProcessToken(reader.process.as_raw_handle(), TOKEN_QUERY, &mut token) },
+        // with every call into the window manager refused,
+        let mut policy = PROCESS_MITIGATION_SYSTEM_CALL_DISABLE_POLICY::default();
+        // SAFETY: the structure is passed with its own size, and the process's handle is open.
+        let read = unsafe {
+            GetProcessMitigationPolicy(
+                reader.process.as_raw_handle(),
+                ProcessSystemCallDisablePolicy,
+                (&raw mut policy).cast(),
+                size_of_val(&policy),
+            )
+        };
+        assert_ne!(read, 0, "{}", io::Error::last_os_error());
+        // SAFETY: the policy's flags are a u32 whichever way they are read; DisallowWin32kSystemCalls is the first bit.
+        assert_eq!(unsafe { policy.Anonymous.Flags } & 1, 1);
+        // in its own AppContainer, with no capability, at low integrity, holding no privilege but bypassing traverse
+        // checking. That it is a less privileged one, the access checks below show.
+        let token = token_of(&reader);
+        assert_eq!(
+            token_information(&token, TokenIsAppContainer).unwrap()[0],
+            1
+        );
+        let container = token_information(&token, TokenAppContainerSid).unwrap();
+        // SAFETY: Windows wrote a TOKEN_APPCONTAINER_INFORMATION there, whose SID points into the storage.
+        let same = unsafe {
+            EqualSid(
+                (*container.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>()).TokenAppContainer,
+                reader.profile.container.sid(),
+            )
+        };
+        assert_ne!(same, 0);
+        let capabilities = token_information(&token, TokenCapabilities).unwrap();
+        // SAFETY: Windows wrote a TOKEN_GROUPS there.
+        assert_eq!(
+            unsafe { (*capabilities.as_ptr().cast::<TOKEN_GROUPS>()).GroupCount },
             0
         );
-        // SAFETY: the token's handle was just opened, and nothing else owns it.
-        let token = unsafe { OwnedHandle::from_raw_handle(token) };
-        // SAFETY: the token's handle is open.
-        assert_ne!(unsafe { IsTokenRestricted(token.as_raw_handle()) }, 0);
         let label = token_information(&token, TokenIntegrityLevel).unwrap();
         // SAFETY: Windows wrote a TOKEN_MANDATORY_LABEL there, whose SID points into the storage.
         let level = unsafe {
@@ -948,99 +1142,338 @@ mod tests {
     }
 
     #[test]
-    fn the_reader_can_neither_read_nor_write_a_folder_of_this_users_own() {
+    fn the_reader_opens_no_file_of_this_users_nor_of_another_drive_and_writes_nowhere() {
         let Some(program) = reader() else {
             eprintln!("skipped: this system has no bsdtar");
             return;
         };
-        // An import's extraction folder lets in the user and the system alone (archive_temp.rs).
+        let own = own_token().unwrap();
+        let user = user_of(&own);
+        // SAFETY: Windows wrote a TOKEN_USER there, whose SID points into the storage.
+        let user = unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        let (users, everyone) = (
+            Sid::known(WinBuiltinUsersSid).unwrap(),
+            Sid::known(WinWorldSid).unwrap(),
+        );
+        // An import's extraction folder, which lets in the user and the system alone (archive_temp.rs); a folder the
+        // Users group may read, as a new drive's folders are; and one that lets everyone do everything.
         let private = crate::archive_temp::create("veacom-import-").unwrap();
-        let own = private.path().join("own.dcm");
-        std::fs::write(&own, b"a file of this user's").unwrap();
-        let shared = crate::test_dir::tempdir().unwrap();
-        let open = open_to_everyone(shared.path());
+        let parent = crate::test_dir::tempdir().unwrap();
+        let shared = folder(
+            parent.path(),
+            "users",
+            &[
+                (user, FILE_ALL_ACCESS),
+                (users.sid(), FILE_GENERIC_READ | FILE_GENERIC_EXECUTE),
+            ],
+        );
+        let open = folder(parent.path(), "open", &[(everyone.sid(), FILE_ALL_ACCESS)]);
+        for at in [private.path(), shared.as_path()] {
+            std::fs::write(at.join("own.dcm"), b"a file of this user's").unwrap();
+        }
         let run = |args: &[&str]| {
             let (reader, stream, complaints) = created(&program, args, &[("a.dcm", b"first file")]);
             reader.start().unwrap();
             finished(&reader, stream, complaints)
         };
-        // Asked for the user's file by its name, the reader cannot open it,
-        let (written, said, code) = run(&["-cf", "-", own.to_str().unwrap()]);
-        assert_ne!(code, Some(0), "{said}");
-        assert!(!holds(&written, b"a file of this user's"));
-        // while a file every user may read, its own program, is handed over byte for byte: what kept the first out is
-        // its token.
-        let (written, said, code) = run(&["-cf", "-", program.to_str().unwrap()]);
-        assert_eq!(code, Some(0), "{said}");
-        let bytes = std::fs::read(&program).unwrap();
-        assert!(holds(&written, &bytes[bytes.len() / 2..][..64]));
-        // Asked to write the archive's files into the user's folder, it writes nothing there,
-        let (_, said, code) = run(&["-xf", "-", "-C", private.path().to_str().unwrap()]);
-        assert_ne!(code, Some(0), "{said}");
-        assert!(!private.path().join("a.dcm").exists());
-        assert_eq!(std::fs::read(&own).unwrap(), b"a file of this user's");
-        // nor into a folder that lets everyone write: its integrity level keeps it out.
-        let (_, said, code) = run(&["-xf", "-", "-C", open.to_str().unwrap()]);
-        assert_ne!(code, Some(0), "{said}");
-        assert!(!open.join("a.dcm").exists());
+        // Asked for a file by its name, the reader cannot open it, in the user's folder or the shared one;
+        for at in [private.path(), shared.as_path()] {
+            let own = at.join("own.dcm");
+            let (written, said, code) = run(&["-cf", "-", own.to_str().unwrap()]);
+            assert_ne!(code, Some(0), "{said}");
+            assert!(!holds(&written, b"a file of this user's"));
+        }
+        // asked to write the archive's files into any of the three, it writes nothing there.
+        for at in [private.path(), shared.as_path(), open.as_path()] {
+            let (_, said, code) = run(&["-xf", "-", "-C", at.to_str().unwrap()]);
+            assert_ne!(code, Some(0), "{said}");
+            assert!(!at.join("a.dcm").exists());
+        }
     }
 
     #[test]
-    fn the_readers_token_is_let_into_neither_this_users_registry_nor_their_folders() {
+    fn windows_lets_the_readers_token_into_no_registry_or_folder_of_this_users() {
         let Some(program) = reader() else {
             eprintln!("skipped: this system has no bsdtar");
             return;
         };
-        let keys = GENERIC_MAPPING {
-            GenericRead: KEY_READ,
-            GenericWrite: KEY_WRITE,
-            GenericExecute: KEY_EXECUTE,
-            GenericAll: KEY_ALL_ACCESS,
-        };
-        let files = GENERIC_MAPPING {
-            GenericRead: FILE_GENERIC_READ,
-            GenericWrite: FILE_GENERIC_WRITE,
-            GenericExecute: FILE_GENERIC_EXECUTE,
-            GenericAll: FILE_ALL_ACCESS,
-        };
+        let own = own_token().unwrap();
+        let user = user_of(&own);
+        // SAFETY: Windows wrote a TOKEN_USER there, whose SID points into the storage.
+        let user = unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        let (users, everyone) = (
+            Sid::known(WinBuiltinUsersSid).unwrap(),
+            Sid::known(WinWorldSid).unwrap(),
+        );
         let private = crate::archive_temp::create("veacom-import-").unwrap();
-        let shared = crate::test_dir::tempdir().unwrap();
-        let open = open_to_everyone(shared.path());
-        let (registry, own, everyones, program_file) = (
+        let parent = crate::test_dir::tempdir().unwrap();
+        let shared = folder(
+            parent.path(),
+            "users",
+            &[
+                (user, FILE_ALL_ACCESS),
+                (users.sid(), FILE_GENERIC_READ | FILE_GENERIC_EXECUTE),
+            ],
+        );
+        let open = folder(parent.path(), "open", &[(everyone.sid(), FILE_ALL_ACCESS)]);
+        let (registry, private_folder, shared_folder, open_folder, program_file) = (
             registry_descriptor(),
             file_descriptor(private.path()),
+            file_descriptor(&shared),
             file_descriptor(&open),
             file_descriptor(&program),
         );
         // The token the reader runs with from its first instruction, taken before it starts.
         let (reader, _, _) = created(&program, READ, &[("a.dcm", b"first file")]);
         let token = token_of(&reader);
-        // The user's registry lets restricted code read it, so a reader restricted to that SID could.
-        assert!(!may(&token, &registry, KEY_READ, &keys));
-        assert!(!may(&token, &own, FILE_GENERIC_READ, &files));
-        assert!(!may(&token, &everyones, FILE_GENERIC_WRITE, &files));
+        // The user's registry lets all application packages read it; a less privileged AppContainer is not one of them.
+        assert!(!may(&token, &registry, KEY_READ, &KEYS));
+        assert!(!may(&token, &private_folder, FILE_GENERIC_READ, &FILES));
+        assert!(!may(&token, &shared_folder, FILE_GENERIC_READ, &FILES));
+        assert!(!may(&token, &open_folder, FILE_GENERIC_WRITE, &FILES));
+        // Its own program it may run.
         assert!(may(
             &token,
             &program_file,
             FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
-            &files
+            &FILES
         ));
-        // The engine's own token is let into all three.
-        let mut engine = null_mut();
-        // SAFETY: the pseudo-handle of this process needs no closing, and `engine` receives a handle owned below.
-        let opened = unsafe {
-            OpenProcessToken(
-                GetCurrentProcess(),
-                TOKEN_DUPLICATE | TOKEN_QUERY,
-                &mut engine,
+        // The engine's own token is let into all of them.
+        assert!(may(&own, &registry, KEY_READ, &KEYS));
+        assert!(may(&own, &private_folder, FILE_GENERIC_READ, &FILES));
+        assert!(may(&own, &shared_folder, FILE_GENERIC_READ, &FILES));
+        assert!(may(&own, &open_folder, FILE_GENERIC_WRITE, &FILES));
+    }
+
+    /// Whether this test program runs in an AppContainer: in the reader's confinement, where `run_confined` starts it.
+    fn in_an_appcontainer() -> bool {
+        let mut token = null_mut();
+        // SAFETY: the pseudo-handle of this process needs no closing, and `token` receives a handle owned below.
+        assert_ne!(
+            unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) },
+            0
+        );
+        // SAFETY: the token's handle was just opened, and nothing else owns it.
+        let token = unsafe { OwnedHandle::from_raw_handle(token) };
+        token_information(&token, TokenIsAppContainer).unwrap()[0] != 0
+    }
+
+    #[test]
+    #[allow(
+        clippy::print_stdout,
+        reason = "run in the reader's confinement, the test answers its own first run on its standard output"
+    )]
+    fn the_reader_reaches_no_network() {
+        if in_an_appcontainer() {
+            // This test, started by itself below in the reader's confinement, with an address on this computer as its
+            // standard input: it tries to connect there, and says how it went.
+            let mut address = String::new();
+            io::stdin().read_to_string(&mut address).unwrap();
+            let address = address.trim().parse().unwrap();
+            let attempt = std::panic::catch_unwind(|| {
+                std::net::TcpStream::connect_timeout(&address, std::time::Duration::from_secs(3))
+            });
+            match attempt {
+                Ok(Ok(_)) => println!("probe: connected"),
+                Ok(Err(error)) => println!("probe: not connected ({error})"),
+                // The standard library asserts that Windows Sockets start (library/std/src/sys/pal/windows/winsock.rs).
+                Err(_) => println!("probe: not connected (Windows Sockets did not start)"),
+            }
+            return;
+        }
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let reached = || listener.accept().map(|_| ()).map_err(|error| error.kind());
+        let told = run_confined(
+            "archive_reader_windows::tests::the_reader_reaches_no_network",
+            listener.local_addr().unwrap().to_string().as_bytes(),
+        );
+        // Run in the reader's confinement, the test could not connect: nothing reached the port.
+        assert!(told.contains("probe: not connected"), "{told}");
+        assert_eq!(reached(), Err(io::ErrorKind::WouldBlock));
+        // From the engine itself, the port is reached.
+        std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        assert_eq!(reached(), Ok(()));
+    }
+
+    /// DESKTOP_READOBJECTS (winuser.h): what reading a desktop, and the screen it shows, starts with.
+    const READ_DESKTOP: u32 = 0x0001;
+
+    /// Opens the desktop named `name` in this process's window station to read it, and closes it again. The window
+    /// manager's library is loaded for this alone: this test program does not load it as it starts, so that it can
+    /// start where the window manager is turned off.
+    fn open_desktop(name: &str) -> Result<(), String> {
+        type Open = unsafe extern "system" fn(*const u16, u32, i32, u32) -> *mut core::ffi::c_void;
+        type Close = unsafe extern "system" fn(*mut core::ffi::c_void) -> i32;
+        let library = wide(OsStr::new("user32.dll"));
+        // SAFETY: the name is NUL-terminated.
+        let user32 = unsafe { LoadLibraryW(library.as_ptr()) };
+        if user32.is_null() {
+            return Err(format!(
+                "user32.dll did not load: {}",
+                io::Error::last_os_error()
+            ));
+        }
+        // SAFETY: the library is loaded, and both names are NUL-terminated.
+        let (Some(open), Some(close)) = (unsafe {
+            (
+                GetProcAddress(user32, c"OpenDesktopW".as_ptr().cast()),
+                GetProcAddress(user32, c"CloseDesktop".as_ptr().cast()),
+            )
+        }) else {
+            return Err("user32.dll has no OpenDesktopW".into());
+        };
+        // SAFETY: these are OpenDesktopW and CloseDesktop (winuser.h), given their own signatures.
+        let (open, close) = unsafe {
+            (
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, Open>(open),
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, Close>(close),
             )
         };
-        assert_ne!(opened, 0);
-        // SAFETY: the token's handle was just opened, and nothing else owns it.
-        let engine = unsafe { OwnedHandle::from_raw_handle(engine) };
-        assert!(may(&engine, &registry, KEY_READ, &keys));
-        assert!(may(&engine, &own, FILE_GENERIC_READ, &files));
-        assert!(may(&engine, &everyones, FILE_GENERIC_WRITE, &files));
+        let name = wide(OsStr::new(name));
+        // SAFETY: the name is NUL-terminated, and a desktop opened is closed once.
+        unsafe {
+            let desktop = open(name.as_ptr(), 0, 0, READ_DESKTOP);
+            if desktop.is_null() {
+                return Err(format!("OpenDesktopW: {}", io::Error::last_os_error()));
+            }
+            close(desktop);
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[allow(
+        clippy::print_stdout,
+        reason = "run in the reader's confinement, the test answers its own first run on its standard output"
+    )]
+    fn the_reader_opens_no_desktop_of_this_users() {
+        if in_an_appcontainer() {
+            // This test, started by itself below in the reader's confinement: it tries to open the user's desktop.
+            match open_desktop("Default") {
+                Ok(()) => println!("probe: desktop opened"),
+                Err(error) => println!("probe: no desktop ({error})"),
+            }
+            return;
+        }
+        let told = run_confined(
+            "archive_reader_windows::tests::the_reader_opens_no_desktop_of_this_users",
+            b"",
+        );
+        // Run in the reader's confinement, the test could not open the desktop, whose screen it would then read.
+        assert!(told.contains("probe: no desktop"), "{told}");
+        // The engine itself opens it.
+        open_desktop("Default").unwrap();
+    }
+
+    /// This test program, copied where the reader's AppContainer may run it, run in the reader's confinement to run the
+    /// test `name` alone, with `input` as its standard input. Gives what it wrote, then what it said.
+    fn run_confined(name: &str, input: &[u8]) -> String {
+        // All restricted application packages may read and run the copy.
+        let folder = crate::test_dir::tempdir().unwrap();
+        let probe = folder.path().join("probe.exe");
+        fs::copy(std::env::current_exe().unwrap(), &probe).unwrap();
+        let mut packages = null_mut();
+        let packages_name = wide(OsStr::new("S-1-15-2-2"));
+        // SAFETY: the name is NUL-terminated, and `packages` receives a SID freed below.
+        assert_ne!(
+            unsafe { ConvertStringSidToSidW(packages_name.as_ptr(), &mut packages) },
+            0
+        );
+        let own = own_token().unwrap();
+        let user = user_of(&own);
+        // SAFETY: Windows wrote a TOKEN_USER there, whose SID points into the storage.
+        let user = unsafe { (*user.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+        let_in(
+            &probe,
+            &[
+                (user, FILE_ALL_ACCESS),
+                (packages, FILE_GENERIC_READ | FILE_GENERIC_EXECUTE),
+            ],
+        );
+        // SAFETY: the SID came from ConvertStringSidToSidW, and is freed once.
+        unsafe { LocalFree(packages) };
+        let given = folder.path().join("input");
+        fs::write(&given, input).unwrap();
+        let (stream, output) = io::pipe().unwrap();
+        let (complaints, errors) = io::pipe().unwrap();
+        let reader = create(
+            &probe,
+            &["--exact", name, "--nocapture", "--test-threads=1"],
+            File::open(&given).unwrap(),
+            output.into(),
+            errors.into(),
+        )
+        .unwrap();
+        reader.start().unwrap();
+        let (written, said, _) = finished(&reader, stream, complaints);
+        format!("{}{said}", String::from_utf8_lossy(&written))
+    }
+
+    #[test]
+    fn a_readers_profile_lives_as_long_as_the_reader() {
+        let Some(program) = reader() else {
+            eprintln!("skipped: this system has no bsdtar");
+            return;
+        };
+        let (reader, stream, complaints) = created(&program, READ, &[("a.dcm", b"first file")]);
+        let (name, marker) = (name_of(&reader.profile), reader.profile.path.clone());
+        assert!(is_profile(&name), "{name}");
+        assert!(listed(&name));
+        assert!(marker.is_file());
+        // A live profile's marker is held: the removal of profiles left behind passes it by.
+        remove_left_profiles().unwrap();
+        assert!(listed(&name));
+        reader.start().unwrap();
+        finished(&reader, stream, complaints);
+        drop(reader);
+        assert!(!listed(&name));
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn a_profile_its_engine_left_behind_is_removed_at_the_next_start() {
+        // What an engine that stopped abruptly leaves: a profile, and its marker, which no engine holds any more.
+        let name = format!(
+            "{PROFILE}{}",
+            crate::random::hex(&crate::random::bytes::<12>())
+        );
+        let profile_name = wide(OsStr::new(&name));
+        let mut sid = null_mut();
+        // SAFETY: the strings are NUL-terminated, there is no capability, and `sid` is freed below.
+        let made = unsafe {
+            CreateAppContainerProfile(
+                profile_name.as_ptr(),
+                profile_name.as_ptr(),
+                profile_name.as_ptr(),
+                null(),
+                0,
+                &mut sid,
+            )
+        };
+        assert_eq!(made, S_OK);
+        // SAFETY: the SID came from CreateAppContainerProfile, and is freed once.
+        unsafe { FreeSid(sid) };
+        fs::create_dir_all(markers()).unwrap();
+        fs::write(markers().join(&name), b"").unwrap();
+        assert!(listed(&name));
+        remove_left_profiles().unwrap();
+        assert!(!listed(&name));
+        assert!(!markers().join(&name).exists());
+    }
+
+    #[test]
+    fn only_a_readers_profile_name_is_taken_for_one() {
+        assert!(is_profile("VEAcom.ArchiveReader.0123456789abcdef01234567"));
+        for name in [
+            "VEAcom.ArchiveReader.0123456789abcdef0123456",
+            "VEAcom.ArchiveReader.0123456789abcdef012345678",
+            "VEAcom.ArchiveReader.0123456789abcdef0123456g",
+            "Microsoft.Windows.Photos_8wekyb3d8bbwe",
+            "VEAcom.ArchiveReader.",
+        ] {
+            assert!(!is_profile(name), "{name}");
+        }
     }
 
     #[test]

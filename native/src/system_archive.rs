@@ -7,9 +7,9 @@
 //! The reader is given the archive as its standard input and nothing else: no file name, no folder to write to, an
 //! almost empty environment and no window. Every name and size in its stream is checked here before a file is made,
 //! as a ZIP entry's is (ingest.rs): the reader's own checks are not relied on. The archive's own headers are walked
-//! first (rar_headers.rs), and each file written is compared with the CRC-32 they give. The reader runs restricted
-//! from its first instruction (archive_reader_windows.rs). macOS and Linux have no reader started that way here, and
-//! refuse RAR (ingest.rs).
+//! first (rar_headers.rs), and each file written is compared with the CRC-32 they give. The reader is confined from
+//! its first instruction to the archive and the pipes it writes to, with no network (archive_reader_windows.rs). macOS
+//! and Linux have no reader confined that way here, and refuse RAR (ingest.rs).
 
 use crate::archive_reader_windows::Reader;
 use anyhow::{Context, Result, anyhow, bail};
@@ -65,7 +65,7 @@ fn no_reader() -> anyhow::Error {
     ))
 }
 
-/// The reader, running restricted with `archive` as its standard input; with its standard output and error.
+/// The reader, running confined with `archive` as its standard input; with its standard output and error.
 fn start(program: &Path, archive: File) -> io::Result<(Reader, io::PipeReader, io::PipeReader)> {
     let (stream, output) = crate::archive_reader_windows::pipe(STREAM_BYTES)?;
     let (complaints, errors) = io::pipe()?;
@@ -102,11 +102,11 @@ pub(crate) fn extract_into(archive: &Path, dir: &Path, limits: &Limits) -> Resul
     // the archive's own headers give (rar_headers.rs).
     let mut archive = File::open(archive)?;
     let expected = crate::rar_headers::check(&mut archive, limits.files)?;
-    // A reader that cannot be started with its restrictions is not started at all.
+    // A reader that cannot be started confined is not started at all.
     let (reader, stream, mut complaints) = match start(&program, archive) {
         Ok(started) => started,
         Err(error) => {
-            eprintln!("The archive reader could not be started restricted: {error}");
+            eprintln!("The archive reader could not be started confined: {error}");
             return Err(no_reader());
         }
     };
