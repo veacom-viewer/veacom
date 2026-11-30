@@ -828,6 +828,7 @@ export const en = {
   'label.state.unreadable': 'plan file not readable',
   'label.progress': 'Film {number} of {total} · {saved} with a plan',
   'label.suggestions': 'Suggestions',
+  'label.suggestionsHint': 'Off turns off landmark suggestions, Auto-plan and Place at CORA.',
   'label.on': 'On',
   'label.off': 'Off',
   'label.suggestionsOff': 'Suggestions are off for this labelling run.',

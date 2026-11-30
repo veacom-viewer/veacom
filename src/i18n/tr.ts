@@ -831,6 +831,7 @@ export const tr: Record<keyof typeof en, string> = {
   'label.state.unreadable': 'plan dosyası okunamıyor',
   'label.progress': 'Grafi {number} / {total} · {saved} planlı',
   'label.suggestions': 'Öneriler',
+  'label.suggestionsHint': 'Kapalıyken nokta önerileri, otomatik planlama ve CORA\'ya yerleştirme kapanır.',
   'label.on': 'Açık',
   'label.off': 'Kapalı',
   'label.suggestionsOff': 'Bu işaretleme oturumunda öneriler kapalı.',

@@ -21,6 +21,7 @@ import {
 } from '../imaging/deformity/plane';
 import { toImage, toPlane } from '../imaging/deformity/measure';
 import { activeCutIndex, deformity, filmKey, useDeformity, type FilmPlans } from '../ui/deformityStore';
+import { useLabelQueue } from '../ui/labelQueue';
 import {
   addFragmentVertex, cancelDragRestore, deleteFragmentVertex, dragContinues, fragmentViews, fromUnchecked, moveHandle,
   movedView, pixelToScreen, place, planView, putBackSuggestion, rotatedOsteotomy, selectOsteotomy, settleMoved,
@@ -220,6 +221,8 @@ export function PlanLayers({ volume, view, size, mapping }: Props) {
 export function PlanDrawing({ volume, view, size, mapping }: Props) {
   const { t } = useTranslation();
   const state = useDeformity();
+  const queue = useLabelQueue();
+  const suggestionsOff = Boolean(queue.folder && !queue.suggestions && queue.seriesIds.includes(volume.series.id));
   const drawingRef = useRef<SVGGElement>(null);
   const drag = useRef<ActiveDrag | null>(null);
   const [dragKind, setDragKind] = useState<'rotate' | 'translate' | 'hinge' | null>(null);
@@ -665,7 +668,7 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
   const marker = film.marker, circle = marker?.method === 'ball' && marker.points.length >= 3 ? fitCircle(marker.points) : null;
   const toPixels = 1 / (plan.mm?.[0] ?? 1);
   const targetWblPercent = state.targetWblByPlan[plan.plan.id] ?? defaultTargetWbl(plan.leg);
-  const targetWblPt = leg.hip && leg.knee && leg.ankle
+  const targetWblPt = !suggestionsOff && leg.hip && leg.knee && leg.ankle
     ? targetWblPointOnPlateau(leg, plan.mm, plan.lateral, targetWblPercent, plan.plateauRimExtensionSpanRatio)
     : null;
   const targetWblTick = (() => {

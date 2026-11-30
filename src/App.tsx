@@ -3547,7 +3547,9 @@ export default function App() {
         const plan = deformityShown && activeVolume ? <Suspense fallback={null}><DeformityPanel volume={activeVolume} slice={activeDisplayView.slice} view={activeDisplayView}
           onClose={() => setChecklistOpen(false)} headingRef={focusChecklistHeading} history={historyCount} onUndo={redo => undo(redo)} hidePatientData={settings.hidePatientData}
           viewport={() => document.querySelector<HTMLElement>('.viewport-cell.is-active [data-testid="dicom-viewport"]')}
-          labelling={labelling.folder && labelling.seriesIds.includes(activeVolume.series.id) ? { sides: labelling.sides, suggestions: labelling.suggestions } : undefined}
+          labelling={labelling.folder && labelling.seriesIds.includes(activeVolume.series.id)
+            ? { sides: labelling.sides, suggestions: labelling.suggestions, ready: !labelling.busy && labelling.loaded?.index === labelling.index }
+            : undefined}
           onCalibrate={calibrateFilm} /></Suspense> : null;
         // While a folder is being labelled, its queue stays above the plan, also on a film the plan cannot open.
         if (labelling.folder) return <div className="assessment-overlay"><div className="label-queue-column"><Suspense fallback={null}>

@@ -57,8 +57,10 @@
 .deformity-add-cut { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line-subtle); }
 .deformity-cut-summary tr.is-selected { background: var(--accent-bg); }
 .deformity-autoplan { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--bg-raised); }
+.deformity-autoplan.is-disabled { background: var(--bg-panel); }
 .deformity-autoplan-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
 .deformity-autoplan-head strong { color: var(--text-strong); font-weight: 600; }
+.deformity-autoplan.is-disabled .deformity-autoplan-head strong { color: var(--text-secondary); }
 .deformity-autoplan-origin { color: var(--text-secondary); font-size: var(--text-xs, 11px); }
 .deformity-autoplan-target { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
 .deformity-autoplan-target > span { color: var(--text-secondary); }

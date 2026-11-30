@@ -117,9 +117,9 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
   hidePatientData: boolean;
   /** The pane that shows the film, for the report's pictures. */
   viewport: () => HTMLElement | null;
-  /** A folder being labelled (ui/labelQueue.ts): the legs a new film's plan gets, and whether suggestions may be asked
-   * for. Its Save and next is the main action, so Report steps back. */
-  labelling?: { sides: Side[]; suggestions: boolean };
+  /** A folder being labelled (ui/labelQueue.ts): the legs a new film's plan gets, whether suggestions (and Auto-plan /
+   * Place at CORA) are allowed, and whether the queue has finished checking this film's plan file. */
+  labelling?: { sides: Side[]; suggestions: boolean; ready?: boolean };
 }) {
   const { t, locale } = useTranslation();
   const state = useDeformity();
@@ -159,7 +159,9 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
     return () => window.removeEventListener('keydown', stop, true);
   }, [hasPlacing]);
   useEffect(() => { shownFilm.current = { key, frame }; }, [key, frame]);
-  const activePlanEntry = film ? activePlan(film) : null;
+  const suggestionsOff = labelling?.suggestions === false;
+  const view = film ? planView(film, frame) : null;
+  const activePlanEntry = view?.plan ?? null;
   const activePlanId = activePlanEntry?.id;
   const activePlanWidened = Boolean(activePlanEntry && hasModelPlateauPoints(activePlanEntry));
   const prevPlateauWidened = useRef<{ planId: string | undefined; widened: boolean }>({ planId: undefined, widened: false });
@@ -170,8 +172,31 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
       setStatus(t('deformity.plateauDirectStatus'));
     }
   }, [activePlanId, activePlanWidened, t]);
-  if (!film) return <section className="deformity-panel" data-testid="deformity-panel" aria-label={t('deformity.title')} />;
-  const view = planView(film, frame), plan = view.plan, leg = view.leg, tag = calibrationTag(frame, 'auto');
+  const targetWbl = view ? (state.targetWblByPlan[view.plan.id] ?? defaultTargetWbl(view.leg)) : 50;
+  const activeLimits: AutoPlanLimits = { ...DEFAULT_AUTOPLAN_LIMITS, ...customLimits };
+  const hasCustomLimits = Object.keys(customLimits).length > 0;
+  const uncheckedLandmarks = view ? LANDMARKS.filter(name => uncheckedAsSuggested(view.plan, name)) : [];
+  const autoplan = view && !suggestionsOff ? autoPlanOsteotomy(view.input, view.leg, view.cora, {
+    targetWblPercent: targetWbl,
+    compensateJlca,
+    sigmaMm: view.plan.sigmaMm,
+    uncheckedLandmarks,
+    limits: customLimits,
+    rules: { plateauRimExtensionSpanRatio: view.plateauRimExtensionSpanRatio },
+    kneeCentreConvention: view.plan.kneeCentreConvention,
+    // Worker snaps in the default plateau-midpoint tibial frame; omit under the legacy notch-top convention.
+    tibialCortices: view.plan.kneeCentreConvention === 'intercondylar_notch_top' ? undefined : view.plan.tibialCortices,
+  }) : null;
+  const autoPlanVisible = Boolean(autoplan && autoplan.status !== 'unavailable');
+  const activePlanAutoPlanShown = Boolean(activePlanEntry?.autoPlanShown);
+  const canMarkAutoPlan = !labelling || labelling.ready !== false;
+  useEffect(() => {
+    if (autoPlanVisible && canMarkAutoPlan && activePlanId && !activePlanAutoPlanShown) {
+      deformity.markAutoPlanShown(key, activePlanId);
+    }
+  }, [autoPlanVisible, canMarkAutoPlan, activePlanId, activePlanAutoPlanShown, key]);
+  if (!film || !view) return <section className="deformity-panel" data-testid="deformity-panel" aria-label={t('deformity.title')} />;
+  const plan = view.plan, leg = view.leg, tag = calibrationTag(frame, 'auto');
   const cuts = plan.osteotomies;
   const selectedCut = activeCutIndex(plan);
   const osteotomy = selectedCut >= 0 ? cuts[selectedCut] : null;
@@ -194,26 +219,13 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
     return Boolean(cora && cora.magnitude >= 1.5 && coraPlaceable(cora, [frame.dimensions[0], frame.dimensions[1]]) && canPlaceCut(targetBone));
   };
   const placeAtCora = (targetBone: Osteotomy['bone']) => {
+    if (suggestionsOff) return;
     deformity.setPlacing(null);
     deformity.setEditCutout(false);
     change(current => addCoraCut(current, targetBone, frame));
   };
-  const targetWbl = state.targetWblByPlan[plan.id] ?? defaultTargetWbl(leg);
-  const activeLimits: AutoPlanLimits = { ...DEFAULT_AUTOPLAN_LIMITS, ...customLimits };
-  const hasCustomLimits = Object.keys(customLimits).length > 0;
-  const uncheckedLandmarks = LANDMARKS.filter(name => uncheckedAsSuggested(plan, name));
-  const autoplan = autoPlanOsteotomy(view.input, leg, view.cora, {
-    targetWblPercent: targetWbl,
-    compensateJlca,
-    sigmaMm: plan.sigmaMm,
-    uncheckedLandmarks,
-    limits: customLimits,
-    rules: { plateauRimExtensionSpanRatio: view.plateauRimExtensionSpanRatio },
-    kneeCentreConvention: plan.kneeCentreConvention,
-    // Worker snaps in the default plateau-midpoint tibial frame; omit under the legacy notch-top convention.
-    tibialCortices: plan.kneeCentreConvention === 'intercondylar_notch_top' ? undefined : plan.tibialCortices,
-  });
   const applyStrategy = (candidate: StrategyCandidate) => {
+    if (suggestionsOff) return;
     deformity.setPlacing(null);
     deformity.setEditCutout(false);
     deformity.setSimulate(true);
@@ -435,7 +447,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
         const after = view.simulation.leg.values;
         const multi = view.simulation.cuts.length > 1;
         const cutRows: ReportSection['rows'] = [];
-        if (autoplan.status !== 'unavailable') {
+        if (autoplan && autoplan.status !== 'unavailable') {
           const favouredAtLimit = autoplan.candidates.some(cand => cand.recommended && !cand.feasible);
           const favouredText = autoplan.recommendedId
             ? `${t(`deformity.autoplan.strategy.${autoplan.recommendedId}` as MessageKey)}${favouredAtLimit ? ` · ${t('deformity.autoplan.atLimit')}` : ''}`
@@ -659,10 +671,16 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
         <dt>{t(`deformity.bone.${name}` as MessageKey)}</dt><dd>{coraText(view, name, t)}
           {view.cora[name] && unchecked.has(CORA_KEY[name]) && <span className="deformity-caution" data-unchecked-value> · {t('deformity.uncheckedShort')}</span>}
           {canPlaceAtCora(name) && <span className="deformity-cora-action"> · <button type="button" className="text-button" data-action="deformity-cut-cora" data-bone={name}
+            disabled={suggestionsOff} data-tooltip={suggestionsOff ? t('label.suggestionsOff') : undefined}
             onClick={() => placeAtCora(name)}>{t('deformity.placeAtCora')}</button></span>}</dd></div>)}</dl>
 
       <h3>{t('deformity.osteotomy')}</h3>
-      {autoplan.status !== 'unavailable' && <div className="deformity-autoplan" data-testid="deformity-autoplan" data-status={autoplan.status}
+      {suggestionsOff ? <div className="deformity-autoplan is-disabled" data-testid="deformity-autoplan" data-disabled="true" data-tooltip={t('label.suggestionsOff')}>
+        <div className="deformity-autoplan-head">
+          <strong>{t('deformity.autoplan.title')}</strong>
+        </div>
+        <p className="deformity-note" role="note">{t('label.suggestionsOff')}</p>
+      </div> : autoplan && autoplan.status !== 'unavailable' && <div className="deformity-autoplan" data-testid="deformity-autoplan" data-status={autoplan.status}
         data-recommended={autoplan.recommendedId ?? undefined} data-borderline={autoplan.borderline || undefined} data-alternative={autoplan.alternativeId ?? undefined}>
         <div className="deformity-autoplan-head">
           <strong>{t('deformity.autoplan.title')}</strong>
@@ -872,6 +890,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
           <button type="button" className="secondary-button compact" data-action="deformity-cut" disabled={!canPlaceCut(bone)}
             onClick={() => deformity.setPlacing({ film: key, kind: 'cut', bone })}>{t('deformity.placeCut')}</button>
           {canPlaceAtCora(bone) && <button type="button" className="secondary-button compact" data-action="deformity-cut-cora" data-bone={bone}
+            disabled={suggestionsOff} data-tooltip={suggestionsOff ? t('label.suggestionsOff') : undefined}
             onClick={() => placeAtCora(bone)}>{t('deformity.placeAtCora')}</button>}
         </div>
         {placing?.kind === 'cut' && <p className="deformity-hint" role="status">{t('deformity.cutHint')}</p>}
@@ -979,6 +998,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
           <button type="button" className="secondary-button compact" data-action="deformity-cut-add" disabled={!canPlaceCut(bone)}
             onClick={() => { deformity.setEditCutout(false); deformity.setPlacing({ film: key, kind: 'cut', bone }); }}>{t('deformity.addCut')}</button>
           {canPlaceAtCora(bone) && <button type="button" className="secondary-button compact" data-action="deformity-cut-cora" data-bone={bone}
+            disabled={suggestionsOff} data-tooltip={suggestionsOff ? t('label.suggestionsOff') : undefined}
             onClick={() => placeAtCora(bone)}>{t('deformity.placeAtCora')}</button>}
         </div>}
         {placing?.kind === 'cut' && <p className="deformity-hint" role="status">{t('deformity.cutHint')}</p>}

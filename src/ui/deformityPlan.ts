@@ -376,8 +376,10 @@ function appendOsteotomy(film: FilmPlans, osteotomy: Osteotomy): FilmPlans {
 export function applyAutoPlan(film: FilmPlans, cuts: readonly Osteotomy[]): FilmPlans {
   if (!cuts.length) return film;
   const plan = activePlan(film);
-  const osteotomies = cuts.slice(0, MAX_OSTEOTOMIES).map(cut => ({ ...cut, id: newCutId() }));
-  return withPlan(film, { ...plan, osteotomies, activeCut: 0 });
+  const osteotomies = cuts.slice(0, MAX_OSTEOTOMIES).map(cut => ({
+    ...cut, id: newCutId(), provenance: 'accepted' as const, autoPlanShown: true,
+  }));
+  return withPlan(film, { ...plan, osteotomies, activeCut: 0, autoPlanShown: true });
 }
 
 /** Pre-places a Paley Rule 1 osteotomy right at the bone's computed CORA. */
@@ -388,14 +390,32 @@ export function addCoraCut(film: FilmPlans, bone: 'femur' | 'tibia', series: Ser
   const cora = view.cora[bone];
   if (!cora) return film;
   const cut = coraCut(cora, view.leg, view.input, wedge, [series.dimensions[0], series.dimensions[1]]);
-  return cut ? appendOsteotomy(film, cut) : film;
+  return cut ? appendOsteotomy(film, { ...cut, provenance: 'accepted' }) : film;
 }
 
-/** Patches one osteotomy of the active plan. */
+const samePoint = (a: Point, b: Point) => a[0] === b[0] && a[1] === b[1];
+function cutParametersChanged(item: Osteotomy, patch: Partial<Osteotomy>): boolean {
+  if (patch.wedge !== undefined && patch.wedge !== item.wedge) return true;
+  if (patch.degrees !== undefined && patch.degrees !== item.degrees) return true;
+  if (patch.direction !== undefined && patch.direction !== item.direction) return true;
+  if (patch.shiftLateral !== undefined && patch.shiftLateral !== item.shiftLateral) return true;
+  if (patch.shiftDistal !== undefined && patch.shiftDistal !== item.shiftDistal) return true;
+  if (patch.lengthen !== undefined && patch.lengthen !== item.lengthen) return true;
+  if (patch.hinge !== undefined && !samePoint(patch.hinge, item.hinge)) return true;
+  if (patch.cut !== undefined && (!samePoint(patch.cut[0], item.cut[0]) || !samePoint(patch.cut[1], item.cut[1]))) return true;
+  return false;
+}
+
+/** Patches one osteotomy of the active plan. Adjusting an untouched automatic cut marks it moved; hand-placed cuts stay placed. */
 export function updateOsteotomy(film: FilmPlans, cutIndex: number, patch: Partial<Osteotomy>): FilmPlans {
   const plan = activePlan(film);
   if (cutIndex < 0 || cutIndex >= plan.osteotomies.length) return film;
-  const osteotomies = plan.osteotomies.map((item, i) => i === cutIndex ? { ...item, ...patch } : item);
+  const osteotomies = plan.osteotomies.map((item, i) => {
+    if (i !== cutIndex) return item;
+    const provenance = patch.provenance !== undefined ? patch.provenance
+      : item.provenance === 'accepted' && cutParametersChanged(item, patch) ? 'moved' as const : item.provenance;
+    return { ...item, ...patch, ...(provenance ? { provenance } : {}) };
+  });
   return withPlan(film, { ...plan, osteotomies });
 }
 
@@ -519,7 +539,7 @@ export function place(film: FilmPlans, placing: Placing, point: Point, series: S
   if (!fragment || plan.osteotomies.length >= MAX_OSTEOTOMIES) return { film, placing: null };
   const osteotomy: Osteotomy = {
     id: newCutId(), bone: placing.bone, cut, hinge: point, wedge: 'opening', degrees: 0,
-    direction: 'valgus', shiftLateral: 0, shiftDistal: 0, lengthen: 0, fragment,
+    direction: 'valgus', shiftLateral: 0, shiftDistal: 0, lengthen: 0, fragment, provenance: 'placed',
   };
   return { film: appendOsteotomy(film, osteotomy), placing: null };
 }
