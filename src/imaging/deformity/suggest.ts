@@ -126,15 +126,19 @@ export interface FilmWindow { x: number; y: number; columns: number; rows: numbe
  * overflows: its start, quarter, half, three quarters and end. Placed top left alone, such a film loses whatever lies
  * beyond the canvas: on 1100 mm wide films that is the leg on the image's right. */
 export function stageAWindows(columns: number, rows: number, mm: readonly [number, number]): FilmWindow[] {
+  if (!(mm[0] > 0 && mm[1] > 0 && Number.isFinite(mm[0]) && Number.isFinite(mm[1]))) throw new Error('The film has no usable pixel spacing.');
   if (canvasSize(columns, rows, mm).fits) return [{ x: 0, y: 0, columns, rows }];
-  const width = Math.min(columns, Math.floor(STAGE_A.columns * STAGE_A.mm / mm[0])), height = Math.min(rows, Math.floor(STAGE_A.rows * STAGE_A.mm / mm[1]));
+  // At least one pixel: a spacing larger than the canvas itself would otherwise give an empty window.
+  const width = Math.min(columns, Math.max(1, Math.floor(STAGE_A.columns * STAGE_A.mm / mm[0]))), height = Math.min(rows, Math.max(1, Math.floor(STAGE_A.rows * STAGE_A.mm / mm[1])));
   const offsets = (slack: number) => [...new Set([0, 0.25, 0.5, 0.75, 1].map(share => roundHalfEven(share * slack)))];
   return offsets(rows - height).flatMap(y => offsets(columns - width).map(x => ({ x, y, columns: width, rows: height })));
 }
 
-/** The windowed film's pixels inside `window`, row by row. */
-export function cropFilm(film: Float32Array, columns: number, window: FilmWindow): Float32Array {
-  const out = new Float32Array(window.columns * window.rows);
+/** The windowed film's pixels inside `window`, row by row, written into `into` when it is given (the windows of one
+ * film are all the same size, so one buffer serves them all). */
+export function cropFilm(film: Float32Array, columns: number, window: FilmWindow, into?: Float32Array): Float32Array {
+  const out = into ?? new Float32Array(window.columns * window.rows);
+  if (out.length !== window.columns * window.rows) throw new Error('The buffer does not match the window.');
   for (let y = 0; y < window.rows; y++) out.set(film.subarray((window.y + y) * columns + window.x, (window.y + y) * columns + window.x + window.columns), y * window.columns);
   return out;
 }
@@ -222,6 +226,7 @@ export function windowScore(legs: Record<ImageLeg, Anchors>): [number, number] {
  * then the earlier one), with its joints moved from the window's pixels to the film's. */
 export function bestWindow(film: readonly [number, number], read: ReadonlyArray<{ window: FilmWindow; legs: Record<ImageLeg, Anchors> }>): { window: FilmWindow; legs: Record<ImageLeg, Anchors> } {
   const key = ({ window, legs }: (typeof read)[number]) => [...windowScore(legs), -(Math.abs(window.x - (film[0] - window.columns) / 2) + Math.abs(window.y - (film[1] - window.rows) / 2))];
+  if (!read.length) throw new Error('No window was read.');
   let best = read[0], bestKey = key(best);
   for (const candidate of read.slice(1)) {
     const candidateKey = key(candidate), differs = candidateKey.findIndex((value, index) => value !== bestKey[index]);

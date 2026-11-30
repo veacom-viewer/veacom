@@ -54,6 +54,15 @@ describe('the model\'s view of the film', () => {
     assert.equal(stageAWindows(2400, 7500, [0.25, 0.25]).length, 25, 'A film too wide and too tall: five offsets each way.');
     const film = Float32Array.from({ length: 6 * 4 }, (_, i) => i);
     assert.deepEqual([...cropFilm(film, 6, { x: 2, y: 1, columns: 3, rows: 2 })], [8, 9, 10, 14, 15, 16]);
+    const buffer = new Float32Array(6);
+    assert.equal(cropFilm(film, 6, { x: 0, y: 2, columns: 3, rows: 2 }, buffer), buffer, 'A buffer of the right size is filled and returned.');
+    assert.deepEqual([...buffer], [12, 13, 14, 18, 19, 20]);
+    assert.throws(() => cropFilm(film, 6, { x: 0, y: 0, columns: 2, rows: 2 }, buffer), /buffer/);
+    // A spacing larger than the canvas itself: one-pixel windows, never an empty one. No spacing at all is an error.
+    assert.ok(stageAWindows(10, 10, [600, 600]).every(w => w.columns === 1 && w.rows === 2));
+    assert.throws(() => stageAWindows(10, 10, [0, 1]), /pixel spacing/);
+    assert.throws(() => stageAWindows(10, 10, [Number.NaN, 1]), /pixel spacing/);
+    assert.throws(() => bestWindow([10, 10], []), /No window/);
   });
 
   it('keeps the window that saw both legs best and moves its joints back to the film', () => {
