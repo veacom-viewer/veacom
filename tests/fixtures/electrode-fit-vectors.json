@@ -1,0 +1,5081 @@
+{
+ "what": "Inputs with the outputs fit.py gives, for the VEAcom TypeScript port to test against. Research only.",
+ "generated_by": "python3 -I fit.py --write-vectors fit_vectors.json",
+ "tolerance_degrees": 0.0001,
+ "constants": {
+  "OFFSET_MM": 0.35,
+  "FIT_MAX_DEGREES": 900.0,
+  "FORMULA_SD_DEG": 33.8394817075185,
+  "Z_RANGE": 1.645,
+  "INPUT_SCENARIOS": {
+   "model": {
+    "label": "A and B from the research model",
+    "stated": "mean absolute error A 0.246 mm, B 0.109 mm, 15 real cadaver ears, model never saw the bone (phase2/REAL_RESULTS.md, arm S)",
+    "sd_a_mm": 0.308315,
+    "sd_b_mm": 0.136611,
+    "complete": true
+   },
+   "hand": {
+    "label": "A and B drawn by a reader",
+    "stated": "average absolute difference between four specialists on A, MPR views: 0.90 mm (Iyaniwura 2017, PMID 28383464, abstract); B not measured",
+    "sd_a_mm": 0.797604,
+    "sd_b_mm": 0.0,
+    "complete": false
+   }
+  }
+ },
+ "screen_lengths": [
+  {
+   "a": 9.08,
+   "b": 7.28,
+   "estimate": {
+    "firstTurn": 23.398779,
+    "twoTurns": 36.282986,
+    "electrodeTurn": 21.28772,
+    "reach": [
+     {
+      "length": 20.0,
+      "status": "estimate",
+      "degrees": 335.794428
+     },
+     {
+      "length": 24.0,
+      "status": "estimate",
+      "degrees": 433.448845
+     },
+     {
+      "length": 28.0,
+      "status": "estimate",
+      "degrees": 547.506958
+     },
+     {
+      "length": 31.5,
+      "status": "estimate",
+      "degrees": 664.221396
+     }
+    ]
+   }
+  },
+  {
+   "a": 8.16,
+   "b": 6.5,
+   "estimate": {
+    "firstTurn": 20.934091,
+    "twoTurns": 32.461152,
+    "electrodeTurn": 18.823316,
+    "reach": [
+     {
+      "length": 20.0,
+      "status": "estimate",
+      "degrees": 398.081984
+     },
+     {
+      "length": 24.0,
+      "status": "estimate",
+      "degrees": 521.440493
+     },
+     {
+      "length": 28.0,
+      "status": "estimate",
+      "degrees": 670.187112
+     },
+     {
+      "length": 31.5,
+      "status": "estimate",
+      "degrees": 824.029573
+     }
+    ]
+   }
+  },
+  {
+   "a": 10.22,
+   "b": 7.3,
+   "estimate": {
+    "firstTurn": 24.367458,
+    "twoTurns": 37.785054,
+    "electrodeTurn": 22.261603,
+    "reach": [
+     {
+      "length": 20.0,
+      "status": "estimate",
+      "degrees": 316.22148
+     },
+     {
+      "length": 24.0,
+      "status": "estimate",
+      "degrees": 406.402701
+     },
+     {
+      "length": 28.0,
+      "status": "estimate",
+      "degrees": 510.569572
+     },
+     {
+      "length": 31.5,
+      "status": "estimate",
+      "degrees": 616.200739
+     }
+    ]
+   }
+  },
+  {
+   "a": 7.91,
+   "b": 6.16,
+   "estimate": {
+    "firstTurn": 19.981158,
+    "twoTurns": 30.983499,
+    "electrodeTurn": 17.871296,
+    "reach": [
+     {
+      "length": 20.0,
+      "status": "estimate",
+      "degrees": 428.822113
+     },
+     {
+      "length": 24.0,
+      "status": "estimate",
+      "degrees": 565.927862
+     },
+     {
+      "length": 28.0,
+      "status": "estimate",
+      "degrees": 733.139872
+     },
+     {
+      "length": 31.5,
+      "status": "beyond_fit",
+      "degrees": 904.134968
+     }
+    ]
+   }
+  },
+  {
+   "a": 7.0,
+   "b": 5.25,
+   "estimate": {
+    "firstTurn": 17.238572,
+    "twoTurns": 26.730747,
+    "electrodeTurn": 15.130505,
+    "reach": [
+     {
+      "length": 20.0,
+      "status": "estimate",
+      "degrees": 551.814038
+     },
+     {
+      "length": 24.0,
+      "status": "estimate",
+      "degrees": 749.2034
+     },
+     {
+      "length": 28.0,
+      "status": "beyond_fit",
+      "degrees": 984.906815
+     },
+     {
+      "length": 31.5,
+      "status": "beyond_fit",
+      "degrees": 1189.048139
+     }
+    ]
+   }
+  }
+ ],
+ "contact_cases": [
+  {
+   "input": {
+    "a": 9.08,
+    "b": 7.28,
+    "array": "ab_slimj",
+    "depth": "full",
+    "inputs": "hand"
+   },
+   "output": {
+    "array": "ab_slimj",
+    "maker": "Advanced Bionics",
+    "name": "HiFocus SlimJ",
+    "a": 9.08,
+    "b": 7.28,
+    "inputs": "hand",
+    "research_only": true,
+    "status": "ok",
+    "mode": "anchored",
+    "scenario": "full",
+    "depth_mm": 23.0,
+    "available_scenarios": {
+     "full": 23.0,
+     "out_1": 19.35,
+     "out_2": 18.05,
+     "out_3": 16.75
+    },
+    "btl": 23.398779,
+    "btl_i": 21.28772,
+    "offset_mm": 0.35,
+    "radii_mm": {
+     "tip": 0.2025,
+     "base": 0.35
+    },
+    "tip": {
+     "from_tip_mm": 0.0,
+     "path_mm": 23.0,
+     "status": "estimate",
+     "degrees": 407.664613,
+     "range": {
+      "low": 345.388611,
+      "high": 470.790048,
+      "low_clamped_at_0": false,
+      "high_beyond_fit": false,
+      "parts": {
+       "formula_sd": 33.839482,
+       "input_up": 18.095937,
+       "input_down": 16.973474,
+       "sd_up": 38.374125,
+       "sd_down": 37.857752,
+       "z": 1.645,
+       "inputs": "hand",
+       "inputs_complete": false
+      }
+     },
+     "radius_change": {
+      "tip": -22.939643,
+      "base": 0.0
+     }
+    },
+    "contacts": [
+     {
+      "from_apex": 1,
+      "maker_number": 1,
+      "from_tip_mm": 0.5,
+      "path_mm": 22.5,
+      "status": "estimate",
+      "degrees": 395.134537,
+      "range": {
+       "low": 333.344437,
+       "high": 457.702442,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 17.365655,
+        "input_down": 16.304023,
+        "sd_up": 38.035201,
+        "sd_down": 37.562371,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -22.038467,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 2,
+      "maker_number": 2,
+      "from_tip_mm": 1.8,
+      "path_mm": 21.2,
+      "status": "estimate",
+      "degrees": 363.616808,
+      "range": {
+       "low": 302.945932,
+       "high": 424.903704,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 15.586345,
+        "input_down": 14.668701,
+        "sd_up": 37.256472,
+        "sd_down": 36.881992,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -19.836087,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 3,
+      "maker_number": 3,
+      "from_tip_mm": 3.1,
+      "path_mm": 19.9,
+      "status": "estimate",
+      "degrees": 333.527824,
+      "range": {
+       "low": 273.793297,
+       "high": 393.747318,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 13.964436,
+        "input_down": 13.17223,
+        "sd_up": 36.607595,
+        "sd_down": 36.312783,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -17.819345,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 4,
+      "maker_number": 4,
+      "from_tip_mm": 4.4,
+      "path_mm": 18.6,
+      "status": "estimate",
+      "degrees": 304.74811,
+      "range": {
+       "low": 245.795247,
+       "high": 364.080335,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 12.482231,
+        "input_down": 11.799301,
+        "sd_up": 36.068222,
+        "sd_down": 35.837606,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -15.967854,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 5,
+      "maker_number": 5,
+      "from_tip_mm": 5.7,
+      "path_mm": 17.3,
+      "status": "estimate",
+      "degrees": 277.169795,
+      "range": {
+       "low": 218.868016,
+       "high": 335.766196,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 11.123798,
+        "input_down": 10.536195,
+        "sd_up": 35.620912,
+        "sd_down": 35.441811,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -14.263352,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 6,
+      "maker_number": 6,
+      "from_tip_mm": 7.0,
+      "path_mm": 16.0,
+      "status": "estimate",
+      "degrees": 250.69584,
+      "range": {
+       "low": 192.93498,
+       "high": 308.683581,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 9.875012,
+        "input_down": 9.370761,
+        "sd_up": 35.250906,
+        "sd_down": 35.112984,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -12.689665,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 7,
+      "maker_number": 7,
+      "from_tip_mm": 8.3,
+      "path_mm": 14.7,
+      "status": "estimate",
+      "degrees": 225.239096,
+      "range": {
+       "low": 167.926181,
+       "high": 282.724948,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 8.723466,
+        "input_down": 8.292305,
+        "sd_up": 34.945806,
+        "sd_down": 34.840678,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -11.232556,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 8,
+      "maker_number": 8,
+      "from_tip_mm": 9.6,
+      "path_mm": 13.4,
+      "status": "estimate",
+      "degrees": 200.721324,
+      "range": {
+       "low": 143.777804,
+       "high": 257.795008,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 7.658313,
+        "input_down": 7.291457,
+        "sd_up": 34.695249,
+        "sd_down": 34.616122,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -9.879539,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 9,
+      "maker_number": 9,
+      "from_tip_mm": 10.9,
+      "path_mm": 12.1,
+      "status": "estimate",
+      "degrees": 177.072242,
+      "range": {
+       "low": 120.431657,
+       "high": 233.80926,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 6.670096,
+        "input_down": 6.360015,
+        "sd_up": 34.490589,
+        "sd_down": 34.431966,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -8.619681,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 10,
+      "maker_number": 10,
+      "from_tip_mm": 12.2,
+      "path_mm": 10.8,
+      "status": "estimate",
+      "degrees": 154.228641,
+      "range": {
+       "low": 97.834658,
+       "high": 210.692643,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 5.750574,
+        "input_down": 5.490801,
+        "sd_up": 34.324621,
+        "sd_down": 34.282057,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -7.443407,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 11,
+      "maker_number": 11,
+      "from_tip_mm": 13.5,
+      "path_mm": 9.5,
+      "status": "estimate",
+      "degrees": 132.133582,
+      "range": {
+       "low": 75.938354,
+       "high": 188.378335,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 4.892563,
+        "input_down": 4.677532,
+        "sd_up": 34.191339,
+        "sd_down": 34.161233,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -6.342327,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 12,
+      "maker_number": 12,
+      "from_tip_mm": 14.8,
+      "path_mm": 8.2,
+      "status": "estimate",
+      "degrees": 110.735674,
+      "range": {
+       "low": 54.69848,
+       "high": 166.806698,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 4.08979,
+        "input_down": 3.914696,
+        "sd_up": 34.085729,
+        "sd_down": 34.065164,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -5.30908,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 13,
+      "maker_number": 13,
+      "from_tip_mm": 16.1,
+      "path_mm": 6.9,
+      "status": "estimate",
+      "degrees": 89.988441,
+      "range": {
+       "low": 34.07455,
+       "high": 145.924357,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 3.336769,
+        "input_down": 3.197452,
+        "sd_up": 34.003596,
+        "sd_down": 33.990208,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -4.337192,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 14,
+      "maker_number": 14,
+      "from_tip_mm": 17.4,
+      "path_mm": 5.6,
+      "status": "estimate",
+      "degrees": 69.849756,
+      "range": {
+       "low": 14.029482,
+       "high": 125.683405,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 2.628689,
+        "input_down": 2.521536,
+        "sd_up": 33.941428,
+        "sd_down": 33.933297,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -3.420958,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 15,
+      "maker_number": 15,
+      "from_tip_mm": 18.7,
+      "path_mm": 4.3,
+      "status": "estimate",
+      "degrees": 50.28135,
+      "range": {
+       "low": 0.0,
+       "high": 106.040719,
+       "low_clamped_at_0": true,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 1.961322,
+        "input_down": 1.883185,
+        "sd_up": 33.896273,
+        "sd_down": 33.891841,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -2.555338,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 16,
+      "maker_number": 16,
+      "from_tip_mm": 20.0,
+      "path_mm": 3.0,
+      "status": "estimate",
+      "degrees": 31.248382,
+      "range": {
+       "low": 0.0,
+       "high": 86.957369,
+       "low_clamped_at_0": true,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 1.330942,
+        "input_down": 1.279069,
+        "sd_up": 33.865645,
+        "sd_down": 33.863646,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -1.735871,
+       "base": 0.0
+      }
+     }
+    ],
+    "reading_changes": {
+     "reading_2": [
+      6.235712,
+      5.946251,
+      5.68114,
+      5.438083,
+      5.214903,
+      5.009586,
+      4.820306,
+      4.645426,
+      4.483486,
+      4.33319,
+      4.193393,
+      4.063078,
+      3.941347,
+      3.827404,
+      3.720541,
+      3.62013
+     ],
+     "reading_3": [
+      12.530075,
+      11.143076,
+      9.878532,
+      8.72255,
+      7.662677,
+      6.687904,
+      5.788578,
+      4.956274,
+      4.183652,
+      3.464321,
+      2.792711,
+      2.163962,
+      1.573824,
+      1.018569,
+      0.494923,
+      0.0
+     ]
+    },
+    "cautions": [
+     "research_only",
+     "range_shared_by_all_contacts",
+     "borrowed_formula",
+     "input_range_A_only"
+    ]
+   }
+  },
+  {
+   "input": {
+    "a": 9.08,
+    "b": 7.28,
+    "array": "ab_slimj",
+    "depth": "out_2",
+    "inputs": "model"
+   },
+   "output": {
+    "array": "ab_slimj",
+    "maker": "Advanced Bionics",
+    "name": "HiFocus SlimJ",
+    "a": 9.08,
+    "b": 7.28,
+    "inputs": "model",
+    "research_only": true,
+    "status": "ok",
+    "mode": "anchored",
+    "scenario": "out_2",
+    "depth_mm": 18.05,
+    "available_scenarios": {
+     "full": 23.0,
+     "out_1": 19.35,
+     "out_2": 18.05,
+     "out_3": 16.75
+    },
+    "btl": 23.398779,
+    "btl_i": 21.28772,
+    "offset_mm": 0.35,
+    "radii_mm": {
+     "tip": 0.2025,
+     "base": 0.35
+    },
+    "tip": {
+     "from_tip_mm": 0.0,
+     "path_mm": 18.05,
+     "status": "estimate",
+     "degrees": 292.939596,
+     "range": {
+      "low": 235.074056,
+      "high": 351.108715,
+      "low_clamped_at_0": false,
+      "high_beyond_fit": false,
+      "parts": {
+       "formula_sd": 33.839482,
+       "input_up": 10.261656,
+       "input_down": 9.60646,
+       "sd_up": 35.361167,
+       "sd_down": 35.17662,
+       "z": 1.645,
+       "inputs": "model",
+       "inputs_complete": true
+      }
+     },
+     "radius_change": {
+      "tip": -15.229763,
+      "base": 0.0
+     }
+    },
+    "contacts": [
+     {
+      "from_apex": 1,
+      "maker_number": 1,
+      "from_tip_mm": 0.5,
+      "path_mm": 17.55,
+      "status": "estimate",
+      "degrees": 282.384698,
+      "range": {
+       "low": 224.70022,
+       "high": 340.34531,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 9.81598,
+        "input_down": 9.195246,
+        "sd_up": 35.234415,
+        "sd_down": 35.066552,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -14.580511,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 2,
+      "maker_number": 2,
+      "from_tip_mm": 1.8,
+      "path_mm": 16.25,
+      "status": "estimate",
+      "degrees": 255.705426,
+      "range": {
+       "low": 198.434674,
+       "high": 313.190799,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 8.7223,
+        "input_down": 8.183946,
+        "sd_up": 34.945515,
+        "sd_down": 34.815047,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -12.98283,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 3,
+      "maker_number": 3,
+      "from_tip_mm": 3.1,
+      "path_mm": 14.95,
+      "status": "estimate",
+      "degrees": 230.059403,
+      "range": {
+       "low": 173.130594,
+       "high": 287.153424,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 7.71413,
+        "input_down": 7.24888,
+        "sd_up": 34.707612,
+        "sd_down": 34.607178,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -11.504322,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 4,
+      "maker_number": 4,
+      "from_tip_mm": 4.4,
+      "path_mm": 13.65,
+      "status": "estimate",
+      "degrees": 205.36675,
+      "range": {
+       "low": 148.71954,
+       "high": 262.13963,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 6.781924,
+        "input_down": 6.381785,
+        "sd_up": 34.512389,
+        "sd_down": 34.435994,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -10.132182,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 5,
+      "maker_number": 5,
+      "from_tip_mm": 5.7,
+      "path_mm": 12.35,
+      "status": "estimate",
+      "degrees": 181.555728,
+      "range": {
+       "low": 125.139279,
+       "high": 238.066341,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 5.917355,
+        "input_down": 5.57543,
+        "sd_up": 34.352956,
+        "sd_down": 34.295713,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -8.855192,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 6,
+      "maker_number": 6,
+      "from_tip_mm": 7.0,
+      "path_mm": 11.05,
+      "status": "estimate",
+      "degrees": 158.561831,
+      "range": {
+       "low": 102.333224,
+       "high": 214.859658,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 5.113164,
+        "input_down": 4.823493,
+        "sd_up": 34.223602,
+        "sd_down": 34.181524,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -7.663529,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 7,
+      "maker_number": 7,
+      "from_tip_mm": 8.3,
+      "path_mm": 9.75,
+      "status": "estimate",
+      "degrees": 136.326975,
+      "range": {
+       "low": 80.24988,
+       "high": 192.453702,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 4.363022,
+        "input_down": 4.120437,
+        "sd_up": 34.119591,
+        "sd_down": 34.08942,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -6.548591,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 8,
+      "maker_number": 8,
+      "from_tip_mm": 9.6,
+      "path_mm": 8.45,
+      "status": "estimate",
+      "degrees": 114.798753,
+      "range": {
+       "low": 58.842345,
+       "high": 170.789595,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 3.661405,
+        "input_down": 3.461412,
+        "sd_up": 34.036986,
+        "sd_down": 34.016054,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -5.502828,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 9,
+      "maker_number": 9,
+      "from_tip_mm": 10.9,
+      "path_mm": 7.15,
+      "status": "estimate",
+      "degrees": 93.929789,
+      "range": {
+       "low": 38.067846,
+       "high": 149.814567,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 3.003478,
+        "input_down": 2.84216,
+        "sd_up": 33.972509,
+        "sd_down": 33.958628,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -4.519605,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 10,
+      "maker_number": 10,
+      "from_tip_mm": 12.2,
+      "path_mm": 5.85,
+      "status": "estimate",
+      "degrees": 73.67716,
+      "range": {
+       "low": 17.887323,
+       "high": 129.481194,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 2.385005,
+        "input_down": 2.258933,
+        "sd_up": 33.923425,
+        "sd_down": 33.914795,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -3.593079,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 11,
+      "maker_number": 11,
+      "from_tip_mm": 13.5,
+      "path_mm": 4.55,
+      "status": "estimate",
+      "degrees": 54.001891,
+      "range": {
+       "low": 0.0,
+       "high": 109.746732,
+       "low_clamped_at_0": true,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 1.802264,
+        "input_down": 1.708426,
+        "sd_up": 33.887441,
+        "sd_down": 33.88258,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -2.718089,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 12,
+      "maker_number": 12,
+      "from_tip_mm": 14.8,
+      "path_mm": 3.25,
+      "status": "estimate",
+      "degrees": 34.868512,
+      "range": {
+       "low": 0.0,
+       "high": 90.572545,
+       "low_clamped_at_0": true,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 1.251973,
+        "input_down": 1.187716,
+        "sd_up": 33.862634,
+        "sd_down": 33.860319,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -1.890069,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 13,
+      "maker_number": 13,
+      "from_tip_mm": 16.1,
+      "path_mm": 1.95,
+      "status": "estimate",
+      "degrees": 16.244671,
+      "range": {
+       "low": 0.0,
+       "high": 71.923614,
+       "low_clamped_at_0": true,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 0.731235,
+        "input_down": 0.694212,
+        "sd_up": 33.847381,
+        "sd_down": 33.846602,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -1.104965,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 14,
+      "maker_number": 14,
+      "from_tip_mm": 17.4,
+      "path_mm": 0.65,
+      "status": "before_fit_start",
+      "degrees": null,
+      "range": null,
+      "radius_change": null
+     },
+     {
+      "from_apex": 15,
+      "maker_number": 15,
+      "from_tip_mm": 18.7,
+      "path_mm": -0.65,
+      "status": "outside",
+      "degrees": null,
+      "range": null,
+      "radius_change": null
+     },
+     {
+      "from_apex": 16,
+      "maker_number": 16,
+      "from_tip_mm": 20.0,
+      "path_mm": -1.95,
+      "status": "outside",
+      "degrees": null,
+      "range": null,
+      "radius_change": null
+     }
+    ],
+    "reading_changes": {
+     "reading_2": [
+      5.256376,
+      5.047771,
+      4.85554,
+      4.678009,
+      4.513686,
+      4.361245,
+      4.219511,
+      4.087446,
+      3.964129,
+      3.848745,
+      3.740572,
+      3.638966,
+      3.543356,
+      null,
+      null,
+      null
+     ],
+     "reading_3": [
+      10.554898,
+      9.45386,
+      8.438976,
+      7.500657,
+      6.630531,
+      5.821295,
+      5.066579,
+      4.360817,
+      3.699139,
+      3.077276,
+      2.491474,
+      1.938424,
+      1.415202,
+      null,
+      null,
+      null
+     ]
+    },
+    "cautions": [
+     "research_only",
+     "range_shared_by_all_contacts",
+     "borrowed_formula"
+    ]
+   }
+  },
+  {
+   "input": {
+    "a": 9.0,
+    "b": 6.8,
+    "array": "ab_slimj",
+    "depth": 18.5,
+    "inputs": "model"
+   },
+   "output": {
+    "array": "ab_slimj",
+    "maker": "Advanced Bionics",
+    "name": "HiFocus SlimJ",
+    "a": 9.0,
+    "b": 6.8,
+    "inputs": "model",
+    "research_only": true,
+    "status": "ok",
+    "mode": "anchored",
+    "scenario": "depth",
+    "depth_mm": 18.5,
+    "available_scenarios": {
+     "full": 23.0,
+     "out_1": 19.35,
+     "out_2": 18.05,
+     "out_3": 16.75
+    },
+    "btl": 22.273928,
+    "btl_i": 20.165318,
+    "offset_mm": 0.35,
+    "radii_mm": {
+     "tip": 0.2025,
+     "base": 0.35
+    },
+    "tip": {
+     "from_tip_mm": 0.0,
+     "path_mm": 18.5,
+     "status": "estimate",
+     "degrees": 325.201821,
+     "range": {
+      "low": 266.398655,
+      "high": 384.47742,
+      "low_clamped_at_0": false,
+      "high_beyond_fit": false,
+      "parts": {
+       "formula_sd": 33.839482,
+       "input_up": 12.382412,
+       "input_down": 11.519952,
+       "sd_up": 36.033799,
+       "sd_down": 35.746606,
+       "z": 1.645,
+       "inputs": "model",
+       "inputs_complete": true
+      }
+     },
+     "radius_change": {
+      "tip": -18.163263,
+      "base": 0.0
+     }
+    },
+    "contacts": [
+     {
+      "from_apex": 1,
+      "maker_number": 1,
+      "from_tip_mm": 0.5,
+      "path_mm": 18.0,
+      "status": "estimate",
+      "degrees": 313.511931,
+      "range": {
+       "low": 254.970536,
+       "high": 372.48234,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 11.831659,
+        "input_down": 11.016252,
+        "sd_up": 35.848273,
+        "sd_down": 35.587474,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -17.372873,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 2,
+      "maker_number": 2,
+      "from_tip_mm": 1.8,
+      "path_mm": 16.7,
+      "status": "estimate",
+      "degrees": 284.052161,
+      "range": {
+       "low": 226.106134,
+       "high": 342.330326,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 10.487808,
+        "input_down": 9.784105,
+        "sd_up": 35.427456,
+        "sd_down": 35.225548,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -15.438068,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 3,
+      "maker_number": 3,
+      "from_tip_mm": 3.1,
+      "path_mm": 15.4,
+      "status": "estimate",
+      "degrees": 255.849542,
+      "range": {
+       "low": 198.39235,
+       "high": 313.561611,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 9.259003,
+        "input_down": 8.65341,
+        "sd_up": 35.083325,
+        "sd_down": 34.928384,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -13.660814,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 4,
+      "maker_number": 4,
+      "from_tip_mm": 4.4,
+      "path_mm": 14.1,
+      "status": "estimate",
+      "degrees": 228.79901,
+      "range": {
+       "low": 171.741939,
+       "high": 286.049555,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 8.131531,
+        "input_down": 7.612429,
+        "sd_up": 34.802763,
+        "sd_down": 34.685149,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -12.023037,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 5,
+      "maker_number": 5,
+      "from_tip_mm": 5.7,
+      "path_mm": 12.8,
+      "status": "estimate",
+      "degrees": 202.8068,
+      "range": {
+       "low": 146.075867,
+       "high": 259.682613,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 7.093484,
+        "input_down": 6.650941,
+        "sd_up": 34.574962,
+        "sd_down": 34.486889,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -10.508987,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 6,
+      "maker_number": 6,
+      "from_tip_mm": 7.0,
+      "path_mm": 11.5,
+      "status": "estimate",
+      "degrees": 177.7892,
+      "range": {
+       "low": 121.322579,
+       "high": 234.362451,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 6.13455,
+        "input_down": 5.760069,
+        "sd_up": 34.391034,
+        "sd_down": 34.326213,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -9.104969,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 7,
+      "maker_number": 7,
+      "from_tip_mm": 8.3,
+      "path_mm": 10.2,
+      "status": "estimate",
+      "degrees": 153.671373,
+      "range": {
+       "low": 97.417275,
+       "high": 210.002213,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 5.245815,
+        "input_down": 4.932104,
+        "sd_up": 34.243672,
+        "sd_down": 34.19702,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -7.799079,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 8,
+      "maker_number": 8,
+      "from_tip_mm": 9.6,
+      "path_mm": 8.9,
+      "status": "estimate",
+      "degrees": 130.386299,
+      "range": {
+       "low": 74.301231,
+       "high": 186.524995,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 4.41956,
+        "input_down": 4.160348,
+        "sd_up": 34.126867,
+        "sd_down": 34.094267,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -6.580961,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 9,
+      "maker_number": 9,
+      "from_tip_mm": 10.9,
+      "path_mm": 7.6,
+      "status": "estimate",
+      "degrees": 107.873834,
+      "range": {
+       "low": 51.921171,
+       "high": 163.862502,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 3.6491,
+        "input_down": 3.438969,
+        "sd_up": 34.035664,
+        "sd_down": 34.013777,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -5.441591,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 10,
+      "maker_number": 10,
+      "from_tip_mm": 12.2,
+      "path_mm": 6.3,
+      "status": "estimate",
+      "degrees": 86.079874,
+      "range": {
+       "low": 30.228695,
+       "high": 141.9539,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 2.928624,
+        "input_down": 2.762881,
+        "sd_up": 33.965974,
+        "sd_down": 33.952084,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -4.373087,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 11,
+      "maker_number": 11,
+      "from_tip_mm": 13.5,
+      "path_mm": 5.0,
+      "status": "estimate",
+      "degrees": 64.955633,
+      "range": {
+       "low": 9.179765,
+       "high": 120.744829,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 2.253076,
+        "input_down": 2.127638,
+        "sd_up": 33.914405,
+        "sd_down": 33.906303,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -3.368551,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 12,
+      "maker_number": 12,
+      "from_tip_mm": 14.8,
+      "path_mm": 3.7,
+      "status": "estimate",
+      "degrees": 44.45701,
+      "range": {
+       "low": 0.0,
+       "high": 100.186555,
+       "low_clamped_at_0": true,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 1.618037,
+        "input_down": 1.52934,
+        "sd_up": 33.878143,
+        "sd_down": 33.874023,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -2.421925,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 13,
+      "maker_number": 13,
+      "from_tip_mm": 16.1,
+      "path_mm": 2.4,
+      "status": "estimate",
+      "degrees": 24.544039,
+      "range": {
+       "low": 0.0,
+       "high": 80.235251,
+       "low_clamped_at_0": true,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 1.019638,
+        "input_down": 0.964558,
+        "sd_up": 33.85484,
+        "sd_down": 33.853226,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -1.527878,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 14,
+      "maker_number": 14,
+      "from_tip_mm": 17.4,
+      "path_mm": 1.1,
+      "status": "estimate",
+      "degrees": 5.18041,
+      "range": {
+       "low": 0.0,
+       "high": 60.851378,
+       "low_clamped_at_0": true,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 0.454479,
+        "input_down": 0.430267,
+        "sd_up": 33.842533,
+        "sd_down": 33.842217,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -0.681704,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 15,
+      "maker_number": 15,
+      "from_tip_mm": 18.7,
+      "path_mm": -0.2,
+      "status": "outside",
+      "degrees": null,
+      "range": null,
+      "radius_change": null
+     },
+     {
+      "from_apex": 16,
+      "maker_number": 16,
+      "from_tip_mm": 20.0,
+      "path_mm": -1.5,
+      "status": "outside",
+      "degrees": null,
+      "range": null,
+      "radius_change": null
+     }
+    ],
+    "reading_changes": {
+     "reading_2": [
+      5.819097,
+      5.564258,
+      5.331029,
+      5.117087,
+      4.920358,
+      4.739003,
+      4.571402,
+      4.416128,
+      4.271928,
+      4.137697,
+      4.012466,
+      3.89538,
+      3.785681,
+      3.682701,
+      null,
+      null
+     ],
+     "reading_3": [
+      11.68989,
+      10.424809,
+      9.26792,
+      8.206375,
+      7.22901,
+      6.326148,
+      5.489416,
+      4.711562,
+      3.986299,
+      3.308162,
+      2.67239,
+      2.074825,
+      1.511822,
+      0.980178,
+      null,
+      null
+     ]
+    },
+    "cautions": [
+     "research_only",
+     "range_shared_by_all_contacts",
+     "borrowed_formula"
+    ]
+   }
+  },
+  {
+   "input": {
+    "a": 7.0,
+    "b": 5.25,
+    "array": "medel_standard",
+    "depth": "full",
+    "inputs": "model"
+   },
+   "output": {
+    "array": "medel_standard",
+    "maker": "MED-EL",
+    "name": "Standard",
+    "a": 7.0,
+    "b": 5.25,
+    "inputs": "model",
+    "research_only": true,
+    "status": "ok",
+    "mode": "anchored",
+    "scenario": "full",
+    "depth_mm": 31.5,
+    "available_scenarios": {
+     "full": 31.5,
+     "out_1": 26.2,
+     "out_2": 23.8,
+     "out_3": 21.4
+    },
+    "btl": 17.238572,
+    "btl_i": 15.130505,
+    "offset_mm": 0.35,
+    "radii_mm": {
+     "tip": 0.25,
+     "base": 0.65
+    },
+    "tip": {
+     "from_tip_mm": 0.0,
+     "path_mm": 31.5,
+     "status": "beyond_fit",
+     "degrees": 1189.048139,
+     "range": {
+      "low": 1072.798375,
+      "high": 1306.612708,
+      "low_clamped_at_0": false,
+      "high_beyond_fit": true,
+      "parts": {
+       "formula_sd": 33.839482,
+       "input_up": 62.948703,
+       "input_down": 62.039773,
+       "sd_up": 71.467823,
+       "sd_down": 70.66855,
+       "z": 1.645,
+       "inputs": "model",
+       "inputs_complete": true
+      }
+     },
+     "radius_change": {
+      "tip": -67.586569,
+      "base": 206.719734
+     }
+    },
+    "contacts": [
+     {
+      "from_apex": 1,
+      "maker_number": null,
+      "from_tip_mm": 1.0,
+      "path_mm": 30.5,
+      "status": "beyond_fit",
+      "degrees": 1133.242203,
+      "range": {
+       "low": 1016.29269,
+       "high": 1252.590392,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": true,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 64.177063,
+        "input_down": 62.523885,
+        "sd_up": 72.552091,
+        "sd_down": 71.093928,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -68.07335,
+       "base": 212.478869
+      }
+     },
+     {
+      "from_apex": 2,
+      "maker_number": null,
+      "from_tip_mm": 3.4,
+      "path_mm": 28.1,
+      "status": "beyond_fit",
+      "degrees": 990.980301,
+      "range": {
+       "low": 877.489516,
+       "high": 1110.228087,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": true,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 64.108054,
+        "input_down": 60.122351,
+        "sd_up": 72.491055,
+        "sd_down": 68.991359,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -65.34688,
+       "base": 220.009023
+      }
+     },
+     {
+      "from_apex": 3,
+      "maker_number": null,
+      "from_tip_mm": 5.8,
+      "path_mm": 25.7,
+      "status": "estimate",
+      "degrees": 846.278466,
+      "range": {
+       "low": 743.516836,
+       "high": 956.83764,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": true,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 58.06866,
+        "input_down": 52.509761,
+        "sd_up": 67.209224,
+        "sd_down": 62.469077,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -56.99665,
+       "base": 209.904982
+      }
+     },
+     {
+      "from_apex": 4,
+      "maker_number": null,
+      "from_tip_mm": 8.2,
+      "path_mm": 23.3,
+      "status": "estimate",
+      "degrees": 711.371381,
+      "range": {
+       "low": 621.922278,
+       "high": 807.812638,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 47.874871,
+        "input_down": 42.563804,
+        "sd_up": 58.626904,
+        "sd_down": 54.376354,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -46.178616,
+       "base": 179.971792
+      }
+     },
+     {
+      "from_apex": 5,
+      "maker_number": null,
+      "from_tip_mm": 10.6,
+      "path_mm": 20.9,
+      "status": "estimate",
+      "degrees": 592.297042,
+      "range": {
+       "low": 514.245938,
+       "high": 675.287282,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 37.417795,
+        "input_down": 33.258875,
+        "sd_up": 50.449994,
+        "sd_down": 47.447479,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -36.086783,
+       "base": 142.233307
+      }
+     },
+     {
+      "from_apex": 6,
+      "maker_number": null,
+      "from_tip_mm": 13.0,
+      "path_mm": 18.5,
+      "status": "estimate",
+      "degrees": 488.959838,
+      "range": {
+       "low": 419.123872,
+       "high": 561.896439,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 28.64925,
+        "input_down": 25.635659,
+        "sd_up": 44.338359,
+        "sd_down": 42.453475,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -27.82377,
+       "base": 108.265599
+      }
+     },
+     {
+      "from_apex": 7,
+      "maker_number": null,
+      "from_tip_mm": 15.4,
+      "path_mm": 16.1,
+      "status": "estimate",
+      "degrees": 398.912455,
+      "range": {
+       "low": 334.566709,
+       "high": 465.087092,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 21.752259,
+        "input_down": 19.620077,
+        "sd_up": 40.227743,
+        "sd_down": 39.115955,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -21.301749,
+       "base": 81.328577
+      }
+     },
+     {
+      "from_apex": 8,
+      "maker_number": null,
+      "from_tip_mm": 17.8,
+      "path_mm": 13.7,
+      "status": "estimate",
+      "degrees": 319.53678,
+      "range": {
+       "low": 258.736818,
+       "high": 381.367278,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 16.360522,
+        "input_down": 14.864903,
+        "sd_up": 37.586928,
+        "sd_down": 36.960463,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -16.143784,
+       "base": 60.535866
+      }
+     },
+     {
+      "from_apex": 9,
+      "maker_number": null,
+      "from_tip_mm": 20.2,
+      "path_mm": 11.3,
+      "status": "estimate",
+      "degrees": 248.671259,
+      "range": {
+       "low": 190.114184,
+       "high": 307.779808,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 12.083706,
+        "input_down": 11.047006,
+        "sd_up": 35.932248,
+        "sd_down": 35.597007,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -12.000431,
+       "base": 44.3174
+      }
+     },
+     {
+      "from_apex": 10,
+      "maker_number": null,
+      "from_tip_mm": 22.6,
+      "path_mm": 8.9,
+      "status": "estimate",
+      "degrees": 184.653718,
+      "range": {
+       "low": 127.4826,
+       "high": 242.098024,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 8.621735,
+        "input_down": 7.92233,
+        "sd_up": 34.92055,
+        "sd_down": 34.754479,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -8.60787,
+       "base": 31.392876
+      }
+     },
+     {
+      "from_apex": 11,
+      "maker_number": null,
+      "from_tip_mm": 25.0,
+      "path_mm": 6.5,
+      "status": "estimate",
+      "degrees": 126.225027,
+      "range": {
+       "low": 69.876299,
+       "high": 182.692023,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 5.76143,
+        "input_down": 5.316331,
+        "sd_up": 34.326442,
+        "sd_down": 34.254546,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -5.777366,
+       "base": 20.855509
+      }
+     },
+     {
+      "from_apex": 12,
+      "maker_number": null,
+      "from_tip_mm": 27.4,
+      "path_mm": 4.1,
+      "status": "estimate",
+      "degrees": 72.426418,
+      "range": {
+       "low": 16.526603,
+       "high": 128.365034,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 3.353457,
+        "input_down": 3.105163,
+        "sd_up": 34.005238,
+        "sd_down": 33.98165,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -3.37493,
+       "base": 12.081109
+      }
+     }
+    ],
+    "cautions": [
+     "research_only",
+     "range_shared_by_all_contacts",
+     "borrowed_formula",
+     "anchor_from_predecessor",
+     "beyond_fit"
+    ]
+   }
+  },
+  {
+   "input": {
+    "a": 9.4,
+    "b": 7.0,
+    "array": "medel_standard",
+    "depth": "out_1",
+    "inputs": "hand"
+   },
+   "output": {
+    "array": "medel_standard",
+    "maker": "MED-EL",
+    "name": "Standard",
+    "a": 9.4,
+    "b": 7.0,
+    "inputs": "hand",
+    "research_only": true,
+    "status": "ok",
+    "mode": "anchored",
+    "scenario": "out_1",
+    "depth_mm": 26.2,
+    "available_scenarios": {
+     "full": 31.5,
+     "out_1": 26.2,
+     "out_2": 23.8,
+     "out_3": 21.4
+    },
+    "btl": 23.038977,
+    "btl_i": 20.931026,
+    "offset_mm": 0.35,
+    "radii_mm": {
+     "tip": 0.25,
+     "base": 0.65
+    },
+    "tip": {
+     "from_tip_mm": 0.0,
+     "path_mm": 26.2,
+     "status": "estimate",
+     "degrees": 506.800302,
+     "range": {
+      "low": 439.12095,
+      "high": 576.267155,
+      "low_clamped_at_0": false,
+      "high_beyond_fit": false,
+      "parts": {
+       "formula_sd": 33.839482,
+       "input_up": 25.262334,
+       "input_down": 23.400678,
+       "sd_up": 42.22909,
+       "sd_down": 41.142463,
+       "z": 1.645,
+       "inputs": "hand",
+       "inputs_complete": false
+      }
+     },
+     "radius_change": {
+      "tip": -21.451532,
+      "base": 77.563068
+     }
+    },
+    "contacts": [
+     {
+      "from_apex": 1,
+      "maker_number": null,
+      "from_tip_mm": 1.0,
+      "path_mm": 25.2,
+      "status": "estimate",
+      "degrees": 477.681911,
+      "range": {
+       "low": 411.63337,
+       "high": 545.250761,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 23.282372,
+        "input_down": 21.610169,
+        "sd_up": 41.075289,
+        "sd_down": 40.151089,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -19.808497,
+       "base": 71.347154
+      }
+     },
+     {
+      "from_apex": 2,
+      "maker_number": null,
+      "from_tip_mm": 3.4,
+      "path_mm": 22.8,
+      "status": "estimate",
+      "degrees": 412.451081,
+      "range": {
+       "low": 349.547767,
+       "high": 476.364741,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 19.091033,
+        "input_down": 17.807807,
+        "sd_up": 38.853289,
+        "sd_down": 38.239096,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -16.31984,
+       "base": 58.210512
+      }
+     },
+     {
+      "from_apex": 3,
+      "maker_number": null,
+      "from_tip_mm": 5.8,
+      "path_mm": 20.4,
+      "status": "estimate",
+      "degrees": 352.99114,
+      "range": {
+       "low": 292.361024,
+       "high": 414.277482,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 15.58554,
+        "input_down": 14.606287,
+        "sd_up": 37.256135,
+        "sd_down": 36.857213,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -13.383293,
+       "base": 47.288731
+      }
+     },
+     {
+      "from_apex": 4,
+      "maker_number": null,
+      "from_tip_mm": 8.2,
+      "path_mm": 18.0,
+      "status": "estimate",
+      "degrees": 298.425671,
+      "range": {
+       "low": 239.422825,
+       "high": 357.845403,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 12.63512,
+        "input_down": 11.891269,
+        "sd_up": 36.121417,
+        "sd_down": 35.867991,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -10.893754,
+       "base": 38.166306
+      }
+     },
+     {
+      "from_apex": 5,
+      "maker_number": null,
+      "from_tip_mm": 10.6,
+      "path_mm": 15.6,
+      "status": "estimate",
+      "degrees": 248.023153,
+      "range": {
+       "low": 190.175431,
+       "high": 306.128655,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 10.127587,
+        "input_down": 9.566721,
+        "sd_up": 35.322493,
+        "sd_down": 35.165788,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -8.762892,
+       "base": 30.472708
+      }
+     },
+     {
+      "from_apex": 6,
+      "maker_number": null,
+      "from_tip_mm": 13.0,
+      "path_mm": 13.2,
+      "status": "estimate",
+      "degrees": 201.183426,
+      "range": {
+       "low": 144.146628,
+       "high": 258.373722,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 7.973318,
+        "input_down": 7.556077,
+        "sd_up": 34.766138,
+        "sd_down": 34.672825,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -6.920285,
+       "base": 23.909885
+      }
+     },
+     {
+      "from_apex": 7,
+      "maker_number": null,
+      "from_tip_mm": 15.4,
+      "path_mm": 10.8,
+      "status": "estimate",
+      "degrees": 157.41598,
+      "range": {
+       "low": 100.938452,
+       "high": 213.979873,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 6.102575,
+        "input_down": 5.799452,
+        "sd_up": 34.385345,
+        "sd_down": 34.332844,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -5.310862,
+       "base": 18.24682
+      }
+     },
+     {
+      "from_apex": 8,
+      "maker_number": null,
+      "from_tip_mm": 17.8,
+      "path_mm": 8.4,
+      "status": "estimate",
+      "degrees": 116.318835,
+      "range": {
+       "low": 60.215538,
+       "high": 172.466499,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 4.46146,
+        "input_down": 4.250201,
+        "sd_up": 34.132318,
+        "sd_down": 34.105348,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -3.891744,
+       "base": 13.306368
+      }
+     },
+     {
+      "from_apex": 9,
+      "maker_number": null,
+      "from_tip_mm": 20.2,
+      "path_mm": 6.0,
+      "status": "estimate",
+      "degrees": 77.560618,
+      "range": {
+       "low": 21.694563,
+       "high": 133.446086,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 3.008218,
+        "input_down": 2.871881,
+        "sd_up": 33.972929,
+        "sd_down": 33.961128,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -2.62944,
+       "base": 8.952535
+      }
+     },
+     {
+      "from_apex": 10,
+      "maker_number": null,
+      "from_tip_mm": 22.6,
+      "path_mm": 3.6,
+      "status": "estimate",
+      "degrees": 40.866158,
+      "range": {
+       "low": 0.0,
+       "high": 96.603157,
+       "low_clamped_at_0": true,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 1.710283,
+        "input_down": 1.635823,
+        "sd_up": 33.882674,
+        "sd_down": 33.878997,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -1.497614,
+       "base": 5.080204
+      }
+     },
+     {
+      "from_apex": 11,
+      "maker_number": null,
+      "from_tip_mm": 25.0,
+      "path_mm": 1.2,
+      "status": "estimate",
+      "degrees": 6.005156,
+      "range": {
+       "low": 0.0,
+       "high": 61.678244,
+       "low_clamped_at_0": true,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 0.542029,
+        "input_down": 0.519285,
+        "sd_up": 33.843822,
+        "sd_down": 33.843466,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -0.475379,
+       "base": 1.607366
+      }
+     },
+     {
+      "from_apex": 12,
+      "maker_number": null,
+      "from_tip_mm": 27.4,
+      "path_mm": -1.2,
+      "status": "outside",
+      "degrees": null,
+      "range": null,
+      "radius_change": null
+     }
+    ],
+    "cautions": [
+     "research_only",
+     "range_shared_by_all_contacts",
+     "borrowed_formula",
+     "anchor_from_predecessor",
+     "input_range_A_only"
+    ]
+   }
+  },
+  {
+   "input": {
+    "a": 9.5,
+    "b": 7.0,
+    "array": "medel_flex28",
+    "depth": "full",
+    "inputs": "model"
+   },
+   "output": {
+    "array": "medel_flex28",
+    "maker": "MED-EL",
+    "name": "FLEX28",
+    "a": 9.5,
+    "b": 7.0,
+    "inputs": "model",
+    "research_only": true,
+    "status": "ok",
+    "mode": "bracket",
+    "scenario": "full",
+    "depth_mm": 28.0,
+    "available_scenarios": {
+     "full": 28.0,
+     "out_1": 22.05,
+     "out_2": 19.95,
+     "out_3": 17.85
+    },
+    "btl": 23.120462,
+    "btl_i": 21.013026,
+    "offset_mm": 0.35,
+    "radii_mm": {
+     "tip": 0.225,
+     "base": 0.4
+    },
+    "tip": {
+     "from_tip_mm": 0.0,
+     "path_mm": 28.0,
+     "status": "estimate",
+     "degrees": 558.919337,
+     "range": {
+      "low": 492.092119,
+      "high": 627.584242,
+      "low_clamped_at_0": false,
+      "high_beyond_fit": false,
+      "parts": {
+       "formula_sd": 33.839482,
+       "input_up": 24.438684,
+       "input_down": 22.47744,
+       "sd_up": 41.741584,
+       "sd_down": 40.624448,
+       "z": 1.645,
+       "inputs": "model",
+       "inputs_complete": true
+      }
+     },
+     "radius_change": {
+      "tip": -30.184533,
+      "base": 13.064104
+     }
+    },
+    "placements": {
+     "first_at_tip": [
+      {
+       "from_apex": 1,
+       "maker_number": null,
+       "from_tip_mm": 0.0,
+       "path_mm": 28.0,
+       "status": "estimate",
+       "degrees": 558.919337,
+       "range": {
+        "low": 492.092119,
+        "high": 627.584242,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 24.438684,
+         "input_down": 22.47744,
+         "sd_up": 41.741584,
+         "sd_down": 40.624448,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -30.184533,
+        "base": 13.064104
+       }
+      },
+      {
+       "from_apex": 2,
+       "maker_number": null,
+       "from_tip_mm": 2.1,
+       "path_mm": 25.9,
+       "status": "estimate",
+       "degrees": 494.975699,
+       "range": {
+        "low": 431.093297,
+        "high": 560.185388,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 20.647279,
+         "input_down": 19.052331,
+         "sd_up": 39.641149,
+         "sd_down": 38.834287,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -25.599791,
+        "base": 11.045593
+       }
+      },
+      {
+       "from_apex": 3,
+       "maker_number": null,
+       "from_tip_mm": 4.2,
+       "path_mm": 23.8,
+       "status": "estimate",
+       "degrees": 436.375978,
+       "range": {
+        "low": 374.726813,
+        "high": 498.96268,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 17.390669,
+         "input_down": 16.105658,
+         "sd_up": 38.046628,
+         "sd_down": 37.476696,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -21.653787,
+        "base": 9.31143
+       }
+      },
+      {
+       "from_apex": 4,
+       "maker_number": null,
+       "from_tip_mm": 6.3,
+       "path_mm": 21.7,
+       "status": "estimate",
+       "degrees": 382.437362,
+       "range": {
+        "low": 322.460034,
+        "high": 443.066443,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 14.6047,
+         "input_down": 13.573832,
+         "sd_up": 36.856584,
+         "sd_down": 36.460382,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -18.260639,
+        "base": 7.826435
+       }
+      },
+      {
+       "from_apex": 5,
+       "maker_number": null,
+       "from_tip_mm": 8.4,
+       "path_mm": 19.6,
+       "status": "estimate",
+       "degrees": 332.538002,
+       "range": {
+        "low": 273.803474,
+        "high": 391.719187,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 12.214383,
+         "input_down": 11.389816,
+         "sd_up": 35.976405,
+         "sd_down": 35.70488,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -15.330929,
+        "base": 6.550711
+       }
+      },
+      {
+       "from_apex": 6,
+       "maker_number": null,
+       "from_tip_mm": 10.5,
+       "path_mm": 17.5,
+       "status": "estimate",
+       "degrees": 286.139166,
+       "range": {
+        "low": 228.324079,
+        "high": 344.255488,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 10.150505,
+         "input_down": 9.493536,
+         "sd_up": 35.329071,
+         "sd_down": 35.145949,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -12.784824,
+        "base": 5.44774
+       }
+      },
+      {
+       "from_apex": 7,
+       "maker_number": null,
+       "from_tip_mm": 12.6,
+       "path_mm": 15.4,
+       "status": "estimate",
+       "degrees": 242.784445,
+       "range": {
+        "low": 185.646055,
+        "high": 300.121811,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 8.354535,
+         "input_down": 7.834588,
+         "sd_up": 34.855542,
+         "sd_down": 34.734584,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -10.555402,
+        "base": 4.486714
+       }
+      },
+      {
+       "from_apex": 8,
+       "maker_number": null,
+       "from_tip_mm": 14.7,
+       "path_mm": 13.3,
+       "status": "estimate",
+       "degrees": 202.090504,
+       "range": {
+        "low": 145.446308,
+        "high": 258.862374,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 6.778798,
+         "input_down": 6.37189,
+         "sd_up": 34.511775,
+         "sd_down": 34.434162,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -8.588105,
+        "base": 3.642538
+       }
+      },
+      {
+       "from_apex": 9,
+       "maker_number": null,
+       "from_tip_mm": 16.8,
+       "path_mm": 11.2,
+       "status": "estimate",
+       "degrees": 163.735867,
+       "range": {
+        "low": 107.448035,
+        "high": 220.102247,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 5.385039,
+         "input_down": 5.072339,
+         "sd_up": 34.265276,
+         "sd_down": 34.217527,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -6.838938,
+        "base": 2.895054
+       }
+      },
+      {
+       "from_apex": 10,
+       "maker_number": null,
+       "from_tip_mm": 18.9,
+       "path_mm": 9.1,
+       "status": "estimate",
+       "degrees": 127.450293,
+       "range": {
+        "low": 71.414112,
+        "high": 183.531825,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 4.142692,
+         "input_down": 3.909332,
+         "sd_up": 34.092117,
+         "sd_down": 34.064548,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -5.27251,
+        "base": 2.228136
+       }
+      },
+      {
+       "from_apex": 11,
+       "maker_number": null,
+       "from_tip_mm": 21.0,
+       "path_mm": 7.0,
+       "status": "estimate",
+       "degrees": 93.00561,
+       "range": {
+        "low": 37.141003,
+        "high": 148.893865,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 3.027292,
+         "input_down": 2.861442,
+         "sd_up": 33.974623,
+         "sd_down": 33.960247,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -3.860287,
+        "base": 1.628857
+       }
+      },
+      {
+       "from_apex": 12,
+       "maker_number": null,
+       "from_tip_mm": 23.1,
+       "path_mm": 4.9,
+       "status": "estimate",
+       "degrees": 60.208112,
+       "range": {
+        "low": 4.453442,
+        "high": 115.973067,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 2.019163,
+         "input_down": 1.911327,
+         "sd_up": 33.899669,
+         "sd_down": 33.893417,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -2.57915,
+        "base": 1.086803
+       }
+      }
+     ],
+     "last_at_marker": [
+      {
+       "from_apex": 1,
+       "maker_number": null,
+       "from_tip_mm": 4.9,
+       "path_mm": 23.1,
+       "status": "estimate",
+       "degrees": 417.91086,
+       "range": {
+        "low": 356.874294,
+        "high": 479.779292,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 16.413431,
+         "input_down": 15.219009,
+         "sd_up": 37.609989,
+         "sd_down": 37.104296,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -20.465839,
+        "base": 8.790733
+       }
+      },
+      {
+       "from_apex": 2,
+       "maker_number": null,
+       "from_tip_mm": 7.0,
+       "path_mm": 21.0,
+       "status": "estimate",
+       "degrees": 365.383801,
+       "range": {
+        "low": 305.862634,
+        "high": 425.480512,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 13.767582,
+         "input_down": 12.810337,
+         "sd_up": 36.532955,
+         "sd_down": 36.18308,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -17.236773,
+        "base": 7.379851
+       }
+      },
+      {
+       "from_apex": 3,
+       "maker_number": null,
+       "from_tip_mm": 9.1,
+       "path_mm": 18.9,
+       "status": "estimate",
+       "degrees": 316.706937,
+       "range": {
+        "low": 258.310363,
+        "high": 375.495977,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 11.493276,
+         "input_down": 10.728444,
+         "sd_up": 35.738018,
+         "sd_down": 35.499437,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -14.443179,
+        "base": 6.165503
+       }
+      },
+      {
+       "from_apex": 4,
+       "maker_number": null,
+       "from_tip_mm": 11.2,
+       "path_mm": 16.8,
+       "status": "estimate",
+       "degrees": 271.369684,
+       "range": {
+        "low": 213.803789,
+        "high": 329.198616,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 9.524647,
+         "input_down": 8.916392,
+         "sd_up": 35.154366,
+         "sd_down": 34.994465,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -12.00943,
+        "base": 5.112977
+       }
+      },
+      {
+       "from_apex": 5,
+       "maker_number": null,
+       "from_tip_mm": 13.3,
+       "path_mm": 14.7,
+       "status": "estimate",
+       "degrees": 228.941197,
+       "range": {
+        "low": 171.985332,
+        "high": 286.069325,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 7.806885,
+         "input_down": 7.327001,
+         "sd_up": 34.728345,
+         "sd_down": 34.623626,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -9.872882,
+        "base": 4.193427
+       }
+      },
+      {
+       "from_apex": 6,
+       "maker_number": null,
+       "from_tip_mm": 15.4,
+       "path_mm": 12.6,
+       "status": "estimate",
+       "degrees": 189.060007,
+       "range": {
+        "low": 132.548074,
+        "high": 245.681128,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 6.295643,
+         "input_down": 5.922012,
+         "sd_up": 34.420134,
+         "sd_down": 34.353759,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -7.982719,
+        "base": 3.383504
+       }
+      },
+      {
+       "from_apex": 7,
+       "maker_number": null,
+       "from_tip_mm": 17.5,
+       "path_mm": 10.5,
+       "status": "estimate",
+       "degrees": 151.422834,
+       "range": {
+        "low": 95.229154,
+        "high": 207.682476,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 4.955419,
+         "input_down": 4.670651,
+         "sd_up": 34.20039,
+         "sd_down": 34.160291,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -6.298026,
+        "base": 2.664494
+       }
+      },
+      {
+       "from_apex": 8,
+       "maker_number": null,
+       "from_tip_mm": 19.6,
+       "path_mm": 8.4,
+       "status": "estimate",
+       "degrees": 115.774398,
+       "range": {
+        "low": 59.803287,
+        "high": 171.782528,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 3.757846,
+         "input_down": 3.548175,
+         "sd_up": 34.047495,
+         "sd_down": 34.024992,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -4.785876,
+        "base": 2.021421
+       }
+      },
+      {
+       "from_apex": 9,
+       "maker_number": null,
+       "from_tip_mm": 21.7,
+       "path_mm": 6.3,
+       "status": "estimate",
+       "degrees": 81.898788,
+       "range": {
+        "low": 26.076909,
+        "high": 137.739062,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 2.680185,
+         "input_down": 2.534629,
+         "sd_up": 33.945455,
+         "sd_down": 33.934273,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -3.419685,
+        "base": 1.442267
+       }
+      },
+      {
+       "from_apex": 10,
+       "maker_number": null,
+       "from_tip_mm": 23.8,
+       "path_mm": 4.2,
+       "status": "estimate",
+       "degrees": 49.612351,
+       "range": {
+        "low": 0.0,
+        "high": 105.348838,
+        "low_clamped_at_0": true,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 1.704114,
+         "input_down": 1.61383,
+         "sd_up": 33.882363,
+         "sd_down": 33.877942,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -2.177874,
+        "base": 0.917328
+       }
+      },
+      {
+       "from_apex": 11,
+       "maker_number": null,
+       "from_tip_mm": 25.9,
+       "path_mm": 2.1,
+       "status": "estimate",
+       "degrees": 18.757941,
+       "range": {
+        "low": 0.0,
+        "high": 74.440021,
+        "low_clamped_at_0": true,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 0.814769,
+         "input_down": 0.772572,
+         "sd_up": 33.849289,
+         "sd_down": 33.8483,
+         "z": 1.645,
+         "inputs": "model",
+         "inputs_complete": true
+        }
+       },
+       "radius_change": {
+        "tip": -1.042813,
+        "base": 0.438722
+       }
+      },
+      {
+       "from_apex": 12,
+       "maker_number": null,
+       "from_tip_mm": 28.0,
+       "path_mm": 0.0,
+       "status": "before_fit_start",
+       "degrees": null,
+       "range": null,
+       "radius_change": null
+      }
+     ]
+    },
+    "cautions": [
+     "research_only",
+     "range_shared_by_all_contacts",
+     "bracket_tip_offset_not_public"
+    ]
+   }
+  },
+  {
+   "input": {
+    "a": 8.7,
+    "b": 6.5,
+    "array": "medel_flexsoft",
+    "depth": "full",
+    "inputs": "hand"
+   },
+   "output": {
+    "array": "medel_flexsoft",
+    "maker": "MED-EL",
+    "name": "FLEXSOFT",
+    "a": 8.7,
+    "b": 6.5,
+    "inputs": "hand",
+    "research_only": true,
+    "status": "ok",
+    "mode": "bracket",
+    "scenario": "full",
+    "depth_mm": 31.5,
+    "available_scenarios": {
+     "full": 31.5,
+     "out_1": 25.2,
+     "out_2": 22.8,
+     "out_3": 20.4
+    },
+    "btl": 21.370091,
+    "btl_i": 19.262035,
+    "offset_mm": 0.35,
+    "radii_mm": {
+     "tip": 0.225,
+     "base": 0.65
+    },
+    "tip": {
+     "from_tip_mm": 0.0,
+     "path_mm": 31.5,
+     "status": "estimate",
+     "degrees": 790.825456,
+     "range": {
+      "low": 697.153463,
+      "high": 889.669235,
+      "low_clamped_at_0": false,
+      "high_beyond_fit": false,
+      "parts": {
+       "formula_sd": 33.839482,
+       "input_up": 49.652648,
+       "input_down": 45.797895,
+       "sd_up": 60.087403,
+       "sd_down": 56.943461,
+       "z": 1.645,
+       "inputs": "hand",
+       "inputs_complete": false
+      }
+     },
+     "radius_change": {
+      "tip": -51.862338,
+      "base": 151.704078
+     }
+    },
+    "placements": {
+     "first_at_tip": [
+      {
+       "from_apex": 1,
+       "maker_number": null,
+       "from_tip_mm": 0.0,
+       "path_mm": 31.5,
+       "status": "estimate",
+       "degrees": 790.825456,
+       "range": {
+        "low": 697.153463,
+        "high": 889.669235,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 49.652648,
+         "input_down": 45.797895,
+         "sd_up": 60.087403,
+         "sd_down": 56.943461,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -51.862338,
+        "base": 151.704078
+       }
+      },
+      {
+       "from_apex": 2,
+       "maker_number": null,
+       "from_tip_mm": 2.4,
+       "path_mm": 29.1,
+       "status": "estimate",
+       "degrees": 688.212429,
+       "range": {
+        "low": 604.0296,
+        "high": 776.875351,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 41.951526,
+         "input_down": 38.389676,
+         "sd_up": 53.898433,
+         "sd_down": 51.174972,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -43.459741,
+        "base": 130.150839
+       }
+      },
+      {
+       "from_apex": 3,
+       "maker_number": null,
+       "from_tip_mm": 4.8,
+       "path_mm": 26.7,
+       "status": "estimate",
+       "degrees": 595.681564,
+       "range": {
+        "low": 519.544497,
+        "high": 675.160266,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 34.485644,
+         "input_down": 31.57676,
+         "sd_up": 48.31532,
+         "sd_down": 46.283931,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -35.752076,
+        "base": 107.367424
+       }
+      },
+      {
+       "from_apex": 4,
+       "maker_number": null,
+       "from_tip_mm": 7.2,
+       "path_mm": 24.3,
+       "status": "estimate",
+       "degrees": 512.937127,
+       "range": {
+        "low": 442.982741,
+        "high": 585.186712,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 27.998556,
+         "input_down": 25.754698,
+         "sd_up": 43.92072,
+         "sd_down": 42.525463,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -29.169883,
+        "base": 86.893777
+       }
+      },
+      {
+       "from_apex": 5,
+       "maker_number": null,
+       "from_tip_mm": 9.6,
+       "path_mm": 21.9,
+       "status": "estimate",
+       "degrees": 438.808336,
+       "range": {
+        "low": 373.370826,
+        "high": 505.749958,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 22.602891,
+         "input_down": 20.911943,
+         "sd_up": 40.693995,
+         "sd_down": 39.779641,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -23.693997,
+        "base": 69.751975
+       }
+      },
+      {
+       "from_apex": 6,
+       "maker_number": null,
+       "from_tip_mm": 12.0,
+       "path_mm": 19.5,
+       "status": "estimate",
+       "degrees": 371.973595,
+       "range": {
+        "low": 309.751755,
+        "high": 435.150897,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 18.162704,
+         "input_down": 16.899911,
+         "sd_up": 38.405655,
+         "sd_down": 37.824826,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -19.155245,
+        "base": 55.713904
+       }
+      },
+      {
+       "from_apex": 7,
+       "maker_number": null,
+       "from_tip_mm": 14.4,
+       "path_mm": 17.1,
+       "status": "estimate",
+       "degrees": 311.242356,
+       "range": {
+        "low": 251.276812,
+        "high": 371.798612,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 14.492616,
+         "input_down": 13.554578,
+         "sd_up": 36.812314,
+         "sd_down": 36.453218,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -15.368538,
+        "base": 44.210961
+       }
+      },
+      {
+       "from_apex": 8,
+       "maker_number": null,
+       "from_tip_mm": 16.8,
+       "path_mm": 14.7,
+       "status": "estimate",
+       "degrees": 255.623377,
+       "range": {
+        "low": 197.223455,
+        "high": 314.377269,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 11.426665,
+         "input_down": 10.735177,
+         "sd_up": 35.716651,
+         "sd_down": 35.501472,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -12.175336,
+        "base": 34.690435
+       }
+      },
+      {
+       "from_apex": 9,
+       "maker_number": null,
+       "from_tip_mm": 19.2,
+       "path_mm": 12.3,
+       "status": "estimate",
+       "degrees": 204.314524,
+       "range": {
+        "low": 146.986636,
+        "high": 261.84555,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 8.832834,
+         "input_down": 8.330465,
+         "sd_up": 34.973268,
+         "sd_down": 34.84978,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -9.450379,
+        "base": 26.705513
+       }
+      },
+      {
+       "from_apex": 10,
+       "maker_number": null,
+       "from_tip_mm": 21.6,
+       "path_mm": 9.9,
+       "status": "estimate",
+       "degrees": 156.671392,
+       "range": {
+        "low": 100.062452,
+        "high": 213.389458,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 6.610264,
+         "input_down": 6.255032,
+         "sd_up": 34.479068,
+         "sd_down": 34.412729,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -7.09746,
+        "base": 19.915806
+       }
+      },
+      {
+       "from_apex": 11,
+       "maker_number": null,
+       "from_tip_mm": 24.0,
+       "path_mm": 7.5,
+       "status": "estimate",
+       "degrees": 112.175054,
+       "range": {
+        "low": 56.031193,
+        "high": 168.371452,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 4.682724,
+         "input_down": 4.443743,
+         "sd_up": 34.161944,
+         "sd_down": 34.130007,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -5.043163,
+        "base": 14.066355
+       }
+      },
+      {
+       "from_apex": 12,
+       "maker_number": null,
+       "from_tip_mm": 26.4,
+       "path_mm": 5.1,
+       "status": "estimate",
+       "degrees": 70.404789,
+       "range": {
+        "low": 14.542213,
+        "high": 126.287968,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 2.992465,
+         "input_down": 2.846754,
+         "sd_up": 33.971538,
+         "sd_down": 33.959013,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -3.231276,
+        "base": 8.966092
+       }
+      }
+     ],
+     "last_at_marker": [
+      {
+       "from_apex": 1,
+       "maker_number": null,
+       "from_tip_mm": 5.1,
+       "path_mm": 26.4,
+       "status": "estimate",
+       "degrees": 584.823013,
+       "range": {
+        "low": 509.560111,
+        "high": 663.285551,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 33.614724,
+         "input_down": 30.792579,
+         "sd_up": 47.697591,
+         "sd_down": 45.752524,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -34.865427,
+        "base": 104.641439
+       }
+      },
+      {
+       "from_apex": 2,
+       "maker_number": null,
+       "from_tip_mm": 7.5,
+       "path_mm": 24.0,
+       "status": "estimate",
+       "degrees": 503.227302,
+       "range": {
+        "low": 433.921568,
+        "high": 574.714703,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 27.265985,
+         "input_down": 25.098265,
+         "sd_up": 43.457387,
+         "sd_down": 42.131146,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -28.427737,
+        "base": 84.566595
+       }
+      },
+      {
+       "from_apex": 3,
+       "maker_number": null,
+       "from_tip_mm": 9.9,
+       "path_mm": 21.6,
+       "status": "estimate",
+       "degrees": 430.08131,
+       "range": {
+        "low": 365.109313,
+        "high": 496.476653,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 21.999394,
+         "input_down": 20.368485,
+         "sd_up": 40.361911,
+         "sd_down": 39.496654,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -23.079333,
+        "base": 67.838142
+       }
+      },
+      {
+       "from_apex": 4,
+       "maker_number": null,
+       "from_tip_mm": 12.3,
+       "path_mm": 19.2,
+       "status": "estimate",
+       "degrees": 364.070687,
+       "range": {
+        "low": 302.177091,
+        "high": 426.865354,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 17.665537,
+         "input_down": 16.448455,
+         "sd_up": 38.17305,
+         "sd_down": 37.625286,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -18.644352,
+        "base": 54.149554
+       }
+      },
+      {
+       "from_apex": 5,
+       "maker_number": null,
+       "from_tip_mm": 14.7,
+       "path_mm": 16.8,
+       "status": "estimate",
+       "degrees": 304.028561,
+       "range": {
+        "low": 244.291814,
+        "high": 364.32043,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 14.079371,
+         "input_down": 13.17595,
+         "sd_up": 36.651592,
+         "sd_down": 36.314132,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -14.939812,
+        "base": 42.92275
+       }
+      },
+      {
+       "from_apex": 6,
+       "maker_number": null,
+       "from_tip_mm": 17.1,
+       "path_mm": 14.4,
+       "status": "estimate",
+       "degrees": 248.988653,
+       "range": {
+        "low": 190.74637,
+        "high": 307.562062,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 11.07896,
+         "input_down": 10.413887,
+         "sd_up": 35.606936,
+         "sd_down": 35.405643,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -11.811336,
+        "base": 33.616272
+       }
+      },
+      {
+       "from_apex": 7,
+       "maker_number": null,
+       "from_tip_mm": 19.5,
+       "path_mm": 12.0,
+       "status": "estimate",
+       "degrees": 198.170389,
+       "range": {
+        "low": 140.949304,
+        "high": 255.58023,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 8.536482,
+         "input_down": 8.054536,
+         "sd_up": 34.899599,
+         "sd_down": 34.784854,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -9.137618,
+        "base": 25.797392
+       }
+      },
+      {
+       "from_apex": 8,
+       "maker_number": null,
+       "from_tip_mm": 21.9,
+       "path_mm": 9.6,
+       "status": "estimate",
+       "degrees": 150.946733,
+       "range": {
+        "low": 94.408136,
+        "high": 207.58565,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 6.354526,
+         "input_down": 6.015327,
+         "sd_up": 34.430953,
+         "sd_down": 34.369968,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -6.82564,
+        "base": 19.137658
+       }
+      },
+      {
+       "from_apex": 9,
+       "maker_number": null,
+       "from_tip_mm": 24.3,
+       "path_mm": 7.2,
+       "status": "estimate",
+       "degrees": 106.812405,
+       "range": {
+        "low": 50.71257,
+        "high": 162.959644,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 4.459484,
+         "input_down": 4.233284,
+         "sd_up": 34.13206,
+         "sd_down": 34.103243,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -4.804418,
+        "base": 13.3912
+       }
+      },
+      {
+       "from_apex": 10,
+       "maker_number": null,
+       "from_tip_mm": 26.7,
+       "path_mm": 4.8,
+       "status": "estimate",
+       "degrees": 65.357334,
+       "range": {
+        "low": 9.519649,
+        "high": 121.212911,
+        "low_clamped_at_0": false,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 2.795548,
+         "input_down": 2.660181,
+         "sd_up": 33.954758,
+         "sd_down": 33.943881,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -3.019559,
+        "base": 8.373633
+       }
+      },
+      {
+       "from_apex": 11,
+       "maker_number": null,
+       "from_tip_mm": 29.1,
+       "path_mm": 2.4,
+       "status": "estimate",
+       "degrees": 26.245777,
+       "range": {
+        "low": 0.0,
+        "high": 81.954062,
+        "low_clamped_at_0": true,
+        "high_beyond_fit": false,
+        "parts": {
+         "formula_sd": 33.839482,
+         "input_up": 1.320048,
+         "input_down": 1.258773,
+         "sd_up": 33.865219,
+         "sd_down": 33.862886,
+         "z": 1.645,
+         "inputs": "hand",
+         "inputs_complete": false
+        }
+       },
+       "radius_change": {
+        "tip": -1.429025,
+        "base": 3.945478
+       }
+      },
+      {
+       "from_apex": 12,
+       "maker_number": null,
+       "from_tip_mm": 31.5,
+       "path_mm": 0.0,
+       "status": "before_fit_start",
+       "degrees": null,
+       "range": null,
+       "radius_change": null
+      }
+     ]
+    },
+    "cautions": [
+     "research_only",
+     "range_shared_by_all_contacts",
+     "bracket_tip_offset_not_public",
+     "input_range_A_only"
+    ]
+   }
+  },
+  {
+   "input": {
+    "a": 9.5,
+    "b": 7.0,
+    "array": "medel_flex28",
+    "depth": "out_1",
+    "inputs": "hand"
+   },
+   "output": {
+    "array": "medel_flex28",
+    "maker": "MED-EL",
+    "name": "FLEX28",
+    "a": 9.5,
+    "b": 7.0,
+    "inputs": "hand",
+    "research_only": true,
+    "status": "ok",
+    "mode": "bracket",
+    "scenario": "out_1",
+    "depth_mm": 22.05,
+    "available_scenarios": {
+     "full": 28.0,
+     "out_1": 22.05,
+     "out_2": 19.95,
+     "out_3": 17.85
+    },
+    "btl": 23.120462,
+    "btl_i": 21.013026,
+    "offset_mm": 0.35,
+    "radii_mm": {
+     "tip": 0.225,
+     "base": 0.4
+    },
+    "tip": null,
+    "contacts": [
+     {
+      "from_apex": 1,
+      "maker_number": null,
+      "from_tip_mm": 0.0,
+      "path_mm": 22.05,
+      "status": "estimate",
+      "degrees": 391.130825,
+      "range": {
+       "low": 329.12399,
+       "high": 454.010471,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 17.776891,
+        "input_down": 16.605316,
+        "sd_up": 38.224709,
+        "sd_down": 37.694125,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -18.791648,
+       "base": 8.058342
+      }
+     },
+     {
+      "from_apex": 2,
+      "maker_number": null,
+      "from_tip_mm": 2.1,
+      "path_mm": 19.95,
+      "status": "estimate",
+      "degrees": 340.597976,
+      "range": {
+       "low": 280.387611,
+       "high": 401.404518,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 14.874845,
+        "input_down": 13.949883,
+        "sd_up": 36.964463,
+        "sd_down": 36.602046,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -15.790575,
+       "base": 6.750415
+      }
+     },
+     {
+      "from_apex": 3,
+      "maker_number": null,
+      "from_tip_mm": 4.2,
+      "path_mm": 17.85,
+      "status": "estimate",
+      "degrees": 293.649546,
+      "range": {
+       "low": 234.779312,
+       "high": 352.920062,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 12.373418,
+        "input_down": 11.645849,
+        "sd_up": 36.030709,
+        "sd_down": 35.787377,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -13.185537,
+       "base": 5.620953
+      }
+     },
+     {
+      "from_apex": 4,
+      "maker_number": null,
+      "from_tip_mm": 6.3,
+      "path_mm": 15.75,
+      "status": "estimate",
+      "degrees": 249.815929,
+      "range": {
+       "low": 191.938992,
+       "high": 307.956044,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 10.200733,
+        "input_down": 9.631798,
+        "sd_up": 35.343535,
+        "sd_down": 35.183548,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -10.907438,
+       "base": 4.638159
+      }
+     },
+     {
+      "from_apex": 5,
+      "maker_number": null,
+      "from_tip_mm": 8.4,
+      "path_mm": 13.65,
+      "status": "estimate",
+      "degrees": 208.702382,
+      "range": {
+       "low": 151.555478,
+       "high": 266.017522,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 8.297985,
+        "input_down": 7.857502,
+        "sd_up": 34.84203,
+        "sd_down": 34.739759,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -8.899769,
+       "base": 3.776029
+      }
+     },
+     {
+      "from_apex": 6,
+      "maker_number": null,
+      "from_tip_mm": 10.5,
+      "path_mm": 11.55,
+      "status": "estimate",
+      "degrees": 169.977889,
+      "range": {
+       "low": 113.360741,
+       "high": 226.698375,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 6.617932,
+        "input_down": 6.282427,
+        "sd_up": 34.480539,
+        "sd_down": 34.417719,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -7.116913,
+       "base": 3.013648
+      }
+     },
+     {
+      "from_apex": 7,
+      "maker_number": null,
+      "from_tip_mm": 12.6,
+      "path_mm": 9.45,
+      "status": "estimate",
+      "degrees": 133.36435,
+      "range": {
+       "low": 77.123963,
+       "high": 189.664557,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 5.122839,
+        "input_down": 4.87398,
+        "sd_up": 34.225049,
+        "sd_down": 34.188685,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -5.522176,
+       "base": 2.334278
+      }
+     },
+     {
+      "from_apex": 8,
+      "maker_number": null,
+      "from_tip_mm": 14.7,
+      "path_mm": 7.35,
+      "status": "estimate",
+      "degrees": 98.627151,
+      "range": {
+       "low": 42.646055,
+       "high": 154.639778,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 3.782537,
+        "input_down": 3.605913,
+        "sd_up": 34.050229,
+        "sd_down": 34.031061,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -4.085988,
+       "base": 1.724509
+      }
+     },
+     {
+      "from_apex": 9,
+      "maker_number": null,
+      "from_tip_mm": 16.8,
+      "path_mm": 5.25,
+      "status": "estimate",
+      "degrees": 65.567306,
+      "range": {
+       "low": 9.754822,
+       "high": 121.39391,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 2.5728,
+        "input_down": 2.456986,
+        "sd_up": 33.937145,
+        "sd_down": 33.928562,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -2.784416,
+       "base": 1.17355
+      }
+     },
+     {
+      "from_apex": 10,
+      "maker_number": null,
+      "from_tip_mm": 18.9,
+      "path_mm": 3.15,
+      "status": "estimate",
+      "degrees": 34.015062,
+      "range": {
+       "low": 0.0,
+       "high": 89.733797,
+       "low_clamped_at_0": true,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 1.474054,
+        "input_down": 1.409915,
+        "sd_up": 33.871572,
+        "sd_down": 33.868841,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -1.597971,
+       "base": 0.672666
+      }
+     },
+     {
+      "from_apex": 11,
+      "maker_number": null,
+      "from_tip_mm": 21.0,
+      "path_mm": 1.05,
+      "status": "estimate",
+      "degrees": 3.824726,
+      "range": {
+       "low": 0.0,
+       "high": 59.496051,
+       "low_clamped_at_0": true,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 0.47037,
+        "input_down": 0.450538,
+        "sd_up": 33.842751,
+        "sd_down": 33.842481,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -0.510678,
+       "base": 0.214731
+      }
+     },
+     {
+      "from_apex": 12,
+      "maker_number": null,
+      "from_tip_mm": 23.1,
+      "path_mm": -1.05,
+      "status": "outside",
+      "degrees": null,
+      "range": null,
+      "radius_change": null
+     }
+    ],
+    "tip_note": "the tip is not placed: its distance from the first channel is not public",
+    "cautions": [
+     "research_only",
+     "range_shared_by_all_contacts",
+     "tip_unplaced",
+     "input_range_A_only"
+    ]
+   }
+  },
+  {
+   "input": {
+    "a": 9.0,
+    "b": 6.8,
+    "array": "cochlear_slim_straight",
+    "depth": "marker:20 mm",
+    "inputs": "hand"
+   },
+   "output": {
+    "array": "cochlear_slim_straight",
+    "maker": "Cochlear",
+    "name": "Slim Straight (CI622)",
+    "a": 9.0,
+    "b": 6.8,
+    "inputs": "hand",
+    "research_only": true,
+    "status": "ok",
+    "mode": "tip_only",
+    "scenario": "marker:20 mm",
+    "depth_mm": 20.0,
+    "available_scenarios": {
+     "full": 25.0,
+     "marker:20 mm": 20.0
+    },
+    "btl": 22.273928,
+    "btl_i": 20.165318,
+    "offset_mm": 0.35,
+    "radii_mm": {
+     "tip": 0.15,
+     "base": 0.3
+    },
+    "tip": {
+     "from_tip_mm": 0.0,
+     "path_mm": 20.0,
+     "status": "estimate",
+     "degrees": 361.564667,
+     "range": {
+      "low": 300.296982,
+      "high": 423.597979,
+      "low_clamped_at_0": false,
+      "high_beyond_fit": false,
+      "parts": {
+       "formula_sd": 33.839482,
+       "input_up": 16.64182,
+       "input_down": 15.558409,
+       "sd_up": 37.71022,
+       "sd_down": 37.244793,
+       "z": 1.645,
+       "inputs": "hand",
+       "inputs_complete": false
+      }
+     },
+     "radius_change": {
+      "tip": -27.518247,
+      "base": -7.293321
+     }
+    },
+    "points": [
+     {
+      "label": "last contact (most basal)",
+      "from_tip_mm": 19.1,
+      "path_mm": 0.9,
+      "status": "estimate",
+      "degrees": 2.248001,
+      "range": {
+       "low": 0.0,
+       "high": 57.918534,
+       "low_clamped_at_0": true,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 0.43438,
+        "input_down": 0.415825,
+        "sd_up": 33.84227,
+        "sd_down": 33.842036,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -0.742008,
+       "base": -0.193741
+      }
+     }
+    ],
+    "cautions": [
+     "research_only",
+     "range_shared_by_all_contacts",
+     "borrowed_formula",
+     "contact_positions_not_public",
+     "input_range_A_only"
+    ]
+   }
+  },
+  {
+   "input": {
+    "a": 9.0,
+    "b": 6.8,
+    "array": "cochlear_slim_straight",
+    "depth": "full",
+    "inputs": "model"
+   },
+   "output": {
+    "array": "cochlear_slim_straight",
+    "maker": "Cochlear",
+    "name": "Slim Straight (CI622)",
+    "a": 9.0,
+    "b": 6.8,
+    "inputs": "model",
+    "research_only": true,
+    "status": "ok",
+    "mode": "tip_only",
+    "scenario": "full",
+    "depth_mm": 25.0,
+    "available_scenarios": {
+     "full": 25.0,
+     "marker:20 mm": 20.0
+    },
+    "btl": 22.273928,
+    "btl_i": 20.165318,
+    "offset_mm": 0.35,
+    "radii_mm": {
+     "tip": 0.15,
+     "base": 0.3
+    },
+    "tip": {
+     "from_tip_mm": 0.0,
+     "path_mm": 25.0,
+     "status": "estimate",
+     "degrees": 499.385361,
+     "range": {
+      "low": 434.689896,
+      "high": 565.597425,
+      "low_clamped_at_0": false,
+      "high_beyond_fit": false,
+      "parts": {
+       "formula_sd": 33.839482,
+       "input_up": 21.794307,
+       "input_down": 20.040567,
+       "sd_up": 40.250495,
+       "sd_down": 39.32855,
+       "z": 1.645,
+       "inputs": "model",
+       "inputs_complete": true
+      }
+     },
+     "radius_change": {
+      "tip": -41.760434,
+      "base": -11.144332
+     }
+    },
+    "points": [
+     {
+      "label": "last contact (most basal)",
+      "from_tip_mm": 19.1,
+      "path_mm": 5.9,
+      "status": "estimate",
+      "degrees": 79.510911,
+      "range": {
+       "low": 23.685494,
+       "high": 135.355892,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 2.716195,
+        "input_down": 2.563263,
+        "sd_up": 33.948317,
+        "sd_down": 33.936423,
+        "z": 1.645,
+        "inputs": "model",
+        "inputs_complete": true
+       }
+      },
+      "radius_change": {
+       "tip": -5.415148,
+       "base": -1.417478
+      }
+     }
+    ],
+    "cautions": [
+     "research_only",
+     "range_shared_by_all_contacts",
+     "borrowed_formula",
+     "contact_positions_not_public"
+    ]
+   }
+  },
+  {
+   "input": {
+    "a": 9.0,
+    "b": 6.8,
+    "array": "cochlear_slim_modiolar",
+    "depth": "full",
+    "inputs": "hand"
+   },
+   "output": {
+    "array": "cochlear_slim_modiolar",
+    "maker": "Cochlear",
+    "name": "Slim Modiolar (CI632)",
+    "a": 9.0,
+    "b": 6.8,
+    "inputs": "hand",
+    "research_only": true,
+    "status": "no_estimate",
+    "reason": "pre-curved array: the lateral-wall formula (Schurzig 2018) does not describe it, and no published formula for pre-curved arrays could be checked in full text"
+   }
+  },
+  {
+   "input": {
+    "a": 9.0,
+    "b": 6.8,
+    "array": "oticon_evo",
+    "depth": "full",
+    "inputs": "hand"
+   },
+   "output": {
+    "array": "oticon_evo",
+    "maker": "Oticon Medical",
+    "name": "EVO (Neuro Zti EVO)",
+    "a": 9.0,
+    "b": 6.8,
+    "inputs": "hand",
+    "research_only": true,
+    "status": "no_estimate",
+    "reason": "no longer sold for new implants (Cochlear owns the business since May 2024; US approval withdrawn 2024), and its contact spacing and tip offset are not public"
+   }
+  },
+  {
+   "input": {
+    "a": 9.0,
+    "b": 6.8,
+    "array": "ab_slimj",
+    "depth": "out_3",
+    "inputs": "hand"
+   },
+   "output": {
+    "array": "ab_slimj",
+    "maker": "Advanced Bionics",
+    "name": "HiFocus SlimJ",
+    "a": 9.0,
+    "b": 6.8,
+    "inputs": "hand",
+    "research_only": true,
+    "status": "ok",
+    "mode": "anchored",
+    "scenario": "out_3",
+    "depth_mm": 16.75,
+    "available_scenarios": {
+     "full": 23.0,
+     "out_1": 19.35,
+     "out_2": 18.05,
+     "out_3": 16.75
+    },
+    "btl": 22.273928,
+    "btl_i": 20.165318,
+    "offset_mm": 0.35,
+    "radii_mm": {
+     "tip": 0.2025,
+     "base": 0.35
+    },
+    "tip": {
+     "from_tip_mm": 0.0,
+     "path_mm": 16.75,
+     "status": "estimate",
+     "degrees": 285.161271,
+     "range": {
+      "low": 226.292721,
+      "high": 344.434284,
+      "low_clamped_at_0": false,
+      "high_beyond_fit": false,
+      "parts": {
+       "formula_sd": 33.839482,
+       "input_up": 12.377837,
+       "input_down": 11.642701,
+       "sd_up": 36.032227,
+       "sd_down": 35.786352,
+       "z": 1.645,
+       "inputs": "hand",
+       "inputs_complete": false
+      }
+     },
+     "radius_change": {
+      "tip": -15.509446,
+      "base": 0.0
+     }
+    },
+    "contacts": [
+     {
+      "from_apex": 1,
+      "maker_number": 1,
+      "from_tip_mm": 0.5,
+      "path_mm": 16.25,
+      "status": "estimate",
+      "degrees": 274.153036,
+      "range": {
+       "low": 215.562106,
+       "high": 333.108922,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 11.804882,
+        "input_down": 11.113145,
+        "sd_up": 35.839444,
+        "sd_down": 35.617587,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -14.806005,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 2,
+      "maker_number": 2,
+      "from_tip_mm": 1.8,
+      "path_mm": 14.95,
+      "status": "estimate",
+      "degrees": 246.360506,
+      "range": {
+       "low": 188.400989,
+       "high": 304.597415,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 10.402776,
+        "input_down": 9.81359,
+        "sd_up": 35.402377,
+        "sd_down": 35.233749,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -13.078954,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 3,
+      "maker_number": 3,
+      "from_tip_mm": 3.1,
+      "path_mm": 13.65,
+      "status": "estimate",
+      "degrees": 219.68639,
+      "range": {
+       "low": 162.244637,
+       "high": 277.336459,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 9.11515,
+        "input_down": 8.615448,
+        "sd_up": 35.045634,
+        "sd_down": 34.918999,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -11.485677,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 4,
+      "maker_number": 4,
+      "from_tip_mm": 4.4,
+      "path_mm": 12.35,
+      "status": "estimate",
+      "degrees": 194.040545,
+      "range": {
+       "low": 137.021188,
+       "high": 251.214014,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 7.928597,
+        "input_down": 7.507274,
+        "sd_up": 34.755908,
+        "sd_down": 34.662223,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -10.011168,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 5,
+      "maker_number": 5,
+      "from_tip_mm": 5.7,
+      "path_mm": 11.05,
+      "status": "estimate",
+      "degrees": 169.342455,
+      "range": {
+       "low": 112.665352,
+       "high": 226.131423,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 6.831517,
+        "input_down": 6.479123,
+        "sd_up": 34.522169,
+        "sd_down": 34.454166,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -8.642381,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 6,
+      "maker_number": 6,
+      "from_tip_mm": 7.0,
+      "path_mm": 9.75,
+      "status": "estimate",
+      "degrees": 145.520106,
+      "range": {
+       "low": 89.117784,
+       "high": 202.001648,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 5.813883,
+        "input_down": 5.522358,
+        "sd_up": 34.335284,
+        "sd_down": 34.287125,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -7.367974,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 7,
+      "maker_number": 7,
+      "from_tip_mm": 8.3,
+      "path_mm": 8.45,
+      "status": "estimate",
+      "degrees": 122.508957,
+      "range": {
+       "low": 66.3245,
+       "high": 178.747712,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 4.867015,
+        "input_down": 4.629467,
+        "sd_up": 34.187693,
+        "sd_down": 34.154685,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -6.178075,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 8,
+      "maker_number": 8,
+      "from_tip_mm": 9.6,
+      "path_mm": 7.15,
+      "status": "estimate",
+      "degrees": 100.251043,
+      "range": {
+       "low": 44.236336,
+       "high": 156.301336,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 3.983391,
+        "input_down": 3.793904,
+        "sd_up": 34.073126,
+        "sd_down": 34.051494,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -5.064074,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 9,
+      "maker_number": 9,
+      "from_tip_mm": 10.9,
+      "path_mm": 5.85,
+      "status": "estimate",
+      "degrees": 78.694179,
+      "range": {
+       "low": 22.808459,
+       "high": 134.60177,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 3.156472,
+        "input_down": 3.009951,
+        "sd_up": 33.986377,
+        "sd_down": 33.973082,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -4.018448,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 10,
+      "maker_number": 10,
+      "from_tip_mm": 12.2,
+      "path_mm": 4.55,
+      "status": "estimate",
+      "degrees": 57.791269,
+      "range": {
+       "low": 1.999929,
+       "high": 113.594789,
+       "low_clamped_at_0": false,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 2.380561,
+        "input_down": 2.272603,
+        "sd_up": 33.923113,
+        "sd_down": 33.915708,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -3.034604,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 11,
+      "maker_number": 11,
+      "from_tip_mm": 13.5,
+      "path_mm": 3.25,
+      "status": "estimate",
+      "degrees": 37.499699,
+      "range": {
+       "low": 0.0,
+       "high": 93.231835,
+       "low_clamped_at_0": true,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 1.65068,
+        "input_down": 1.577467,
+        "sd_up": 33.879718,
+        "sd_down": 33.876229,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -2.106748,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 12,
+      "maker_number": 12,
+      "from_tip_mm": 14.8,
+      "path_mm": 1.95,
+      "status": "estimate",
+      "degrees": 17.780821,
+      "range": {
+       "low": 0.0,
+       "high": 73.46928,
+       "low_clamped_at_0": true,
+       "high_beyond_fit": false,
+       "parts": {
+        "formula_sd": 33.839482,
+        "input_up": 0.962465,
+        "input_down": 0.920671,
+        "sd_up": 33.853166,
+        "sd_down": 33.852004,
+        "z": 1.645,
+        "inputs": "hand",
+        "inputs_complete": false
+       }
+      },
+      "radius_change": {
+       "tip": -1.229776,
+       "base": 0.0
+      }
+     },
+     {
+      "from_apex": 13,
+      "maker_number": 13,
+      "from_tip_mm": 16.1,
+      "path_mm": 0.65,
+      "status": "before_fit_start",
+      "degrees": null,
+      "range": null,
+      "radius_change": null
+     },
+     {
+      "from_apex": 14,
+      "maker_number": 14,
+      "from_tip_mm": 17.4,
+      "path_mm": -0.65,
+      "status": "outside",
+      "degrees": null,
+      "range": null,
+      "radius_change": null
+     },
+     {
+      "from_apex": 15,
+      "maker_number": 15,
+      "from_tip_mm": 18.7,
+      "path_mm": -1.95,
+      "status": "outside",
+      "degrees": null,
+      "range": null,
+      "radius_change": null
+     },
+     {
+      "from_apex": 16,
+      "maker_number": 16,
+      "from_tip_mm": 20.0,
+      "path_mm": -3.25,
+      "status": "outside",
+      "degrees": null,
+      "range": null,
+      "radius_change": null
+     }
+    ],
+    "reading_changes": {
+     "reading_2": [
+      5.481203,
+      5.2549,
+      5.047139,
+      4.855928,
+      4.679508,
+      4.516326,
+      4.365019,
+      4.224387,
+      4.093375,
+      3.971055,
+      3.856607,
+      3.749305,
+      null,
+      null,
+      null,
+      null
+     ],
+     "reading_3": [
+      11.008234,
+      9.843106,
+      8.772878,
+      7.786524,
+      6.874491,
+      6.028506,
+      5.241398,
+      4.506942,
+      3.819725,
+      3.175022,
+      2.568703,
+      1.997142,
+      null,
+      null,
+      null,
+      null
+     ]
+    },
+    "cautions": [
+     "research_only",
+     "range_shared_by_all_contacts",
+     "borrowed_formula",
+     "input_range_A_only"
+    ]
+   }
+  }
+ ]
+}

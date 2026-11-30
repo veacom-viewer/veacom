@@ -1,0 +1,3832 @@
+{
+ "about": {
+  "what": "Electrode arrays of MED-EL, Cochlear, Advanced Bionics and Oticon Medical, with where their contacts sit, for fit.py. Research only, not for clinical use.",
+  "fact_format": "Each fact: value, unit, status (stated | derived | empty), and for stated values source, where, read_on and a short quote; for derived values inputs and derivation; for empty values a note.",
+  "kinds": {
+   "straight_lateral_wall": "straight array that lies along the lateral wall",
+   "precurved_perimodiolar": "pre-curved array that wraps the modiolus",
+   "mid_scala": "pre-curved array meant to sit mid-scala",
+   "other": "neither, in the maker's words"
+  },
+  "estimate_modes": {
+   "anchored": "a public source places the contacts against the tip: one estimate per contact",
+   "bracket": "spacing and marker are public, the tip offset is not: two extreme placements (FIT_PROTOCOL.md, dated addition 2)",
+   "none": "no estimate, with the reason"
+  },
+  "protocol": "FIT_PROTOCOL.md section 7 and its dated additions"
+ },
+ "read_on": "2026-11-30",
+ "sources": {
+  "ME-SG": {
+   "title": "Mi1250 SYNCHRONY 2 Surgical Guide, AW38204_9.0 (English)",
+   "publisher": "MED-EL",
+   "kind": "maker",
+   "url": "https://sfc01.cdn.medel.com/docs/librariesprovider2/product/synchrony2/aw38204_90_surgical-guide-mi1250-synchrony-2-(en-english)_web.pdf",
+   "read_on": "2026-11-30",
+   "sha256": "1e7f76b2aad9df969d63e22711dcff7babb11cf696c5c054db490b57802dce4a"
+  },
+  "ME-PRO": {
+   "title": "Cochlear implant electrode arrays (product page, professionals)",
+   "publisher": "MED-EL",
+   "kind": "maker",
+   "url": "https://www.medel.pro/hearing-solutions/ci/implant/electrode-arrays",
+   "read_on": "2026-11-30",
+   "sha256": "5e0b3450a4092970dc940af60a9a2e97364130d172e5b21cdaa32aa23231e108"
+  },
+  "ME-FDA2001": {
+   "title": "Summary of Safety and Effectiveness Data, PMA P000025, COMBI 40+ Cochlear Implant System (approved 20 Aug 2001)",
+   "publisher": "US FDA",
+   "kind": "fda",
+   "url": "https://www.accessdata.fda.gov/cdrh_docs/pdf/P000025b.pdf",
+   "read_on": "2026-11-30",
+   "sha256": "b09fb04745b08ba0729d6860aab24c7446206814edaef78a8f9425dc01444e53"
+  },
+  "CO-PP-SS": {
+   "title": "Slim Straight Electrode (CI622), professionals product page (US)",
+   "publisher": "Cochlear",
+   "kind": "maker",
+   "read_on": "2026-11-30",
+   "url": "https://www.cochlear.com/us/en/professionals/products-and-candidacy/nucleus/implant/electrodes/slim-straight",
+   "sha256": "6eca080c598a7ff3a09804b3f722400d68df0292cc9f0975c6b0eee28f401ab4"
+  },
+  "CO-PP-S20": {
+   "title": "Slim 20 Electrode (CI624), professionals product page (US)",
+   "publisher": "Cochlear",
+   "kind": "maker",
+   "read_on": "2026-11-30",
+   "url": "https://www.cochlear.com/us/en/professionals/products-and-candidacy/nucleus/implant/electrodes/slim-20",
+   "sha256": "8af9ef3d68c77cf15ceea789c7b91ffd35b3605451d5deeab8bd18aedeb90680"
+  },
+  "CO-PP-SM": {
+   "title": "Slim Modiolar Electrode (CI632), professionals product page (US)",
+   "publisher": "Cochlear",
+   "kind": "maker",
+   "read_on": "2026-11-30",
+   "url": "https://www.cochlear.com/us/en/professionals/products-and-candidacy/nucleus/implant/electrodes/slim-modiolar",
+   "sha256": "9d38463e8a884b93931ab226c260c9fcd5d56cddafefbee0950461e25c23c783"
+  },
+  "CO-PP-CA": {
+   "title": "Contour Advance Electrode (CI612), professionals product page (US)",
+   "publisher": "Cochlear",
+   "kind": "maker",
+   "read_on": "2026-11-30",
+   "url": "https://www.cochlear.com/us/en/professionals/products-and-candidacy/nucleus/implant/electrodes/contour-advance",
+   "sha256": "b30aa8505dfcb0359a4d7c694515e776801d36a6a62eabeb5956404763230fe6"
+  },
+  "CO-PP-HY": {
+   "title": "Nucleus Hybrid implant system, professionals page (US)",
+   "publisher": "Cochlear",
+   "kind": "maker",
+   "read_on": "2026-11-30",
+   "url": "https://www.cochlear.com/us/en/professionals/products-and-candidacy/nucleus/implant/hybrid-implant-system",
+   "sha256": "3bfc330550ed30248f607924eac3408c9ec9a8a5fdaba56a215a0b103b8c7f5b"
+  },
+  "CO-FUN3631": {
+   "title": "FUN3631 ISS1 JUN19, Technical specifications: Nucleus Profile Plus with Slim Straight electrode (CI622)",
+   "publisher": "Cochlear",
+   "kind": "maker",
+   "read_on": "2026-11-30",
+   "url": "https://assets.cochlear.com/api/public/content/FUN3631-Slim-Straight-CI622-Spec-Sheet.pdf",
+   "sha256": "a63c1296faac0fb3975d6b2d5950d65fd0e51c3408dc004f9f112f2de6dd7db1"
+  },
+  "CO-FUN3844": {
+   "title": "FUN3844 ISS2 DEC21, Technical specifications: Nucleus Profile Plus with Slim 20 electrode (CI624)",
+   "publisher": "Cochlear",
+   "kind": "maker",
+   "read_on": "2026-11-30",
+   "url": "https://assets.cochlear.com/api/public/content/FUN3844-Slim-20-CI624-Spec-Sheet.pdf",
+   "sha256": "c9fadf26806aea29a6d5608fe9c9502286d58ad0ec86646a971d5064a294e936"
+  },
+  "CO-FUN1142": {
+   "title": "FUN1142 ISS12 NOV22, Cochlear implant electrode comparison (all makers' arrays on one linear depth scale)",
+   "publisher": "Cochlear",
+   "kind": "maker",
+   "read_on": "2026-11-30",
+   "url": "https://assets.cochlear.com/api/public/content/FUN1142-Electrode-Comparison-Sheet.pdf",
+   "sha256": "62f12e9281ba0205a5bc33c785e53957dff6fbfbc3f92b82703475539b2bc103"
+  },
+  "AB-WP-SJ": {
+   "title": "HiFocus SlimJ Electrode (clinical research white paper 027-N086-02, 2018)",
+   "publisher": "Advanced Bionics",
+   "kind": "maker",
+   "read_on": "2026-11-30",
+   "url": "https://www.advancedbionics.com/content/dam/advancedbionics/documents/regional/es/seorl-2025/imlpante-coclear-hiresultra3d/HiFocus%20SlimJ%20Electrode%20White%20Paper.pdf.coredownload.pdf",
+   "sha256": "4d6fd42c80b222815b48bd09206ce53854b2cac9d9918dbee2b487968764beb8"
+  },
+  "AB-WP-MS": {
+   "title": "HiFocus Mid-Scala Electrode white paper",
+   "publisher": "Advanced Bionics",
+   "kind": "maker",
+   "read_on": "2026-11-30",
+   "url": "https://www.advancedbionics.com/content/dam/advancedbionics/documents/regional/es/seorl-2025/imlpante-coclear-hiresultra3d/HiFocus%20Mid-Scala%20Electrode%20White%20Paper.pdf.coredownload.pdf",
+   "sha256": "c0b06e6699053fd2e1b97dbede64a5ba3dab1340e9b6747e2ce53434879c3321"
+  },
+  "AB-FLY": {
+   "title": "HiRes Ultra 3D competitive overview flyer 027-N165-06 RevB (Spanish, 2023)",
+   "publisher": "Advanced Bionics",
+   "kind": "maker",
+   "read_on": "2026-11-30",
+   "url": "https://www.advancedbionics.com/content/dam/advancedbionics/documents/regional/es/seorl-2025/imlpante-coclear-hiresultra3d/027-N165-06%20RevB%20Flyer%20HiRes%20Ultra%203D%20competitive%20overview.pdf.coredownload.pdf",
+   "sha256": "f7ba1786acb125736cd0ceb66d0c7fe230a0a50b06bc9cb337616df7f5a3b246"
+  },
+  "OT-IFU": {
+   "title": "Neuro Zti Cochlear Implant, Instructions for Use, for physicians (Oticon Medical / Neurelec), filed with FDA PMA P200021 as labeling",
+   "publisher": "Oticon Medical, via FDA",
+   "kind": "maker",
+   "url": "https://www.accessdata.fda.gov/cdrh_docs/pdf20/P200021D.pdf",
+   "read_on": "2026-11-30",
+   "sha256": "06b5576dbb66414159721b291b5f18e58b6e56ec0ed3c988e1e7ab0cac0fc23b"
+  },
+  "OT-FDA": {
+   "title": "FDA PMA database record P200021, Neuro Cochlear Implant System",
+   "publisher": "US FDA",
+   "kind": "fda",
+   "url": "https://www.accessdata.fda.gov/scripts/cdrh/cfdocs/cfpma/pma.cfm?id=P200021",
+   "read_on": "2026-11-30",
+   "sha256": "05ff64a86ba459e1d531bc29f8113310c7b5edff68a368e8dd7976e259fc73c7"
+  },
+  "OT-SSED": {
+   "title": "PMA P200021, Summary of Safety and Effectiveness Data, Neuro Cochlear Implant System",
+   "publisher": "US FDA",
+   "kind": "fda",
+   "url": "https://www.accessdata.fda.gov/cdrh_docs/pdf20/P200021B.pdf",
+   "read_on": "2026-11-30",
+   "sha256": "c9e8c8c90a69ec3c9f3cdda62d79f991f66be992185ecd7d847cd22aef8a1ea8"
+  },
+  "OT-CIOM": {
+   "title": "Cochlear's support site for Oticon Medical cochlear implant customers",
+   "publisher": "Cochlear Ltd",
+   "kind": "maker",
+   "url": "https://www.cochlear.com/ciom/en/support",
+   "read_on": "2026-11-30",
+   "sha256": "0438200301ef678eb8ac77ac269c981a10049492c695daebce1dbd07f9b3d291"
+  },
+  "OT-FY24": {
+   "title": "Cochlear Limited FY2024 result, ASX announcement",
+   "publisher": "Cochlear Ltd",
+   "kind": "maker",
+   "url": "https://assets.cochlear.com/api/public/content/396550912f50483d8e504ff6b764060a?v=1afd5ced",
+   "read_on": "2026-11-30",
+   "sha256": "0a16b717d69569eaedc646fa5e3c99a05564b283149e17d6fd4546f6b36d197d"
+  }
+ },
+ "arrays": [
+  {
+   "id": "medel_flex34",
+   "maker": "MED-EL",
+   "name": "FLEX34",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-PRO",
+    "where": "FLEX, FORM and CLASSIC series sections",
+    "read_on": "2026-11-30",
+    "quote": "FLEX34 ... FORM19 ... CLASSIC Series",
+    "note": "all eleven arrays are on the current professionals page"
+   },
+   "implants": {
+    "value": [
+     "SYNCHRONY 2 (Mi1250)",
+     "SYNCHRONY 2 S-Vector"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 8, order numbers",
+    "read_on": "2026-11-30",
+    "quote": null,
+    "note": null
+   },
+   "kind": {
+    "value": "straight_lateral_wall",
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 8",
+    "read_on": "2026-11-30",
+    "quote": "The contacts for the 12 channels are arranged as 5 single contacts at the apical array end and 7 contact pairs at the base",
+    "note": "MED-EL calls its arrays straight and flexible lateral-wall arrays (professionals page)"
+   },
+   "n_contacts": {
+    "value": 19,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 8",
+    "read_on": "2026-11-30",
+    "quote": "19 platinum electrode contacts",
+    "note": null
+   },
+   "n_channels": {
+    "value": 12,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 8",
+    "read_on": "2026-11-30",
+    "quote": "The contacts for the 12 channels",
+    "note": null
+   },
+   "contact_spacing_mm": {
+    "value": 2.6,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 8",
+    "read_on": "2026-11-30",
+    "quote": "with 2.6 mm spacing between each channel",
+    "note": "channel to channel; whether centre to centre is not stated"
+   },
+   "active_length_mm": {
+    "value": 28.6,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 8",
+    "read_on": "2026-11-30",
+    "quote": "Optimal spacing over a 28.6 mm stimulation range",
+    "note": "equals 11 x 2.6 mm: the span between the first and last channel"
+   },
+   "tip_to_marker_mm": {
+    "value": 34,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 8",
+    "read_on": "2026-11-30",
+    "quote": "The marker ring is located 34 mm from the electrode top",
+    "note": "the guide prints 'top' for tip"
+   },
+   "markers": {
+    "value": [
+     {
+      "label": "marker ring",
+      "distance_from_tip_mm": 34,
+      "is_full": true,
+      "meaning": "indicates the deepest insertion"
+     }
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 8",
+    "read_on": "2026-11-30",
+    "quote": "indicates the deepest insertion",
+    "note": null
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "MED-EL's public documents give the channel spacing and the marker distance, not where the first channel sits relative to the tip; the gap between stimulation range and marker is split between tip and base in a way not published"
+   },
+   "array_length_mm": {
+    "value": 34,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 8",
+    "read_on": "2026-11-30",
+    "quote": null,
+    "note": "the guide gives the array length and the marker distance as the same number"
+   },
+   "diameter_tip_mm": {
+    "value": [
+     0.5,
+     0.4
+    ],
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 8",
+    "read_on": "2026-11-30",
+    "quote": "Dimensions at apical end: 0.5 × 0.4 mm",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": 1.3,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 8",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at basal end: 1.3 mm",
+    "note": null
+   },
+   "validated_with_formula": true,
+   "formula_note": "the published 0.35 mm offset is 'the average radius of a MED-EL FLEX electrode'",
+   "notes": "Bracketed: the tip offset is not public.",
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "bracket_from_tip_mm": {
+    "value": {
+     "first_at_tip": [
+      0.0,
+      2.6,
+      5.2,
+      7.8,
+      10.4,
+      13.0,
+      15.6,
+      18.2,
+      20.8,
+      23.4,
+      26.0,
+      28.6
+     ],
+     "last_at_marker": [
+      5.4,
+      8.0,
+      10.6,
+      13.2,
+      15.8,
+      18.4,
+      21.0,
+      23.6,
+      26.2,
+      28.8,
+      31.4,
+      34.0
+     ]
+    },
+    "unit": null,
+    "status": "derived",
+    "inputs": [
+     "contact_spacing_mm",
+     "n_channels",
+     "tip_to_marker_mm"
+    ],
+    "derivation": "first_at_tip: s_k = (k - 1) x 2.6; last_at_marker: s_k = 34 - (12 - k) x 2.6 mm; the two extremes allowed if every channel lies between tip and marker",
+    "note": null
+   },
+   "radius_tip_mm": {
+    "value": 0.225,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "mean of the stated cross-section [0.5, 0.4] / 2 (oval: mean of its two dimensions)",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.65,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "1.3 / 2",
+    "note": null
+   },
+   "estimate": {
+    "available": true,
+    "mode": "bracket",
+    "reason": "the tip offset is not public: two extreme placements instead of one estimate"
+   }
+  },
+  {
+   "id": "medel_flexsoft",
+   "maker": "MED-EL",
+   "name": "FLEXSOFT",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-PRO",
+    "where": "FLEX, FORM and CLASSIC series sections",
+    "read_on": "2026-11-30",
+    "quote": "FLEX34 ... FORM19 ... CLASSIC Series",
+    "note": "all eleven arrays are on the current professionals page"
+   },
+   "implants": {
+    "value": [
+     "SYNCHRONY 2 (Mi1250)",
+     "SYNCHRONY 2 S-Vector"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9, order numbers",
+    "read_on": "2026-11-30",
+    "quote": null,
+    "note": null
+   },
+   "kind": {
+    "value": "straight_lateral_wall",
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "The contacts for the 12 channels are arranged as 5 single contacts at the apical array end and 7 contact pairs at the base",
+    "note": "MED-EL calls its arrays straight and flexible lateral-wall arrays (professionals page)"
+   },
+   "n_contacts": {
+    "value": 19,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "19 platinum electrode contacts",
+    "note": null
+   },
+   "n_channels": {
+    "value": 12,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "The contacts for the 12 channels",
+    "note": null
+   },
+   "contact_spacing_mm": {
+    "value": 2.4,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "with a 2.4 mm spacing between each channel",
+    "note": "channel to channel; whether centre to centre is not stated"
+   },
+   "active_length_mm": {
+    "value": 26.4,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "Optimal spacing over a 26.4 mm stimulation range",
+    "note": "equals 11 x 2.4 mm: the span between the first and last channel"
+   },
+   "tip_to_marker_mm": {
+    "value": 31.5,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "The marker ring is located 31.5 mm from the electrode tip",
+    "note": null
+   },
+   "markers": {
+    "value": [
+     {
+      "label": "marker ring",
+      "distance_from_tip_mm": 31.5,
+      "is_full": true,
+      "meaning": "indicates the deepest insertion"
+     }
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "indicates the deepest insertion",
+    "note": null
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "MED-EL's public documents give the channel spacing and the marker distance, not where the first channel sits relative to the tip; the gap between stimulation range and marker is split between tip and base in a way not published"
+   },
+   "array_length_mm": {
+    "value": 31.5,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": null,
+    "note": "the guide gives the array length and the marker distance as the same number"
+   },
+   "diameter_tip_mm": {
+    "value": [
+     0.5,
+     0.4
+    ],
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "Dimensions at apical end: 0.5 × 0.4 mm",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": 1.3,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at basal end: 1.3 mm",
+    "note": null
+   },
+   "validated_with_formula": true,
+   "formula_note": "the published 0.35 mm offset is 'the average radius of a MED-EL FLEX electrode'",
+   "notes": "Bracketed: the tip offset is not public.",
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "bracket_from_tip_mm": {
+    "value": {
+     "first_at_tip": [
+      0.0,
+      2.4,
+      4.8,
+      7.2,
+      9.6,
+      12.0,
+      14.4,
+      16.8,
+      19.2,
+      21.6,
+      24.0,
+      26.4
+     ],
+     "last_at_marker": [
+      5.1,
+      7.5,
+      9.9,
+      12.3,
+      14.7,
+      17.1,
+      19.5,
+      21.9,
+      24.3,
+      26.7,
+      29.1,
+      31.5
+     ]
+    },
+    "unit": null,
+    "status": "derived",
+    "inputs": [
+     "contact_spacing_mm",
+     "n_channels",
+     "tip_to_marker_mm"
+    ],
+    "derivation": "first_at_tip: s_k = (k - 1) x 2.4; last_at_marker: s_k = 31.5 - (12 - k) x 2.4 mm; the two extremes allowed if every channel lies between tip and marker",
+    "note": null
+   },
+   "radius_tip_mm": {
+    "value": 0.225,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "mean of the stated cross-section [0.5, 0.4] / 2 (oval: mean of its two dimensions)",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.65,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "1.3 / 2",
+    "note": null
+   },
+   "estimate": {
+    "available": true,
+    "mode": "bracket",
+    "reason": "the tip offset is not public: two extreme placements instead of one estimate"
+   }
+  },
+  {
+   "id": "medel_flex28",
+   "maker": "MED-EL",
+   "name": "FLEX28",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-PRO",
+    "where": "FLEX, FORM and CLASSIC series sections",
+    "read_on": "2026-11-30",
+    "quote": "FLEX34 ... FORM19 ... CLASSIC Series",
+    "note": "all eleven arrays are on the current professionals page"
+   },
+   "implants": {
+    "value": [
+     "SYNCHRONY 2 (Mi1250)",
+     "SYNCHRONY 2 S-Vector"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9, order numbers",
+    "read_on": "2026-11-30",
+    "quote": "36711 (SYNCHRONY 2)",
+    "note": null
+   },
+   "kind": {
+    "value": "straight_lateral_wall",
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "The contacts for the 12 channels are arranged as 5 single contacts at the apical array end and 7 contact pairs at the base",
+    "note": "MED-EL calls its arrays straight and flexible lateral-wall arrays (professionals page)"
+   },
+   "n_contacts": {
+    "value": 19,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "19 platinum electrode contacts",
+    "note": null
+   },
+   "n_channels": {
+    "value": 12,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "The contacts for the 12 channels",
+    "note": null
+   },
+   "contact_spacing_mm": {
+    "value": 2.1,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "with a 2.1 mm spacing between each channel",
+    "note": "channel to channel; whether centre to centre is not stated"
+   },
+   "active_length_mm": {
+    "value": 23.1,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "Optimal spacing over a 23.1 mm stimulation range",
+    "note": "equals 11 x 2.1 mm: the span between the first and last channel"
+   },
+   "tip_to_marker_mm": {
+    "value": 28,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "The insertion marker is located 28 mm from the electrode tip",
+    "note": null
+   },
+   "markers": {
+    "value": [
+     {
+      "label": "insertion marker",
+      "distance_from_tip_mm": 28,
+      "is_full": true,
+      "meaning": "indicates the deepest insertion"
+     }
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "indicates the deepest insertion",
+    "note": null
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "MED-EL's public documents give the channel spacing and the marker distance, not where the first channel sits relative to the tip; the gap between stimulation range and marker is split between tip and base in a way not published"
+   },
+   "array_length_mm": {
+    "value": 28,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": null,
+    "note": "the guide gives the array length and the marker distance as the same number"
+   },
+   "diameter_tip_mm": {
+    "value": [
+     0.5,
+     0.4
+    ],
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "Dimensions at apical end: 0.5 × 0.4 mm",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": 0.8,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 9",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at basal end: 0.8 mm",
+    "note": null
+   },
+   "validated_with_formula": true,
+   "formula_note": "the published 0.35 mm offset is 'the average radius of a MED-EL FLEX electrode'",
+   "notes": "Bracketed: the tip offset is not public.",
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "bracket_from_tip_mm": {
+    "value": {
+     "first_at_tip": [
+      0.0,
+      2.1,
+      4.2,
+      6.3,
+      8.4,
+      10.5,
+      12.6,
+      14.7,
+      16.8,
+      18.9,
+      21.0,
+      23.1
+     ],
+     "last_at_marker": [
+      4.9,
+      7.0,
+      9.1,
+      11.2,
+      13.3,
+      15.4,
+      17.5,
+      19.6,
+      21.7,
+      23.8,
+      25.9,
+      28.0
+     ]
+    },
+    "unit": null,
+    "status": "derived",
+    "inputs": [
+     "contact_spacing_mm",
+     "n_channels",
+     "tip_to_marker_mm"
+    ],
+    "derivation": "first_at_tip: s_k = (k - 1) x 2.1; last_at_marker: s_k = 28 - (12 - k) x 2.1 mm; the two extremes allowed if every channel lies between tip and marker",
+    "note": null
+   },
+   "radius_tip_mm": {
+    "value": 0.225,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "mean of the stated cross-section [0.5, 0.4] / 2 (oval: mean of its two dimensions)",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.4,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "0.8 / 2",
+    "note": null
+   },
+   "estimate": {
+    "available": true,
+    "mode": "bracket",
+    "reason": "the tip offset is not public: two extreme placements instead of one estimate"
+   }
+  },
+  {
+   "id": "medel_flex26",
+   "maker": "MED-EL",
+   "name": "FLEX26",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-PRO",
+    "where": "FLEX, FORM and CLASSIC series sections",
+    "read_on": "2026-11-30",
+    "quote": "FLEX34 ... FORM19 ... CLASSIC Series",
+    "note": "all eleven arrays are on the current professionals page"
+   },
+   "implants": {
+    "value": [
+     "SYNCHRONY 2 (Mi1250)",
+     "SYNCHRONY 2 S-Vector"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10, order numbers",
+    "read_on": "2026-11-30",
+    "quote": "36904 (SYNCHRONY 2)",
+    "note": null
+   },
+   "kind": {
+    "value": "straight_lateral_wall",
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "The contacts for the 12 channels are arranged as 5 single contacts at the apical array end and 7 contact pairs at the base",
+    "note": "MED-EL calls its arrays straight and flexible lateral-wall arrays (professionals page)"
+   },
+   "n_contacts": {
+    "value": 19,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "19 platinum electrode contacts",
+    "note": null
+   },
+   "n_channels": {
+    "value": 12,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "The contacts for the 12 channels",
+    "note": null
+   },
+   "contact_spacing_mm": {
+    "value": 1.9,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "with a 1.9 mm spacing between each channel",
+    "note": "channel to channel; whether centre to centre is not stated"
+   },
+   "active_length_mm": {
+    "value": 20.9,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "Optimal spacing over a 20.9 mm stimulation range",
+    "note": "equals 11 x 1.9 mm: the span between the first and last channel"
+   },
+   "tip_to_marker_mm": {
+    "value": 26,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "The insertion marker is located 26 mm from the electrode tip",
+    "note": null
+   },
+   "markers": {
+    "value": [
+     {
+      "label": "insertion marker",
+      "distance_from_tip_mm": 26,
+      "is_full": true,
+      "meaning": "indicates the deepest insertion"
+     }
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "indicates the deepest insertion",
+    "note": null
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "MED-EL's public documents give the channel spacing and the marker distance, not where the first channel sits relative to the tip; the gap between stimulation range and marker is split between tip and base in a way not published"
+   },
+   "array_length_mm": {
+    "value": 26,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": null,
+    "note": "the guide gives the array length and the marker distance as the same number"
+   },
+   "diameter_tip_mm": {
+    "value": [
+     0.5,
+     0.3
+    ],
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "Dimensions at apical end: 0.5 × 0.3 mm",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": 0.8,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at basal end: 0.8 mm",
+    "note": null
+   },
+   "validated_with_formula": true,
+   "formula_note": "the published 0.35 mm offset is 'the average radius of a MED-EL FLEX electrode'",
+   "notes": "Bracketed: the tip offset is not public.",
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "bracket_from_tip_mm": {
+    "value": {
+     "first_at_tip": [
+      0.0,
+      1.9,
+      3.8,
+      5.7,
+      7.6,
+      9.5,
+      11.4,
+      13.3,
+      15.2,
+      17.1,
+      19.0,
+      20.9
+     ],
+     "last_at_marker": [
+      5.1,
+      7.0,
+      8.9,
+      10.8,
+      12.7,
+      14.6,
+      16.5,
+      18.4,
+      20.3,
+      22.2,
+      24.1,
+      26.0
+     ]
+    },
+    "unit": null,
+    "status": "derived",
+    "inputs": [
+     "contact_spacing_mm",
+     "n_channels",
+     "tip_to_marker_mm"
+    ],
+    "derivation": "first_at_tip: s_k = (k - 1) x 1.9; last_at_marker: s_k = 26 - (12 - k) x 1.9 mm; the two extremes allowed if every channel lies between tip and marker",
+    "note": null
+   },
+   "radius_tip_mm": {
+    "value": 0.2,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "mean of the stated cross-section [0.5, 0.3] / 2 (oval: mean of its two dimensions)",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.4,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "0.8 / 2",
+    "note": null
+   },
+   "estimate": {
+    "available": true,
+    "mode": "bracket",
+    "reason": "the tip offset is not public: two extreme placements instead of one estimate"
+   }
+  },
+  {
+   "id": "medel_flex24",
+   "maker": "MED-EL",
+   "name": "FLEX24",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-PRO",
+    "where": "FLEX, FORM and CLASSIC series sections",
+    "read_on": "2026-11-30",
+    "quote": "FLEX34 ... FORM19 ... CLASSIC Series",
+    "note": "all eleven arrays are on the current professionals page"
+   },
+   "implants": {
+    "value": [
+     "SYNCHRONY 2 (Mi1250)",
+     "SYNCHRONY 2 S-Vector"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10, order numbers",
+    "read_on": "2026-11-30",
+    "quote": "36709 (SYNCHRONY 2)",
+    "note": null
+   },
+   "kind": {
+    "value": "straight_lateral_wall",
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "The contacts for the 12 channels are arranged as 5 single contacts at the apical array end and 7 contact pairs at the base",
+    "note": "MED-EL calls its arrays straight and flexible lateral-wall arrays (professionals page)"
+   },
+   "n_contacts": {
+    "value": 19,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "19 platinum electrode contacts",
+    "note": null
+   },
+   "n_channels": {
+    "value": 12,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "The contacts for the 12 channels",
+    "note": null
+   },
+   "contact_spacing_mm": {
+    "value": 1.9,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "with a 1.9 mm spacing between each channel",
+    "note": "channel to channel; whether centre to centre is not stated"
+   },
+   "active_length_mm": {
+    "value": 20.9,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "Optimal spacing over a 20.9 mm stimulation range",
+    "note": "equals 11 x 1.9 mm: the span between the first and last channel"
+   },
+   "tip_to_marker_mm": {
+    "value": 24,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "The insertion marker is located 24 mm from the electrode tip",
+    "note": null
+   },
+   "markers": {
+    "value": [
+     {
+      "label": "insertion marker",
+      "distance_from_tip_mm": 24,
+      "is_full": true,
+      "meaning": "indicates the deepest insertion"
+     }
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "indicates the deepest insertion",
+    "note": null
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "MED-EL's public documents give the channel spacing and the marker distance, not where the first channel sits relative to the tip; the gap between stimulation range and marker is split between tip and base in a way not published"
+   },
+   "array_length_mm": {
+    "value": 24,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": null,
+    "note": "the guide gives the array length and the marker distance as the same number"
+   },
+   "diameter_tip_mm": {
+    "value": [
+     0.5,
+     0.3
+    ],
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "Dimensions at apical end: 0.5 × 0.3 mm",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": 0.8,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 10",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at basal end: 0.8 mm",
+    "note": null
+   },
+   "validated_with_formula": true,
+   "formula_note": "the published 0.35 mm offset is 'the average radius of a MED-EL FLEX electrode'",
+   "notes": "Bracketed: the tip offset is not public.",
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "bracket_from_tip_mm": {
+    "value": {
+     "first_at_tip": [
+      0.0,
+      1.9,
+      3.8,
+      5.7,
+      7.6,
+      9.5,
+      11.4,
+      13.3,
+      15.2,
+      17.1,
+      19.0,
+      20.9
+     ],
+     "last_at_marker": [
+      3.1,
+      5.0,
+      6.9,
+      8.8,
+      10.7,
+      12.6,
+      14.5,
+      16.4,
+      18.3,
+      20.2,
+      22.1,
+      24.0
+     ]
+    },
+    "unit": null,
+    "status": "derived",
+    "inputs": [
+     "contact_spacing_mm",
+     "n_channels",
+     "tip_to_marker_mm"
+    ],
+    "derivation": "first_at_tip: s_k = (k - 1) x 1.9; last_at_marker: s_k = 24 - (12 - k) x 1.9 mm; the two extremes allowed if every channel lies between tip and marker",
+    "note": null
+   },
+   "radius_tip_mm": {
+    "value": 0.2,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "mean of the stated cross-section [0.5, 0.3] / 2 (oval: mean of its two dimensions)",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.4,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "0.8 / 2",
+    "note": null
+   },
+   "estimate": {
+    "available": true,
+    "mode": "bracket",
+    "reason": "the tip offset is not public: two extreme placements instead of one estimate"
+   }
+  },
+  {
+   "id": "medel_flex20",
+   "maker": "MED-EL",
+   "name": "FLEX20",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-PRO",
+    "where": "FLEX, FORM and CLASSIC series sections",
+    "read_on": "2026-11-30",
+    "quote": "FLEX34 ... FORM19 ... CLASSIC Series",
+    "note": "all eleven arrays are on the current professionals page"
+   },
+   "implants": {
+    "value": [
+     "SYNCHRONY 2 (Mi1250)",
+     "SYNCHRONY 2 S-Vector"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11, order numbers",
+    "read_on": "2026-11-30",
+    "quote": "367181 (SYNCHRONY 2)",
+    "note": null
+   },
+   "kind": {
+    "value": "straight_lateral_wall",
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": "The contacts for the 12 channels are arranged as 5 single contacts at the apical array end and 7 contact pairs at the base",
+    "note": "MED-EL calls its arrays straight and flexible lateral-wall arrays (professionals page)"
+   },
+   "n_contacts": {
+    "value": 19,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": "19 platinum electrode contacts",
+    "note": null
+   },
+   "n_channels": {
+    "value": 12,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": "The contacts for the 12 channels",
+    "note": null
+   },
+   "contact_spacing_mm": {
+    "value": 1.4,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": "with a 1.4 mm spacing between each channel",
+    "note": "channel to channel; whether centre to centre is not stated"
+   },
+   "active_length_mm": {
+    "value": 15.4,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": "Optimal spacing over a 15.4 mm stimulation range",
+    "note": "equals 11 x 1.4 mm: the span between the first and last channel"
+   },
+   "tip_to_marker_mm": {
+    "value": 20,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": "The insertion marker is located 20 mm from the electrode tip",
+    "note": null
+   },
+   "markers": {
+    "value": [
+     {
+      "label": "insertion marker",
+      "distance_from_tip_mm": 20,
+      "is_full": true,
+      "meaning": "indicates the deepest insertion"
+     }
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": "indicates the deepest insertion",
+    "note": null
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "MED-EL's public documents give the channel spacing and the marker distance, not where the first channel sits relative to the tip; the gap between stimulation range and marker is split between tip and base in a way not published"
+   },
+   "array_length_mm": {
+    "value": 20,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": null,
+    "note": "the guide gives the array length and the marker distance as the same number"
+   },
+   "diameter_tip_mm": {
+    "value": [
+     0.5,
+     0.3
+    ],
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": "Dimensions at apical end: 0.5 × 0.3 mm",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": 0.8,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at basal end: 0.8 mm",
+    "note": null
+   },
+   "validated_with_formula": true,
+   "formula_note": "the published 0.35 mm offset is 'the average radius of a MED-EL FLEX electrode'",
+   "notes": "Bracketed: the tip offset is not public.",
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "bracket_from_tip_mm": {
+    "value": {
+     "first_at_tip": [
+      0.0,
+      1.4,
+      2.8,
+      4.2,
+      5.6,
+      7.0,
+      8.4,
+      9.8,
+      11.2,
+      12.6,
+      14.0,
+      15.4
+     ],
+     "last_at_marker": [
+      4.6,
+      6.0,
+      7.4,
+      8.8,
+      10.2,
+      11.6,
+      13.0,
+      14.4,
+      15.8,
+      17.2,
+      18.6,
+      20.0
+     ]
+    },
+    "unit": null,
+    "status": "derived",
+    "inputs": [
+     "contact_spacing_mm",
+     "n_channels",
+     "tip_to_marker_mm"
+    ],
+    "derivation": "first_at_tip: s_k = (k - 1) x 1.4; last_at_marker: s_k = 20 - (12 - k) x 1.4 mm; the two extremes allowed if every channel lies between tip and marker",
+    "note": null
+   },
+   "radius_tip_mm": {
+    "value": 0.2,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "mean of the stated cross-section [0.5, 0.3] / 2 (oval: mean of its two dimensions)",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.4,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "0.8 / 2",
+    "note": null
+   },
+   "estimate": {
+    "available": true,
+    "mode": "bracket",
+    "reason": "the tip offset is not public: two extreme placements instead of one estimate"
+   }
+  },
+  {
+   "id": "medel_standard",
+   "maker": "MED-EL",
+   "name": "Standard",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-PRO",
+    "where": "FLEX, FORM and CLASSIC series sections",
+    "read_on": "2026-11-30",
+    "quote": "FLEX34 ... FORM19 ... CLASSIC Series",
+    "note": "all eleven arrays are on the current professionals page"
+   },
+   "implants": {
+    "value": [
+     "SYNCHRONY 2 (Mi1250)",
+     "SYNCHRONY 2 S-Vector"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12, order numbers",
+    "read_on": "2026-11-30",
+    "quote": "36701 (SYNCHRONY 2)",
+    "note": null
+   },
+   "kind": {
+    "value": "straight_lateral_wall",
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12",
+    "read_on": "2026-11-30",
+    "quote": "designed for long cochlear duct lengths. Contacts are spaced over 26.4 mm",
+    "note": "CLASSIC series; MED-EL describes all its arrays as straight and flexible"
+   },
+   "n_contacts": {
+    "value": 24,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12",
+    "read_on": "2026-11-30",
+    "quote": "24 platinum electrode contacts",
+    "note": null
+   },
+   "n_channels": {
+    "value": 12,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-FDA2001",
+    "where": "p. 3 of 34, 'C. Active Electrode'",
+    "read_on": "2026-11-30",
+    "quote": "twenty-four (24) electrode contacts arranged as paired interconnected surfaces, resulting in twelve (12) monopolar stimulation channels",
+    "note": null
+   },
+   "contact_spacing_mm": {
+    "value": 2.4,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12",
+    "read_on": "2026-11-30",
+    "quote": "with 2.4 mm spacing between each contact pair",
+    "note": null
+   },
+   "active_length_mm": {
+    "value": 26.4,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12",
+    "read_on": "2026-11-30",
+    "quote": "Contacts are spaced over 26.4 mm",
+    "note": null
+   },
+   "tip_to_apical_contact_mm": {
+    "value": 1.0,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-FDA2001",
+    "where": "p. 3 of 34, 'C. Active Electrode'",
+    "read_on": "2026-11-30",
+    "quote": "the first channel located approximately 1 mm from the tip",
+    "note": "stated in 2001 for the COMBI 40+ electrode, the predecessor; its count (24 contacts, 12 channels), spacing (2.4 mm) and span (26.4 mm) match today's Standard. 'Approximately'."
+   },
+   "anchor_status": "stated for the predecessor; count, spacing and span match",
+   "tip_to_marker_mm": {
+    "value": 31.5,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12",
+    "read_on": "2026-11-30",
+    "quote": "The marker ring is located 31.5 mm from the electrode tip",
+    "note": null
+   },
+   "markers": {
+    "value": [
+     {
+      "label": "marker ring",
+      "distance_from_tip_mm": 31.5,
+      "is_full": true,
+      "meaning": "indicates the deepest insertion"
+     }
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12",
+    "read_on": "2026-11-30",
+    "quote": "indicates the deepest insertion",
+    "note": null
+   },
+   "array_length_mm": {
+    "value": 31.5,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12",
+    "read_on": "2026-11-30",
+    "quote": "is 31.5 mm long",
+    "note": null
+   },
+   "diameter_tip_mm": {
+    "value": 0.5,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at apical end: 0.5 mm",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": 1.3,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at basal end: 1.3 mm",
+    "note": "'at the proximal thicker part of the array just before the marker ring'"
+   },
+   "validated_with_formula": false,
+   "notes": "Anchored by the 2001 FDA summary of its predecessor (first channel about 1 mm from the tip); every output says so.",
+   "contacts_from_tip_mm": {
+    "value": [
+     1.0,
+     3.4,
+     5.8,
+     8.2,
+     10.6,
+     13.0,
+     15.4,
+     17.8,
+     20.2,
+     22.6,
+     25.0,
+     27.4
+    ],
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "tip_to_apical_contact_mm",
+     "contact_spacing_mm",
+     "n_channels"
+    ],
+    "derivation": "s_k = 1.0 + (k - 1) x 2.4 mm, k = 1..12 (channels, apical first)",
+    "note": null
+   },
+   "radius_tip_mm": {
+    "value": 0.25,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "0.5 / 2",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.65,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "1.3 / 2",
+    "note": null
+   },
+   "estimate": {
+    "available": true,
+    "mode": "anchored"
+   }
+  },
+  {
+   "id": "medel_form24",
+   "maker": "MED-EL",
+   "name": "FORM24",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-PRO",
+    "where": "FLEX, FORM and CLASSIC series sections",
+    "read_on": "2026-11-30",
+    "quote": "FLEX34 ... FORM19 ... CLASSIC Series",
+    "note": "all eleven arrays are on the current professionals page"
+   },
+   "implants": {
+    "value": [
+     "SYNCHRONY 2 (Mi1250)",
+     "SYNCHRONY 2 S-Vector"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11, order numbers",
+    "read_on": "2026-11-30",
+    "quote": "37185 (SYNCHRONY 2)",
+    "note": null
+   },
+   "kind": {
+    "value": "straight_lateral_wall",
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": "designed for open (no obliteration or ossification) or malformed cochleae",
+    "note": null
+   },
+   "n_contacts": {
+    "value": 24,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": "24 platinum electrode contacts",
+    "note": null
+   },
+   "n_channels": {
+    "value": 12,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": "12 evenly spaced electrode pairs",
+    "note": null
+   },
+   "contact_spacing_mm": {
+    "value": 1.7,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": "with 1.7 mm spacing between each contact pair",
+    "note": null
+   },
+   "active_length_mm": {
+    "value": 18.7,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": "Optimal spacing over a 18.7 mm stimulation range",
+    "note": null
+   },
+   "array_length_mm": {
+    "value": 24,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": "is 24 mm long",
+    "note": null
+   },
+   "tip_to_marker_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "not stated for this array"
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "MED-EL's public documents give the channel spacing and the marker distance, not where the first channel sits relative to the tip; the gap between stimulation range and marker is split between tip and base in a way not published"
+   },
+   "diameter_tip_mm": {
+    "value": 0.5,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at apical end: 0.5 mm",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": 0.8,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 11",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at basal end: 0.8 mm",
+    "note": null
+   },
+   "validated_with_formula": false,
+   "estimate": {
+    "available": false,
+    "mode": "none",
+    "reason": "made for malformed cochleae (MED-EL: 'especially Type II malformations'), where the formula, built and checked on normal cochleae only, does not apply; its tip offset and marker distance are also not public"
+   },
+   "notes": "Made for malformed cochleae (MED-EL: 'especially Type II malformations'), where the formula, built and checked on normal cochleae only, does not apply; its tip offset and marker distance are also not public.",
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "radius_tip_mm": {
+    "value": 0.25,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "0.5 / 2",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.4,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "0.8 / 2",
+    "note": null
+   }
+  },
+  {
+   "id": "medel_form19",
+   "maker": "MED-EL",
+   "name": "FORM19",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-PRO",
+    "where": "FLEX, FORM and CLASSIC series sections",
+    "read_on": "2026-11-30",
+    "quote": "FLEX34 ... FORM19 ... CLASSIC Series",
+    "note": "all eleven arrays are on the current professionals page"
+   },
+   "implants": {
+    "value": [
+     "SYNCHRONY 2 (Mi1250)",
+     "SYNCHRONY 2 S-Vector"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12, order numbers",
+    "read_on": "2026-11-30",
+    "quote": "37183 (SYNCHRONY 2)",
+    "note": null
+   },
+   "kind": {
+    "value": "straight_lateral_wall",
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12",
+    "read_on": "2026-11-30",
+    "quote": "intended to be used in cochleae with malformation",
+    "note": null
+   },
+   "n_contacts": {
+    "value": 24,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12",
+    "read_on": "2026-11-30",
+    "quote": "24 platinum electrode contacts",
+    "note": null
+   },
+   "n_channels": {
+    "value": 12,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12",
+    "read_on": "2026-11-30",
+    "quote": "12 evenly spaced electrode pairs",
+    "note": null
+   },
+   "contact_spacing_mm": {
+    "value": 1.3,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12",
+    "read_on": "2026-11-30",
+    "quote": "with 1.3 mm spacing between each contact pair",
+    "note": null
+   },
+   "active_length_mm": {
+    "value": 14.3,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12",
+    "read_on": "2026-11-30",
+    "quote": "Optimal spacing over a 14.3 mm stimulation range",
+    "note": null
+   },
+   "array_length_mm": {
+    "value": 19,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12",
+    "read_on": "2026-11-30",
+    "quote": "is 19 mm long",
+    "note": null
+   },
+   "tip_to_marker_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "not stated for this array"
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "MED-EL's public documents give the channel spacing and the marker distance, not where the first channel sits relative to the tip; the gap between stimulation range and marker is split between tip and base in a way not published"
+   },
+   "diameter_tip_mm": {
+    "value": 0.5,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at apical end: 0.5 mm",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": 0.8,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 12",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at basal end: 0.8 mm",
+    "note": null
+   },
+   "validated_with_formula": false,
+   "estimate": {
+    "available": false,
+    "mode": "none",
+    "reason": "made for malformed, obliterated or ossified cochleae, where the formula, built and checked on normal cochleae only, does not apply; its tip offset and marker distance are also not public"
+   },
+   "notes": "Made for malformed, obliterated or ossified cochleae, where the formula, built and checked on normal cochleae only, does not apply; its tip offset and marker distance are also not public.",
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "radius_tip_mm": {
+    "value": 0.25,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "0.5 / 2",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.4,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "0.8 / 2",
+    "note": null
+   }
+  },
+  {
+   "id": "medel_medium",
+   "maker": "MED-EL",
+   "name": "Medium",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-PRO",
+    "where": "FLEX, FORM and CLASSIC series sections",
+    "read_on": "2026-11-30",
+    "quote": "FLEX34 ... FORM19 ... CLASSIC Series",
+    "note": "all eleven arrays are on the current professionals page"
+   },
+   "implants": {
+    "value": [
+     "SYNCHRONY 2 (Mi1250)",
+     "SYNCHRONY 2 S-Vector"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13, order numbers",
+    "read_on": "2026-11-30",
+    "quote": "36703 (SYNCHRONY 2)",
+    "note": null
+   },
+   "kind": {
+    "value": "straight_lateral_wall",
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13",
+    "read_on": "2026-11-30",
+    "quote": "designed for cases where deep insertion is not desired or is not possible",
+    "note": null
+   },
+   "n_contacts": {
+    "value": 24,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13",
+    "read_on": "2026-11-30",
+    "quote": "24 platinum electrode contacts",
+    "note": null
+   },
+   "n_channels": {
+    "value": 12,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13",
+    "read_on": "2026-11-30",
+    "quote": "12 evenly spaced electrode pairs",
+    "note": null
+   },
+   "contact_spacing_mm": {
+    "value": 1.9,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13",
+    "read_on": "2026-11-30",
+    "quote": "with 1.9 mm spacing between each contact pair",
+    "note": null
+   },
+   "active_length_mm": {
+    "value": 20.9,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13",
+    "read_on": "2026-11-30",
+    "quote": "Optimal spacing over a 20.9 mm stimulation range",
+    "note": null
+   },
+   "array_length_mm": {
+    "value": 24,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13",
+    "read_on": "2026-11-30",
+    "quote": "is 24 mm long",
+    "note": null
+   },
+   "tip_to_marker_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "not stated for this array"
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "MED-EL's public documents give the channel spacing and the marker distance, not where the first channel sits relative to the tip; the gap between stimulation range and marker is split between tip and base in a way not published"
+   },
+   "diameter_tip_mm": {
+    "value": 0.5,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at apical end: 0.5 mm",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": 0.8,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at basal end: 0.8 mm",
+    "note": null
+   },
+   "validated_with_formula": false,
+   "estimate": {
+    "available": false,
+    "mode": "none",
+    "reason": "MED-EL says it is not inserted up to its marker ring, and neither its tip offset nor its intended depth against the marker is public"
+   },
+   "notes": "MED-EL says it is not inserted up to its marker ring, and neither its tip offset nor its intended depth against the marker is public.",
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "radius_tip_mm": {
+    "value": 0.25,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "0.5 / 2",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.4,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "0.8 / 2",
+    "note": null
+   }
+  },
+  {
+   "id": "medel_compressed",
+   "maker": "MED-EL",
+   "name": "Compressed",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-PRO",
+    "where": "FLEX, FORM and CLASSIC series sections",
+    "read_on": "2026-11-30",
+    "quote": "FLEX34 ... FORM19 ... CLASSIC Series",
+    "note": "all eleven arrays are on the current professionals page"
+   },
+   "implants": {
+    "value": [
+     "SYNCHRONY 2 (Mi1250)",
+     "SYNCHRONY 2 S-Vector"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13, order numbers",
+    "read_on": "2026-11-30",
+    "quote": "36705 (SYNCHRONY 2)",
+    "note": null
+   },
+   "kind": {
+    "value": "straight_lateral_wall",
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13",
+    "read_on": "2026-11-30",
+    "quote": "designed for partial ossification or malformation of the cochlea",
+    "note": null
+   },
+   "n_contacts": {
+    "value": 24,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13",
+    "read_on": "2026-11-30",
+    "quote": "24 platinum electrode contacts",
+    "note": null
+   },
+   "n_channels": {
+    "value": 12,
+    "unit": null,
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13",
+    "read_on": "2026-11-30",
+    "quote": "12 pairs of contacts",
+    "note": null
+   },
+   "contact_spacing_mm": {
+    "value": 1.1,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13",
+    "read_on": "2026-11-30",
+    "quote": "with 1.1 mm between each contact pair",
+    "note": null
+   },
+   "active_length_mm": {
+    "value": 12.1,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13",
+    "read_on": "2026-11-30",
+    "quote": "Optimal spacing over a 12.1 mm stimulation range",
+    "note": null
+   },
+   "array_length_mm": {
+    "value": 15,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13",
+    "read_on": "2026-11-30",
+    "quote": "is 15 mm long",
+    "note": null
+   },
+   "tip_to_marker_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "not stated for this array"
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "MED-EL's public documents give the channel spacing and the marker distance, not where the first channel sits relative to the tip; the gap between stimulation range and marker is split between tip and base in a way not published"
+   },
+   "diameter_tip_mm": {
+    "value": 0.5,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at apical end: 0.5 mm",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": 0.7,
+    "unit": "mm",
+    "status": "stated",
+    "source": "ME-SG",
+    "where": "PDF p. 13",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at basal end: 0.7 mm",
+    "note": null
+   },
+   "validated_with_formula": false,
+   "estimate": {
+    "available": false,
+    "mode": "none",
+    "reason": "made for partial ossification or malformation, where the formula, built on normal cochleae, does not apply; not inserted to its marker ring; tip offset not public"
+   },
+   "notes": "Made for partial ossification or malformation, where the formula, built on normal cochleae, does not apply; not inserted to its marker ring; tip offset not public.",
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "radius_tip_mm": {
+    "value": 0.25,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "0.5 / 2",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.35,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "0.7 / 2",
+    "note": null
+   }
+  },
+  {
+   "id": "cochlear_slim_straight",
+   "maker": "Cochlear",
+   "name": "Slim Straight (CI622)",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-SS",
+    "where": "page header",
+    "read_on": "2026-11-30",
+    "quote": "Thinnest full-length lateral wall electrode with variable insertion depth up to 25mm.",
+    "note": null
+   },
+   "implants": {
+    "value": [
+     "CI622 (Nucleus Profile Plus)"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-SS",
+    "where": "title",
+    "read_on": "2026-11-30",
+    "quote": "Slim Straight Electrode (CI622)",
+    "note": "Cochlear's public Nexa page names a newer CI1000 series; which electrode codes it uses is printed only in the set-aside physician's guides"
+   },
+   "kind": {
+    "value": "straight_lateral_wall",
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-SS",
+    "where": "page header",
+    "read_on": "2026-11-30",
+    "quote": "lateral wall electrode",
+    "note": null
+   },
+   "n_contacts": {
+    "value": 22,
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-SS",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "22 half-banded platinum electrodes",
+    "note": null
+   },
+   "active_length_mm": {
+    "value": 19.1,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-SS",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "over 19.1mm active length",
+    "note": null
+   },
+   "last_contact_from_tip_mm": {
+    "value": 19.1,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-FUN1142",
+    "where": "p. 1, Cochlear panel, Slim Straight row",
+    "read_on": "2026-11-30",
+    "quote": "Last Contact Point: 19.10mm",
+    "note": "on the chart's linear depth scale, 0 at the tip; centre or edge not stated"
+   },
+   "contact_spacing_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "Cochlear's public pages and spec sheets give the count, the active length and the last contact's distance from the tip, not the spacing pattern or the first contact's position (the physician's guides give a spacing range; they were reached only through a manuals portal with bot detection and were not used)"
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "Cochlear's public pages and spec sheets give the count, the active length and the last contact's distance from the tip, not the spacing pattern or the first contact's position (the physician's guides give a spacing range; they were reached only through a manuals portal with bot detection and were not used)"
+   },
+   "tip_to_marker_mm": {
+    "value": 25,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-SS",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "Two white markers indicating insertion depth ranged at 20mm and 25mm.",
+    "note": "25 mm marker as full; the 20 mm marker is a named scenario"
+   },
+   "markers": {
+    "value": [
+     {
+      "label": "25 mm",
+      "distance_from_tip_mm": 25,
+      "is_full": true,
+      "meaning": "white marker"
+     },
+     {
+      "label": "20 mm",
+      "distance_from_tip_mm": 20,
+      "meaning": "white marker"
+     }
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-SS",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "Two white markers indicating insertion depth ranged at 20mm and 25mm.",
+    "note": null
+   },
+   "array_length_mm": {
+    "value": 25,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-SS",
+    "where": "page header",
+    "read_on": "2026-11-30",
+    "quote": "variable insertion depth up to 25mm",
+    "note": null
+   },
+   "diameter_tip_mm": {
+    "value": 0.3,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-SS",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "Softip™ measuring 0.3mm diameter at apical end",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": 0.6,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-SS",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "Basal diameter at 0.6mm.",
+    "note": null
+   },
+   "validated_with_formula": false,
+   "notes": "Per-contact positions not public; the tip at each marker and the last contact (19.10 mm from the tip) are given.",
+   "n_channels": {
+    "value": 22,
+    "unit": null,
+    "status": "derived",
+    "inputs": [
+     "n_contacts"
+    ],
+    "derivation": "one channel per contact",
+    "note": null
+   },
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "radius_tip_mm": {
+    "value": 0.15,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "0.3 / 2",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.3,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "0.6 / 2",
+    "note": null
+   },
+   "estimate": {
+    "available": true,
+    "mode": "tip_only",
+    "reason": "the contact positions are not public: the tip (and the last contact, where stated) instead of every contact"
+   }
+  },
+  {
+   "id": "cochlear_slim_20",
+   "maker": "Cochlear",
+   "name": "Slim 20 (CI624)",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-S20",
+    "where": "page header",
+    "read_on": "2026-11-30",
+    "quote": "an electrode specifically designed for 20mm insertions",
+    "note": null
+   },
+   "implants": {
+    "value": [
+     "CI624 (Nucleus Profile Plus)"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-S20",
+    "where": "title",
+    "read_on": "2026-11-30",
+    "quote": "Slim 20 Electrode (CI624)",
+    "note": "see Slim Straight on the CI1000 series"
+   },
+   "kind": {
+    "value": "straight_lateral_wall",
+    "unit": null,
+    "status": "stated",
+    "source": "CO-FUN1142",
+    "where": "p. 1, drawing caption",
+    "read_on": "2026-11-30",
+    "quote": "Slim 20 ... lateral wall ... position",
+    "note": "caption 'Slim 20 electrode in lateral wall position'; the product page: 'Built of the thin, atraumatic design of Slim Straight'",
+    "checked_on": "rendered page (the text layer splits the caption)"
+   },
+   "n_contacts": {
+    "value": 22,
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-S20",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "22 half-banded platinum electrodes",
+    "note": null
+   },
+   "active_length_mm": {
+    "value": 19.1,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-S20",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "over 19.1mm active",
+    "note": null
+   },
+   "last_contact_from_tip_mm": {
+    "value": 19.1,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-FUN1142",
+    "where": "p. 1, Cochlear panel, Slim 20 row",
+    "read_on": "2026-11-30",
+    "quote": "Last Contact Point: 19.10mm",
+    "note": "on the chart's linear depth scale, 0 at the tip; centre or edge not stated"
+   },
+   "contact_spacing_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "Cochlear's public pages and spec sheets give the count, the active length and the last contact's distance from the tip, not the spacing pattern or the first contact's position (the physician's guides give a spacing range; they were reached only through a manuals portal with bot detection and were not used)"
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "Cochlear's public pages and spec sheets give the count, the active length and the last contact's distance from the tip, not the spacing pattern or the first contact's position (the physician's guides give a spacing range; they were reached only through a manuals portal with bot detection and were not used)"
+   },
+   "tip_to_marker_mm": {
+    "value": 20,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-S20",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "White marker indicating 20mm maximum insertion depth.",
+    "note": null
+   },
+   "markers": {
+    "value": [
+     {
+      "label": "20 mm",
+      "distance_from_tip_mm": 20,
+      "is_full": true,
+      "meaning": "white marker, maximum insertion depth"
+     }
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-S20",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "White marker indicating 20mm maximum insertion depth.",
+    "note": null
+   },
+   "array_length_mm": {
+    "value": 20,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-FUN3844",
+    "where": "p. 2, feature 4",
+    "read_on": "2026-11-30",
+    "quote": "White marker indicating 20 mm insertion depth.",
+    "note": null
+   },
+   "diameter_tip_mm": {
+    "value": 0.3,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-S20",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "Softip™ measuring 0.3mm diameter at apical end",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": 0.6,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-S20",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "Basal diameter at 0.6mm.",
+    "note": null
+   },
+   "validated_with_formula": false,
+   "notes": "As Slim Straight: per-contact positions not public; the tip at the marker and the last contact are given.",
+   "n_channels": {
+    "value": 22,
+    "unit": null,
+    "status": "derived",
+    "inputs": [
+     "n_contacts"
+    ],
+    "derivation": "one channel per contact",
+    "note": null
+   },
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "radius_tip_mm": {
+    "value": 0.15,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "0.3 / 2",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.3,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "0.6 / 2",
+    "note": null
+   },
+   "estimate": {
+    "available": true,
+    "mode": "tip_only",
+    "reason": "the contact positions are not public: the tip (and the last contact, where stated) instead of every contact"
+   }
+  },
+  {
+   "id": "cochlear_slim_modiolar",
+   "maker": "Cochlear",
+   "name": "Slim Modiolar (CI632)",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-SM",
+    "where": "page header",
+    "read_on": "2026-11-30",
+    "quote": "Perimodiolar electrode designed to maximize placement",
+    "note": null
+   },
+   "implants": {
+    "value": [
+     "CI632 (Nucleus Profile Plus)"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-SM",
+    "where": "title",
+    "read_on": "2026-11-30",
+    "quote": "Slim Modiolar Electrode (CI632)",
+    "note": null
+   },
+   "contact_spacing_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "not stated on the public pages; pre-curved, so not needed"
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "not stated on the public pages; pre-curved, so not needed"
+   },
+   "kind": {
+    "value": "precurved_perimodiolar",
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-SM",
+    "where": "page header",
+    "read_on": "2026-11-30",
+    "quote": "Perimodiolar electrode",
+    "note": null
+   },
+   "n_contacts": {
+    "value": 22,
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-SM",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "22 platinum electrode contacts spread over 14mm active",
+    "note": null
+   },
+   "active_length_mm": {
+    "value": 14,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-SM",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "spread over 14mm active",
+    "note": null
+   },
+   "last_contact_from_tip_mm": {
+    "value": 14.4,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-SM",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "Distance from electrode tip to most proximal electrode contact - 14.4mm.",
+    "note": null
+   },
+   "tip_to_marker_mm": {
+    "value": 18.4,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-SM",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "Distance from electrode tip to most proximal white marker - 18.4mm.",
+    "note": null
+   },
+   "diameter_tip_mm": {
+    "value": [
+     0.35,
+     0.4
+    ],
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-SM",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "Dimensions at apical end 0.35 x 0.4mm.",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": [
+     0.475,
+     0.5
+    ],
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-SM",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "Dimensions at basal end 0.475 x 0.5mm.",
+    "note": null
+   },
+   "validated_with_formula": false,
+   "notes": "Pre-curved: no estimate.",
+   "n_channels": {
+    "value": 22,
+    "unit": null,
+    "status": "derived",
+    "inputs": [
+     "n_contacts"
+    ],
+    "derivation": "one channel per contact",
+    "note": null
+   },
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "radius_tip_mm": {
+    "value": 0.1875,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "mean of the stated cross-section [0.35, 0.4] / 2 (oval: mean of its two dimensions)",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.24375,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "mean of the stated cross-section [0.475, 0.5] / 2 (oval: mean of its two dimensions)",
+    "note": null
+   },
+   "estimate": {
+    "available": false,
+    "mode": "none",
+    "reason": "pre-curved array: the lateral-wall formula (Schurzig 2018) does not describe it, and no published formula for pre-curved arrays could be checked in full text"
+   }
+  },
+  {
+   "id": "cochlear_contour_advance",
+   "maker": "Cochlear",
+   "name": "Contour Advance (CI612)",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-CA",
+    "where": "page header",
+    "read_on": "2026-11-30",
+    "quote": "Industry’s longest-standing perimodiolar electrode",
+    "note": null
+   },
+   "kind": {
+    "value": "precurved_perimodiolar",
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-CA",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "Pre-curved design for perimodiolar placement",
+    "note": null
+   },
+   "implants": {
+    "value": [
+     "CI612 (Nucleus Profile Plus)"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-CA",
+    "where": "title",
+    "read_on": "2026-11-30",
+    "quote": "Contour Advance® Electrode (CI612)",
+    "note": null
+   },
+   "contact_spacing_mm": {
+    "value": [
+     0.4,
+     0.8
+    ],
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-CA",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "non-uniform spacing from 0.4 to 0.8mm",
+    "note": "non-uniform; the pattern is not stated"
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "not stated on the public pages; pre-curved, so not needed"
+   },
+   "tip_to_marker_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "the public page names a white marker for Advance Off-Stylet insertion without its distance; the distance is printed in the set-aside physician's guide"
+   },
+   "n_contacts": {
+    "value": 22,
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-CA",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "22 half-banded platinum electrodes arranged in non-uniform spacing from 0.4 to 0.8mm",
+    "note": null
+   },
+   "active_length_mm": {
+    "value": 14.25,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-CA",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "over 14.25mm active length",
+    "note": null
+   },
+   "array_length_mm": {
+    "value": 19.2,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-CA",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "19.2mm intracochlear length",
+    "note": null
+   },
+   "diameter_tip_mm": {
+    "value": 0.3,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-CA",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "Softip™ measuring 0.3mm diameter at apical end",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": 0.8,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-PP-CA",
+    "where": "feature list",
+    "read_on": "2026-11-30",
+    "quote": "Basal diameter at 0.8mm.",
+    "note": null
+   },
+   "validated_with_formula": false,
+   "notes": "Pre-curved: no estimate.",
+   "n_channels": {
+    "value": 22,
+    "unit": null,
+    "status": "derived",
+    "inputs": [
+     "n_contacts"
+    ],
+    "derivation": "one channel per contact",
+    "note": null
+   },
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "radius_tip_mm": {
+    "value": 0.15,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "0.3 / 2",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.4,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "0.8 / 2",
+    "note": null
+   },
+   "estimate": {
+    "available": false,
+    "mode": "none",
+    "reason": "pre-curved array: the lateral-wall formula (Schurzig 2018) does not describe it, and no published formula for pre-curved arrays could be checked in full text"
+   }
+  },
+  {
+   "id": "cochlear_hybrid_l24",
+   "maker": "Cochlear",
+   "name": "Hybrid L24",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "CO-FUN1142",
+    "where": "p. 1, Cochlear panel",
+    "read_on": "2026-11-30",
+    "quote": "Preserves residual hearing",
+    "note": "on the Nov 2022 comparison sheet and the current US hybrid page; approved in the US for adults"
+   },
+   "kind": {
+    "value": "other",
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-HY",
+    "where": "'Hybrid L24 Electrode' section",
+    "read_on": "2026-11-30",
+    "quote": "provides electrical stimulation in the basal section of the cochlea, while protecting the apical section",
+    "note": "a short array for combined electric and acoustic hearing; Cochlear does not call it lateral wall"
+   },
+   "n_contacts": {
+    "value": 22,
+    "unit": null,
+    "status": "stated",
+    "source": "CO-FUN1142",
+    "where": "p. 1",
+    "read_on": "2026-11-30",
+    "quote": "Note: 22 stimulation channels on all electrodes",
+    "note": null
+   },
+   "implants": {
+    "value": [
+     "Nucleus Hybrid L24 implant"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "CO-PP-HY",
+    "where": "footnote",
+    "read_on": "2026-11-30",
+    "quote": "The Hybrid L24 Implant is approved in the US for adults ages 18 and older",
+    "note": null
+   },
+   "active_length_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "a Hybrid L24 surgeon's guide on Cochlear's public file server states the array's dimensions, but how the fetch agent reached it could not be confirmed, so it was set aside; no estimate is made anyway"
+   },
+   "tip_to_marker_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "a Hybrid L24 surgeon's guide on Cochlear's public file server states the array's dimensions, but how the fetch agent reached it could not be confirmed, so it was set aside; no estimate is made anyway"
+   },
+   "contact_spacing_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "a Hybrid L24 surgeon's guide on Cochlear's public file server states the array's dimensions, but how the fetch agent reached it could not be confirmed, so it was set aside; no estimate is made anyway"
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "a Hybrid L24 surgeon's guide on Cochlear's public file server states the array's dimensions, but how the fetch agent reached it could not be confirmed, so it was set aside; no estimate is made anyway"
+   },
+   "diameter_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "a Hybrid L24 surgeon's guide on Cochlear's public file server states the array's dimensions, but how the fetch agent reached it could not be confirmed, so it was set aside; no estimate is made anyway"
+   },
+   "diameter_base_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "a Hybrid L24 surgeon's guide on Cochlear's public file server states the array's dimensions, but how the fetch agent reached it could not be confirmed, so it was set aside; no estimate is made anyway"
+   },
+   "last_contact_from_tip_mm": {
+    "value": 15.0,
+    "unit": "mm",
+    "status": "stated",
+    "source": "CO-FUN1142",
+    "where": "p. 1, Cochlear panel, Hybrid row",
+    "read_on": "2026-11-30",
+    "quote": "Last Contact Point: 15.00mm",
+    "note": null
+   },
+   "validated_with_formula": false,
+   "notes": "Short hybrid array (US adults); no estimate.",
+   "n_channels": {
+    "value": 22,
+    "unit": null,
+    "status": "derived",
+    "inputs": [
+     "n_contacts"
+    ],
+    "derivation": "one channel per contact",
+    "note": null
+   },
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "radius_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no tip diameter stated in a public source found"
+   },
+   "radius_base_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no base diameter stated in a public source found"
+   },
+   "estimate": {
+    "available": false,
+    "mode": "none",
+    "reason": "not a straight lateral-wall array in the maker's words, so the lateral-wall formula is not applied"
+   }
+  },
+  {
+   "id": "ab_slimj",
+   "maker": "Advanced Bionics",
+   "name": "HiFocus SlimJ",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "AB-FLY",
+    "where": "p. 1, row 'ELECTRODO RECTO'",
+    "read_on": "2026-11-30",
+    "quote": "HiFocus SlimJ",
+    "note": "AB's 2023 overview lists SlimJ and Mid-Scala as its arrays for HiRes Ultra 3D"
+   },
+   "implants": {
+    "value": [
+     "HiRes Ultra 3D"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "AB-FLY",
+    "where": "p. 1, title",
+    "read_on": "2026-11-30",
+    "quote": "HiRes Ultra 3D",
+    "note": null
+   },
+   "kind": {
+    "value": "straight_lateral_wall",
+    "unit": null,
+    "status": "stated",
+    "source": "AB-WP-SJ",
+    "where": "p. 1, 'Electrode Design Goals'",
+    "read_on": "2026-11-30",
+    "quote": "to provide a lateral wall array",
+    "note": "AB: a 'slightly curved' lateral wall array"
+   },
+   "n_contacts": {
+    "value": 16,
+    "unit": null,
+    "status": "stated",
+    "source": "AB-WP-SJ",
+    "where": "p. 2, 'SlimJ Dimensional Specifications'",
+    "read_on": "2026-11-30",
+    "quote": "16 platinum stimulating contacts",
+    "note": null
+   },
+   "n_channels": {
+    "value": 16,
+    "unit": null,
+    "status": "stated",
+    "source": "AB-WP-SJ",
+    "where": "p. 2",
+    "read_on": "2026-11-30",
+    "quote": "16 platinum stimulating contacts",
+    "note": null
+   },
+   "maker_numbers_apical_first": {
+    "value": [
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11,
+     12,
+     13,
+     14,
+     15,
+     16
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "AB-WP-SJ",
+    "where": "p. 2",
+    "read_on": "2026-11-30",
+    "quote": "At the tip of the electrode (contact #1) ... At the proximal stimulating contact (#16)",
+    "note": null
+   },
+   "tip_to_marker_mm": {
+    "value": 23.0,
+    "unit": "mm",
+    "status": "stated",
+    "source": "AB-WP-SJ",
+    "where": "p. 2",
+    "read_on": "2026-11-30",
+    "quote": "The array length is 23.0 mm from the tip to the blue marker ring that is intended to be used as a reference marker for insertion depth.",
+    "note": null
+   },
+   "markers": {
+    "value": [
+     {
+      "label": "blue marker ring",
+      "distance_from_tip_mm": 23.0,
+      "is_full": true,
+      "meaning": "reference marker for insertion depth"
+     }
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "AB-WP-SJ",
+    "where": "p. 2",
+    "read_on": "2026-11-30",
+    "quote": "intended to be used as a reference marker for insertion depth",
+    "note": null
+   },
+   "active_length_mm": {
+    "value": 20.0,
+    "unit": "mm",
+    "status": "stated",
+    "source": "AB-WP-SJ",
+    "where": "p. 2",
+    "read_on": "2026-11-30",
+    "quote": "The active electrode length, from the apical stimulating contact to the most basal contact, is 20.0 mm.",
+    "note": "15 x 1.3 = 19.5 mm between centres; 20.0 fits outer edges of 0.5 mm contacts (reading 2 of the dated addition)"
+   },
+   "contact_spacing_mm": {
+    "value": 1.3,
+    "unit": "mm",
+    "status": "stated",
+    "source": "AB-WP-SJ",
+    "where": "p. 2",
+    "read_on": "2026-11-30",
+    "quote": "The spacing between each contact is 1.3 mm (c-c)",
+    "note": null
+   },
+   "marker_to_basal_contact_mm": {
+    "value": 3.0,
+    "unit": "mm",
+    "status": "stated",
+    "source": "AB-WP-SJ",
+    "where": "p. 2",
+    "read_on": "2026-11-30",
+    "quote": "with a length of 3.0 mm from the most basal contact to the marker ring",
+    "note": "to the contact's centre or edge not stated; reading 1 takes the centre, reading 2 the edge (0.25 mm apart)"
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "not stated as a number; AB places contact #1 'at the tip of the electrode'"
+   },
+   "diameter_tip_mm": {
+    "value": [
+     0.55,
+     0.26
+    ],
+    "unit": "mm",
+    "status": "stated",
+    "source": "AB-WP-SJ",
+    "where": "p. 2",
+    "read_on": "2026-11-30",
+    "quote": "At the tip of the electrode (contact #1) the elastomer carrier measures 0.55 mm (H) x 0.26 mm (W).",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": [
+     0.79,
+     0.61
+    ],
+    "unit": "mm",
+    "status": "stated",
+    "source": "AB-WP-SJ",
+    "where": "p. 2",
+    "read_on": "2026-11-30",
+    "quote": "At the proximal stimulating contact (#16) the electrode measures 0.79 mm (H) x 0.61 mm.",
+    "note": null
+   },
+   "alternative_readings": {
+    "reading_2": {
+     "how": "20.0 and 3.0 mm run to contact edges with 0.5 mm contacts: every contact 0.25 mm nearer the tip",
+     "shift_mm": -0.25
+    },
+    "reading_3": {
+     "how": "20.0 mm between the first and last contact centres, so the spacing is 20.0 / 15 = 1.333 mm (printed rounded as 1.3) and contact 1 sits at the tip; this also matches Pai 2025's '23 mm from the most apical active electrode'",
+     "spacing_mm": 1.3333333333333333,
+     "first_from_tip_mm": 0.0
+    }
+   },
+   "validated_with_formula": false,
+   "notes": "Anchored by AB's own white paper (2018). AB states a predicted depth of 'approximately 420° from the RW' for this array.",
+   "contacts_from_tip_mm": {
+    "value": [
+     0.5,
+     1.8,
+     3.1,
+     4.4,
+     5.7,
+     7.0,
+     8.3,
+     9.6,
+     10.9,
+     12.2,
+     13.5,
+     14.8,
+     16.1,
+     17.4,
+     18.7,
+     20.0
+    ],
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "tip_to_marker_mm",
+     "marker_to_basal_contact_mm",
+     "contact_spacing_mm",
+     "n_channels"
+    ],
+    "derivation": "s_16 = 23.0 - 3.0 = 20 mm; s_k = s_16 - (16 - k) x 1.3 mm (apical first)",
+    "note": null
+   },
+   "radius_tip_mm": {
+    "value": 0.2025,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "mean of the stated cross-section [0.55, 0.26] / 2 (oval: mean of its two dimensions)",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.35,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "mean of the stated cross-section [0.79, 0.61] / 2 (oval: mean of its two dimensions)",
+    "note": null
+   },
+   "estimate": {
+    "available": true,
+    "mode": "anchored"
+   }
+  },
+  {
+   "id": "ab_midscala",
+   "maker": "Advanced Bionics",
+   "name": "HiFocus Mid-Scala",
+   "current": {
+    "value": true,
+    "unit": null,
+    "status": "stated",
+    "source": "AB-FLY",
+    "where": "p. 1, row 'ELECTRODO'",
+    "read_on": "2026-11-30",
+    "quote": "HiFocus Mid-Scala",
+    "note": null
+   },
+   "implants": {
+    "value": [
+     "HiRes Ultra 3D"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "AB-FLY",
+    "where": "p. 1, title",
+    "read_on": "2026-11-30",
+    "quote": "HiRes Ultra 3D",
+    "note": null
+   },
+   "kind": {
+    "value": "mid_scala",
+    "unit": null,
+    "status": "stated",
+    "source": "AB-WP-MS",
+    "where": "Specifications",
+    "read_on": "2026-11-30",
+    "quote": "molded in a spiral-shaped silicone carrier",
+    "note": null
+   },
+   "n_contacts": {
+    "value": 16,
+    "unit": null,
+    "status": "stated",
+    "source": "AB-WP-MS",
+    "where": "Specifications",
+    "read_on": "2026-11-30",
+    "quote": "consists of 16 platinum contacts",
+    "note": null
+   },
+   "array_length_mm": {
+    "value": 18.5,
+    "unit": "mm",
+    "status": "stated",
+    "source": "AB-WP-MS",
+    "where": "Figure 4 caption",
+    "read_on": "2026-11-30",
+    "quote": "The array is 18.5 mm in length",
+    "note": null
+   },
+   "active_length_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "not stated in the white paper; pre-curved, so not needed"
+   },
+   "contact_spacing_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "not stated in the white paper; pre-curved, so not needed"
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "not stated in the white paper; pre-curved, so not needed"
+   },
+   "tip_to_marker_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "the white paper names a distal blue marker with a non-stimulating contact under it, without its distance from the tip"
+   },
+   "diameter_tip_mm": {
+    "value": [
+     0.5,
+     0.5
+    ],
+    "unit": "mm",
+    "status": "stated",
+    "source": "AB-WP-MS",
+    "where": "Figure 4 caption",
+    "read_on": "2026-11-30",
+    "quote": "0.5 x 0.5 mm in cross section at the tip",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": [
+     0.7,
+     0.7
+    ],
+    "unit": "mm",
+    "status": "stated",
+    "source": "AB-WP-MS",
+    "where": "Figure 4 caption",
+    "read_on": "2026-11-30",
+    "quote": "0.7 x 0.7 mm at the base",
+    "note": null
+   },
+   "validated_with_formula": false,
+   "notes": "Pre-curved mid-scala array: no estimate.",
+   "n_channels": {
+    "value": 16,
+    "unit": null,
+    "status": "derived",
+    "inputs": [
+     "n_contacts"
+    ],
+    "derivation": "one channel per contact",
+    "note": null
+   },
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "radius_tip_mm": {
+    "value": 0.25,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "mean of the stated cross-section [0.5, 0.5] / 2 (oval: mean of its two dimensions)",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.35,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "mean of the stated cross-section [0.7, 0.7] / 2 (oval: mean of its two dimensions)",
+    "note": null
+   },
+   "estimate": {
+    "available": false,
+    "mode": "none",
+    "reason": "pre-curved mid-scala array: the lateral-wall formula (Schurzig 2018) does not describe it, and no published formula for it could be checked in full text"
+   }
+  },
+  {
+   "id": "oticon_classic",
+   "maker": "Oticon Medical",
+   "name": "CLASSIC (Neuro Zti CLA)",
+   "current": {
+    "value": false,
+    "unit": null,
+    "status": "stated",
+    "source": "OT-CIOM",
+    "where": "home/support page",
+    "read_on": "2026-11-30",
+    "quote": "Cochlear acquired Oticon Medical’s cochlear implant business ... repairs and replacements of current Oticon Medical cochlear implant technology for as long as feasible",
+    "note": "Not sold for new implantation as far as public sources show: Cochlear completed the acquisition in May 2024 (OT-FY24 p. 6) and commits to repairs and replacements only; the US approval shows 'Withdrawal Date 04/09/2024' (OT-FDA). No source says 'discontinued' in words."
+   },
+   "implants": {
+    "value": [
+     "Neuro Zti (ref. M80184)"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "OT-IFU",
+    "where": "p. 6",
+    "read_on": "2026-11-30",
+    "quote": "(Ref: M80184)",
+    "note": null
+   },
+   "kind": {
+    "value": "straight_lateral_wall",
+    "unit": null,
+    "status": "stated",
+    "source": "OT-IFU",
+    "where": "p. 46, data sheet, 'General shape'",
+    "read_on": "2026-11-30",
+    "quote": "Straight with shape conforming",
+    "note": null
+   },
+   "n_contacts": {
+    "value": 20,
+    "unit": null,
+    "status": "stated",
+    "source": "OT-SSED",
+    "where": "p. 4, 'C. Neuro Zti Implant'",
+    "read_on": "2026-11-30",
+    "quote": "This housing is connected to a 20-contact electrode array",
+    "note": "the IFU data sheet (p. 46) gives 20 independent active electrodes"
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "not stated: the instructions for use, the FDA summary, a French HTA opinion and Oticon's clinical investigation plan give the count and the active length, not the spacing or the tip offset"
+   },
+   "contact_spacing_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "not stated: the instructions for use, the FDA summary, a French HTA opinion and Oticon's clinical investigation plan give the count and the active length, not the spacing or the tip offset"
+   },
+   "active_length_mm": {
+    "value": 25,
+    "unit": "mm",
+    "status": "stated",
+    "source": "OT-IFU",
+    "where": "p. 46, data sheet",
+    "read_on": "2026-11-30",
+    "quote": "Active length 25 mm",
+    "note": null
+   },
+   "array_length_mm": {
+    "value": 26,
+    "unit": "mm",
+    "status": "stated",
+    "source": "OT-IFU",
+    "where": "p. 22 and p. 46",
+    "read_on": "2026-11-30",
+    "quote": "total length of 26 mm",
+    "note": "the data sheet calls it 'Insertion length 26 mm'"
+   },
+   "markers": {
+    "value": [
+     {
+      "label": "push rings",
+      "distance_from_tip_mm": null,
+      "meaning": "finish insertion at the silicone push rings, which then block the round window or cochleostomy"
+     }
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "OT-IFU",
+    "where": "p. 27",
+    "read_on": "2026-11-30",
+    "quote": "Finish insertion by using the silicone extra-cochlear push-rings as a reference.",
+    "note": null
+   },
+   "tip_to_marker_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no text states the distance from the tip to the push rings; the data sheet's 'insertion length' (26 mm) is the nearest figure"
+   },
+   "diameter_tip_mm": {
+    "value": 0.5,
+    "unit": "mm",
+    "status": "stated",
+    "source": "OT-IFU",
+    "where": "p. 46, data sheet",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at apex: 0.5 mm",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": 1.07,
+    "unit": "mm",
+    "status": "stated",
+    "source": "OT-IFU",
+    "where": "p. 46, data sheet",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at base: 1.07 mm",
+    "note": "where along the array is not stated"
+   },
+   "validated_with_formula": false,
+   "estimate": {
+    "available": false,
+    "mode": "none",
+    "reason": "no longer sold for new implants (Cochlear owns the business since May 2024; US approval withdrawn 2024), and its contact spacing and tip offset are not public"
+   },
+   "notes": "No longer sold for new implants (Cochlear owns the business since May 2024; US approval withdrawn 2024), and its contact spacing and tip offset are not public.",
+   "n_channels": {
+    "value": 20,
+    "unit": null,
+    "status": "derived",
+    "inputs": [
+     "n_contacts"
+    ],
+    "derivation": "one channel per contact",
+    "note": null
+   },
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "radius_tip_mm": {
+    "value": 0.25,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "0.5 / 2",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.535,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "1.07 / 2",
+    "note": null
+   }
+  },
+  {
+   "id": "oticon_evo",
+   "maker": "Oticon Medical",
+   "name": "EVO (Neuro Zti EVO)",
+   "current": {
+    "value": false,
+    "unit": null,
+    "status": "stated",
+    "source": "OT-CIOM",
+    "where": "home/support page",
+    "read_on": "2026-11-30",
+    "quote": "Cochlear acquired Oticon Medical’s cochlear implant business ... repairs and replacements of current Oticon Medical cochlear implant technology for as long as feasible",
+    "note": "Not sold for new implantation as far as public sources show: Cochlear completed the acquisition in May 2024 (OT-FY24 p. 6) and commits to repairs and replacements only; the US approval shows 'Withdrawal Date 04/09/2024' (OT-FDA). No source says 'discontinued' in words."
+   },
+   "implants": {
+    "value": [
+     "Neuro Zti (ref. M80185)"
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "OT-IFU",
+    "where": "p. 6",
+    "read_on": "2026-11-30",
+    "quote": "(Ref: M80185)",
+    "note": null
+   },
+   "kind": {
+    "value": "straight_lateral_wall",
+    "unit": null,
+    "status": "stated",
+    "source": "OT-IFU",
+    "where": "p. 47, data sheet, 'General shape'",
+    "read_on": "2026-11-30",
+    "quote": "Straight with shape conforming",
+    "note": null
+   },
+   "n_contacts": {
+    "value": 20,
+    "unit": null,
+    "status": "stated",
+    "source": "OT-SSED",
+    "where": "p. 4, 'C. Neuro Zti Implant'",
+    "read_on": "2026-11-30",
+    "quote": "This housing is connected to a 20-contact electrode array",
+    "note": "the IFU data sheet (p. 47) gives 20 independent active electrodes"
+   },
+   "tip_to_apical_contact_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "not stated: the instructions for use, the FDA summary, a French HTA opinion and Oticon's clinical investigation plan give the count and the active length, not the spacing or the tip offset"
+   },
+   "contact_spacing_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "not stated: the instructions for use, the FDA summary, a French HTA opinion and Oticon's clinical investigation plan give the count and the active length, not the spacing or the tip offset"
+   },
+   "active_length_mm": {
+    "value": 24,
+    "unit": "mm",
+    "status": "stated",
+    "source": "OT-IFU",
+    "where": "p. 47, data sheet",
+    "read_on": "2026-11-30",
+    "quote": "Active length 24 mm",
+    "note": null
+   },
+   "array_length_mm": {
+    "value": 25,
+    "unit": "mm",
+    "status": "stated",
+    "source": "OT-IFU",
+    "where": "p. 22 and p. 47",
+    "read_on": "2026-11-30",
+    "quote": "total length of 25 mm",
+    "note": "the data sheet calls it 'Insertion length 25 mm'"
+   },
+   "markers": {
+    "value": [
+     {
+      "label": "push rings",
+      "distance_from_tip_mm": null,
+      "meaning": "finish insertion at the silicone push rings, which then block the round window or cochleostomy"
+     }
+    ],
+    "unit": null,
+    "status": "stated",
+    "source": "OT-IFU",
+    "where": "p. 27",
+    "read_on": "2026-11-30",
+    "quote": "Finish insertion by using the silicone extra-cochlear push-rings as a reference.",
+    "note": null
+   },
+   "tip_to_marker_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no text states the distance from the tip to the push rings; the data sheet's 'insertion length' (25 mm) is the nearest figure"
+   },
+   "diameter_tip_mm": {
+    "value": 0.4,
+    "unit": "mm",
+    "status": "stated",
+    "source": "OT-IFU",
+    "where": "p. 47, data sheet",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at apex: 0.4 mm",
+    "note": null
+   },
+   "diameter_base_mm": {
+    "value": 0.5,
+    "unit": "mm",
+    "status": "stated",
+    "source": "OT-IFU",
+    "where": "p. 47, data sheet",
+    "read_on": "2026-11-30",
+    "quote": "Diameter at base: 0.5 mm",
+    "note": "where along the array is not stated"
+   },
+   "validated_with_formula": false,
+   "estimate": {
+    "available": false,
+    "mode": "none",
+    "reason": "no longer sold for new implants (Cochlear owns the business since May 2024; US approval withdrawn 2024), and its contact spacing and tip offset are not public"
+   },
+   "notes": "No longer sold for new implants (Cochlear owns the business since May 2024; US approval withdrawn 2024), and its contact spacing and tip offset are not public.",
+   "n_channels": {
+    "value": 20,
+    "unit": null,
+    "status": "derived",
+    "inputs": [
+     "n_contacts"
+    ],
+    "derivation": "one channel per contact",
+    "note": null
+   },
+   "contacts_from_tip_mm": {
+    "value": null,
+    "unit": "mm",
+    "status": "empty",
+    "note": "no public source found places the contacts against the tip"
+   },
+   "radius_tip_mm": {
+    "value": 0.2,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_tip_mm"
+    ],
+    "derivation": "0.4 / 2",
+    "note": null
+   },
+   "radius_base_mm": {
+    "value": 0.25,
+    "unit": "mm",
+    "status": "derived",
+    "inputs": [
+     "diameter_base_mm"
+    ],
+    "derivation": "0.5 / 2",
+    "note": null
+   }
+  }
+ ],
+ "not_covered": [
+  "Advanced Bionics HiFocus 1J: not in AB's 2023 overview of its current arrays (AB-FLY); in Dhanasingh 2024's list. Not collected.",
+  "Cochlear's older arrays (Straight, Contour without Advance) and MED-EL's discontinued Split array: not current.",
+  "Nurotron (in Dhanasingh 2024's list): outside this brief.",
+  "Oticon Medical CLASSIC and EVO: in the table, but no longer sold for new implants and without public contact positions."
+ ],
+ "for_ali": [
+  "MED-EL: the distance from the tip to the most apical channel of each FLEX array (FLEX20/24/26/28/SOFT/34), FORM, Medium and Compressed, ideally as a technical drawing. With it, every MED-EL straight array gets one estimate per contact instead of a bracket. MED-EL's eIFU portal (manuals.medel.com) needs a country choice, a disclaimer and cookies; not entered.",
+  "Cochlear: the contact positions of Slim Straight and Slim 20 (each contact's distance from the tip). The physician's guides give 'distance between centres 0.85 mm to 0.95 mm' but were reached only through Cochlear's manuals portal, whose page carries a reCAPTCHA key; not used. The Australian professional page has a 'healthcare professionals only' overlay; not opened.",
+  "Oticon Medical (Cochlear): contact spacing of CLASSIC and EVO, if still of interest; Cochlear's manuals list for Oticon products loads through the same portal."
+ ]
+}
