@@ -39,6 +39,10 @@ export interface ElectrodeArray {
   validated_with_formula?: boolean;
   anchor_status?: string;
   tip_to_marker_mm?: Fact<number>;
+  n_channels?: Fact<number>;
+  contact_spacing_mm?: Fact<number | readonly number[]>;
+  tip_to_apical_contact_mm?: Fact<number>;
+  marker_to_basal_contact_mm?: Fact<number>;
   markers?: Fact<readonly Marker[]>;
   contacts_from_tip_mm?: Fact<readonly number[]>;
   bracket_from_tip_mm?: Fact<Readonly<Record<string, readonly number[]>>>;
@@ -48,7 +52,7 @@ export interface ElectrodeArray {
   radius_base_mm?: Fact<number>;
   alternative_readings?: Readonly<Record<string, { shift_mm?: number; first_from_tip_mm?: number; spacing_mm?: number }>>;
 }
-export interface ArrayTable { sources: Readonly<Record<string, { title: string }>>; arrays: readonly ElectrodeArray[] }
+export interface ArrayTable { sources: Readonly<Partial<Record<string, { title: string }>>>; arrays: readonly ElectrodeArray[] }
 /** The table as shipped. */
 export const ARRAY_TABLE: ArrayTable = table;
 
@@ -169,7 +173,7 @@ export type ContactResult =
     /** Anchored arrays, and bracketed ones with contacts outside: one per channel, the most apical first. */
     contacts?: Contact[];
     /** Bracketed arrays to a marker: the two extreme placements (`first_at_tip`, `last_at_marker`). */
-    placements?: Record<string, Contact[]>;
+    placements?: Partial<Record<string, Contact[]>>;
     /** Tip-only arrays: the stated points besides the tip (the last contact). */
     points?: ArrayPoint[];
     /** Other readings of the maker's figures, as the change of each contact's angle (AB HiFocus SlimJ). */
@@ -229,7 +233,7 @@ export function contactAngles(a: number, b: number, array: ElectrodeArray, depth
     groups.push(result.contacts);
   } else if (mode === 'bracket' && brackets) {
     result.placements = Object.fromEntries(Object.entries(brackets).map(([name, positions]) => [name, channels(positions)]));
-    groups.push(...Object.values(result.placements));
+    groups.push(...Object.values(result.placements).filter((group): group is Contact[] => group !== undefined));
   } else if (mode === 'tip_only') {
     const last = array.last_contact_from_tip_mm?.value ?? null;
     result.points = last === null ? [] : [arrayPoint(a, b, btlI, tipDepth, last, inputs, radii)];

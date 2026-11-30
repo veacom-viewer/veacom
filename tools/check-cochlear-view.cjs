@@ -264,6 +264,38 @@ async function main() {
     assert.ok(await readout.locator('thead tr').evaluate(row => row.getBoundingClientRect().height) < 1, 'The header row takes no room.');
     check('The readout names its Right and Left columns for a screen reader, in a header row that takes no room');
 
+    // A maker's array: where each contact lands on the right side, from the same A and B; the left is not measured yet.
+    const arraySelect = readout.locator('.electrode-choice select').first(), depthSelect = readout.locator('.electrode-choice select').nth(1);
+    const contactCell = (row, which) => readout.locator(`.electrode-contacts [data-row="${row}"] [data-side="${which}"]`);
+    await arraySelect.selectOption('ab_slimj');
+    await readout.locator('.electrode-contacts').waitFor();
+    assert.equal(await readout.locator('.electrode-contacts tbody tr[data-row]').count(), 17, 'SlimJ: the tip and 16 contacts.');
+    assert.equal(await readout.locator('.electrode-contacts [data-row="contact-1"] th').textContent(), '1 (apex)');
+    for (const row of ['tip', 'contact-1', 'contact-16']) assert.match((await contactCell(row, 'right').textContent()).trim(), /^≈\d+°\d+–\d+°$/, `${row}: an estimate with its range`);
+    assert.equal((await contactCell('contact-1', 'left').textContent()).trim(), '–');
+    assert.match(await box.textContent(), /Contact angles: Schurzig 2018.*HiFocus SlimJ Electrode/s);
+    assert.match(await box.textContent(), /the range is a lower bound/);
+    assert.match(await box.textContent(), /HiFocus SlimJ: the formula was built with a MED-EL FLEX array’s radius/);
+    await readout.locator('.electrode-choice').scrollIntoViewIfNeeded();
+    await settled();
+    await page.screenshot({ path: path.join(output, 'electrode-slimj-en.png') });
+    await depthSelect.selectOption('out_3');
+    assert.match((await contactCell('contact-16', 'right').textContent()).trim(), /^(Outside the cochlea|At the round window)$/, 'Three contacts outside: the last ones read so.');
+    await arraySelect.selectOption('medel_flex28');
+    assert.equal(await depthSelect.inputValue(), 'full', 'A new array starts at the marker.');
+    assert.match(await readout.locator('.electrode-contacts .cochlea-group th').textContent(), /MED-EL does not publish where the first channel sits behind the tip/);
+    assert.match((await contactCell('channel-1', 'right').textContent()).trim(), /^≈\d+°–\d+°$/, 'FLEX: each channel at its two extremes.');
+    await readout.locator('.electrode-contacts').scrollIntoViewIfNeeded();
+    await settled();
+    await page.screenshot({ path: path.join(output, 'electrode-flex28-en.png') });
+    await depthSelect.selectOption('out_1');
+    assert.equal((await contactCell('tip', 'right').textContent()).trim(), 'Not placed', 'With a contact outside, the FLEX tip is not placed.');
+    await arraySelect.selectOption('cochlear_slim_modiolar');
+    assert.equal(await readout.locator('.electrode-contacts').count(), 0);
+    assert.match(await readout.locator('.electrode-none').textContent(), /^No estimate for Slim Modiolar \(CI632\): pre-curved array/);
+    await arraySelect.selectOption('');
+    check('A maker’s array: every SlimJ contact with its range, FLEX channels at two extremes, an untipped FLEX, and no estimate for a pre-curved array');
+
     // The left side: A and B turned 45° in the plane, off the right side's lines, and scaled in about the axis to a
     // cochlea smaller than any normal one, so that 28 and 31.5 mm reach past the fitted 900°.
     const normal = unit(coronal.frame.normal), centre = cochlea.view.centre;
@@ -303,6 +335,13 @@ async function main() {
     await turkishSwitch.scrollIntoViewIfNeeded();
     await settled();
     await page.screenshot({ path: path.join(output, 'research-switch-on-tr.png') });
+    await readout.locator('.electrode-choice select').first().selectOption('ab_slimj');
+    await readout.locator('.electrode-contacts').waitFor();
+    assert.equal(await readout.locator('.electrode-contacts [data-row="contact-1"] th').textContent(), '1 (apeks)');
+    await readout.locator('.electrode-choice').scrollIntoViewIfNeeded();
+    await settled();
+    await page.screenshot({ path: path.join(output, 'electrode-slimj-tr.png') });
+    await readout.locator('.electrode-choice select').first().selectOption('');
     await page.getByTestId('notice-dismiss').click();
     await page.getByTestId('tool-inspector').click();
     await readout.waitFor();

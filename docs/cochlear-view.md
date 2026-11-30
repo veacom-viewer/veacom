@@ -95,6 +95,40 @@ These limits are VEAcom's own, not published ones (`src/imaging/cochlea.ts`):
 - A and B that do not cross (within 0.25 mm of either end) are said in the box. Both should pass through the modiolar
   axis.
 
+## Electrode contacts
+
+Under the estimates, the reader can choose a maker's array and a depth. The readout then says where each contact lands,
+as an angle from the round window with a range, on each side measured. Code: `src/imaging/electrodes.ts`, a port of
+`fit.py` from the research repository (`cochlea-autoresearch/fit`), and `src/ui/electrodeReading.ts`. Tests:
+`tests/electrodes.test.ts`, against `fit.py`'s own vectors (`tests/fixtures/electrode-fit-vectors.json`), to 10⁻⁴.
+
+**The table.** `src/imaging/electrode-arrays.json` is shipped unchanged from the research repository, so every value keeps
+its source: the document, the page, the day it was read (30 Nov 2026) and a short quote, or for a derived value its
+inputs and arithmetic. It lists 20 arrays of MED-EL, Cochlear, Advanced Bionics and Oticon Medical. What the readout can
+say depends on what the maker publishes:
+
+| Mode | Arrays | What the readout shows |
+| --- | --- | --- |
+| anchored | AB HiFocus SlimJ, MED-EL Standard | every contact, with its range |
+| bracket | MED-EL FLEX20, 24, 26, 28, SOFT, 34 | each channel at the two extremes (last channel at the marker, first channel at the tip), as MED-EL does not publish the tip offset |
+| tip only | Cochlear Slim Straight, Slim 20 | the tip and the last contact |
+| none | pre-curved and mid-scala arrays, FORM24, FORM19, Medium, Compressed, Hybrid L24, Oticon | one line with the table's reason |
+
+**Depths.** To the marker; to a further marker where the array has one; and with 1 to 3 contacts left outside the round
+window. With contacts outside, only the spacing matters, so a FLEX array gets one angle per channel, and its tip is not
+placed.
+
+**Each angle.** The same model as the readout above (Schurzig 2018, a straight lateral-wall array 0.35 mm off the wall,
+inserted at the round window), at each contact's distance from the tip. Its range is ± 1.645 standard deviations of the
+formula's error (27° mean absolute deviation as a standard deviation) and of the readers' spread in A (Iyaniwura 2017),
+combined in quadrature: about 9 in 10 if the errors were normal, not checked on patients. B's spread is not in it, so it
+is a lower bound. An array of another radius than MED-EL FLEX's has its formula borrowed: the box says how far the apical
+contact moves with the array's own tip and base radius, never folded into the estimate.
+
+**Words.** Past 900° a contact reads "Over 900°, beyond the fitted range"; before the fit's start (about 0.8 mm in) "At the
+round window"; left outside "Outside the cochlea". The choice of array lives in the readout while the study is open, and
+Copy for the report and the theatre card do not give it.
+
 ## Known limits
 
 - A slab takes the samples whose centres lie within half its thickness, one plane step apart. Where the plane's step

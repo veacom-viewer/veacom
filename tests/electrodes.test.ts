@@ -120,3 +120,51 @@ describe('electrode contacts (fit.py port)', () => {
     }
   });
 });
+
+describe('electrode contacts on the screen', async () => {
+  const { arraysByMaker, depthName, electrodeRows, NO_ESTIMATE_REASONS, positionSources } = await import('../src/ui/electrodeReading');
+  const { translate } = await import('../src/i18n');
+  const ok = (id: string, depth = 'full') => {
+    const result = contactAngles(9.08, 7.28, arrayById(id)!, depth, 'hand');
+    assert.equal(result.status, 'ok', id);
+    return result;
+  };
+
+  it('lists the arrays by maker in the table’s order', () => {
+    const groups = arraysByMaker();
+    assert.deepEqual(groups.map(([maker]) => maker), ['MED-EL', 'Cochlear', 'Advanced Bionics', 'Oticon Medical']);
+    assert.deepEqual(groups.flatMap(([, list]) => list.map(item => item.id)), ARRAY_TABLE.arrays.map(item => item.id));
+  });
+
+  it('gives each array with no estimate its table’s reason, in English word for word and in Turkish', () => {
+    for (const array of ARRAY_TABLE.arrays.filter(item => !item.estimate.available)) {
+      const key = NO_ESTIMATE_REASONS[array.id];
+      assert.ok(key, array.id);
+      assert.equal(translate('en', key), array.estimate.reason);
+      assert.notEqual(translate('tr', key), array.estimate.reason, `${array.id} in Turkish`);
+    }
+  });
+
+  it('names the depths and lays out the rows of each mode: the tip first, then from the apex', () => {
+    assert.deepEqual(depthName('full', 23), { key: 'electrode.depthFull', params: { mm: 23 } });
+    assert.deepEqual(depthName('marker:20 mm', 20), { key: 'electrode.depthMarker', params: { label: '20 mm' } });
+    assert.deepEqual(depthName('out_1', 21.7), { key: 'electrode.depthOutOne', params: {} });
+    assert.deepEqual(depthName('out_3', 18), { key: 'electrode.depthOut', params: { count: 3 } });
+    const slimj = ok('ab_slimj'), rows = electrodeRows(slimj);
+    assert.equal(rows.length, 17);
+    assert.deepEqual(rows.slice(0, 3).map(row => [row.key, row.label.key, row.label.params?.number]), [['tip', 'electrode.tip', undefined], ['contact-1', 'electrode.apex', 1], ['contact-2', 'electrode.contact', 2]]);
+    const flex = ok('medel_flex28'), bracket = electrodeRows(flex)[1].value(flex);
+    assert.ok(bracket && 'bracket' in bracket);
+    assert.ok(bracket.bracket[0].degrees! < bracket.bracket[1].degrees!, 'Last channel at the marker lies less deep than first channel at the tip.');
+    const outside = ok('medel_flex28', 'out_1');
+    assert.deepEqual(electrodeRows(outside)[0].value(outside), { unplaced: true }, 'With contacts outside, a FLEX tip is not placed.');
+    const straight = ok('cochlear_slim_straight', 'marker:20 mm'), tipOnly = electrodeRows(straight);
+    assert.deepEqual(tipOnly.map(row => [row.key, row.label.key, row.label.params?.mm]), [['tip', 'electrode.tip', undefined], ['point-0', 'electrode.lastContact', 19.1]]);
+  });
+
+  it('names where each array’s contact positions come from', () => {
+    assert.equal(positionSources(arrayById('medel_flex28')!), 'Mi1250 SYNCHRONY 2 Surgical Guide, AW38204_9.0 (English)');
+    assert.match(positionSources(arrayById('medel_standard')!), /Summary of Safety and Effectiveness Data.*; Mi1250 SYNCHRONY 2 Surgical Guide|Mi1250 SYNCHRONY 2 Surgical Guide.*; Summary of Safety/);
+    assert.equal(positionSources(arrayById('cochlear_slim_straight')!), 'FUN1142 ISS12 NOV22, Cochlear implant electrode comparison (all makers\' arrays on one linear depth scale)');
+  });
+});
