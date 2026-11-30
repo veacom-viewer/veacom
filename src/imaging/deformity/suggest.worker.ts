@@ -6,7 +6,7 @@ import runtimeScript from 'onnxruntime-web/ort-wasm-simd-threaded.mjs?url';
 import runtimeBinary from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 import type { PixelArray } from '../../model';
 import { ownScript } from '../../web/trusted-types';
-import { CROP_KINDS, CROP_TYPE_ID, STAGE_A, STAGE_B, cropCentre, decodeStageA, readStageB, sampleCrop, stageACanvas, windowed, type Anchors, type ChannelPoint, type Channel, type ImageLeg } from './suggest';
+import { CROP_KINDS, CROP_TYPE_ID, STAGE_A, STAGE_B, bestWindow, cropCentre, cropFilm, decodeStageA, readStageB, sampleCrop, stageACanvas, stageAWindows, windowed, type Anchors, type ChannelPoint, type Channel, type FilmWindow, type ImageLeg } from './suggest';
 import { snapTibialCutCortices, type TibialCortexSnap } from './cortexSnap';
 import { POSE_V3, POSE_V3_SHIFTS_MM, averagePoseV3Outputs, samplePoseKneeCrops5, type RawPoseV3 } from './poseV3';
 
@@ -47,13 +47,19 @@ async function suggest(request: SuggestRequest): Promise<SuggestReply> {
   let start = performance.now();
   const lap = () => { const now = performance.now(), took = now - start; start = now; return took; };
   const film = windowed(pixels, columns, rows, invert);
-  const { canvas, scale } = stageACanvas(film, columns, rows, mm);
-  const window = lap();
-  const coarse = await a.run({ canvas: new ort.Tensor('float32', canvas, [1, 1, STAGE_A.rows, STAGE_A.columns]) });
-  const logits = coarse.heatmap_logits;
-  const presenceLogits = Object.hasOwn(coarse, 'presence_logits') ? (coarse.presence_logits.data as Float32Array) : undefined;
-  const legs = decodeStageA(logits.data as Float32Array, logits.dims[2], logits.dims[3], scale, presenceLogits), anchors = legs[request.leg];
-  const stageA = lap();
+  // A film that fits the canvas is one window, read as before; a larger film is read through several (`stageAWindows`).
+  const windows = stageAWindows(columns, rows, mm), read: Array<{ window: FilmWindow; legs: Record<ImageLeg, Anchors> }> = [];
+  let window = 0, stageA = 0;
+  for (const part of windows) {
+    const { canvas, scale } = stageACanvas(windows.length === 1 ? film : cropFilm(film, columns, part), part.columns, part.rows, mm);
+    window += lap();
+    const coarse = await a.run({ canvas: new ort.Tensor('float32', canvas, [1, 1, STAGE_A.rows, STAGE_A.columns]) });
+    const logits = coarse.heatmap_logits;
+    const presenceLogits = Object.hasOwn(coarse, 'presence_logits') ? (coarse.presence_logits.data as Float32Array) : undefined;
+    read.push({ window: part, legs: decodeStageA(logits.data as Float32Array, logits.dims[2], logits.dims[3], scale, presenceLogits) });
+    stageA += lap();
+  }
+  const legs = bestWindow([columns, rows], read).legs, anchors = legs[request.leg];
   const centres = CROP_KINDS.map(kind => cropCentre(kind, request.leg, anchors, mm)), area = STAGE_B.size * STAGE_B.size;
   const crops = new Float32Array(centres.length * area);
   centres.forEach((centre, index) => crops.set(sampleCrop(film, columns, rows, centre, mm, mirror), index * area));

@@ -5,7 +5,7 @@
 import manifest from '../../electron/landmark-model.json';
 import type { PixelArray, Series, Volume } from '../model';
 import { projectionOf } from '../imaging/radiograph';
-import { canvasSize, kitSuggestions, modelLeg, type Anchors, type ImageLeg, type Suggestion } from '../imaging/deformity/suggest';
+import { kitSuggestions, modelLeg, type Anchors, type ImageLeg, type Suggestion } from '../imaging/deformity/suggest';
 import type { Point } from '../imaging/deformity/plane';
 import { LANDMARKS, type LandmarkName } from '../imaging/deformity/landmarks';
 import type { SuggestReply, SuggestRequest } from '../imaging/deformity/suggest.worker';
@@ -18,9 +18,9 @@ const MODEL_PARTS = Object.keys(manifest.files) as ModelPart[];
 export const MODEL_BYTES = MODEL_PARTS.reduce((sum, part) => sum + manifest.files[part].bytes, 0);
 export const MODEL: ModelRef = { model: manifest.name, sha256: { stageA: manifest.files.stageA.sha256, stageB: manifest.files.stageB.sha256 } };
 
-/** Why the button is off: the side is not known, the film is not upright, it has no millimetres, it is larger than the
- * model's canvas, it is not greyscale (colour or a palette), or every landmark is placed. */
-type SuggestBlock = 'side' | 'upright' | 'spacing' | 'size' | 'colour' | 'placed';
+/** Why the button is off: the side is not known, the film is not upright, it has no millimetres, it is not greyscale
+ * (colour or a palette), or every landmark is placed. A film larger than the model's canvas is read through windows. */
+type SuggestBlock = 'side' | 'upright' | 'spacing' | 'colour' | 'placed';
 
 /** The film's leg for the active plan, or why the model cannot run on it. The model was trained on upright greyscale
  * films with their pixel spacing, hips at the top: its rows must run across the patient and its columns towards the
@@ -31,7 +31,6 @@ export function suggestionTarget(view: PlanView, frame: Series): { leg: ImageLeg
   if (!view.lateral) return { block: 'side' };
   const orientation = projectionOf(frame)?.patientOrientation, leg = modelLeg(view.lateral);
   if (!leg || (orientation && !/F/.test(orientation[1]))) return { block: 'upright' };
-  if (!canvasSize(frame.dimensions[0], frame.dimensions[1], view.mm).fits) return { block: 'size' };
   if (LANDMARKS.every(name => isPlaced(view.plan, name))) return { block: 'placed' };
   return { leg };
 }

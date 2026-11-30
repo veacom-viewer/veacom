@@ -497,7 +497,7 @@ describe('landmark suggestions', () => {
     const tallFits = { ...frame, dimensions: [400, 5000, 1] as [number, number, number] };
     assert.deepEqual(suggestionTarget(planView(current, tallFits), tallFits), { leg: 'left' }, 'A 1650 mm tall film fits the 1728 mm v3 canvas.');
     const tooTall = { ...frame, dimensions: [400, 5500, 1] as [number, number, number] };
-    assert.deepEqual(suggestionTarget(planView(current, tooTall), tooTall), { block: 'size' });
+    assert.deepEqual(suggestionTarget(planView(current, tooTall), tooTall), { leg: 'left' }, 'A film larger than the canvas is read through windows, not refused.');
     const most = acceptSuggestions(withSuggestions(current, points, MODEL, UNCHECKED));
     assert.deepEqual(suggestionTarget(planView(most, frame), frame), { leg: 'left' }, 'The trochanter, shafts and plafond are still to suggest.');
     const rest = Object.fromEntries(LANDMARKS.filter(name => !(name in points)).map((name, i) => [name, [[150 + i, 300 + 80 * i]] as Point[]]));
