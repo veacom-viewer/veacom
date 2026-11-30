@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { assertClose } from './support';
-import { canvasSize, CHANNELS, CROP_KINDS, CROP_TYPE_ID, cropCentre, cropToFilm, decodeStageA, kitSuggestions, mirroredChannel, modelLeg, percentile, readStageB, roundHalfEven,
-  sampleCrop, stageACanvas, STAGE_A, STAGE_B, UNCHECKED, windowed, windowRange, type ChannelPoint, type Channel } from '../src/imaging/deformity/suggest';
+import { bestWindow, canvasSize, CHANNELS, CROP_KINDS, CROP_TYPE_ID, cropCentre, cropToFilm, decodeStageA, kitSuggestions, mirroredChannel, modelLeg, percentile, readStageB, roundHalfEven,
+  sampleCrop, stageACanvas, stageAWindows, cropFilm, windowScore, STAGE_A, STAGE_B, UNCHECKED, windowed, windowRange, type ChannelPoint, type Channel } from '../src/imaging/deformity/suggest';
 import { LANDMARKS } from '../src/imaging/deformity/landmarks';
 import { fitCircle, type Point } from '../src/imaging/deformity/plane';
 
@@ -43,6 +43,35 @@ describe('the model\'s view of the film', () => {
     assert.equal(canvasSize(2000, 6000, [0.25, 0.25]).fits, true, 'A 500 × 1500 mm film fits the 576 × 1728 mm v3 canvas.');
     assert.equal(canvasSize(2000, 7500, [0.25, 0.25]).fits, false, 'A film taller than 1728 mm does not fit.');
     assert.equal(canvasSize(2400, 5000, [0.25, 0.25]).fits, false, 'A film wider than 576 mm does not fit.');
+  });
+
+  it('reads a film larger than the canvas through windows, and a film that fits as one', () => {
+    assert.deepEqual(stageAWindows(2000, 6000, [0.25, 0.25]), [{ x: 0, y: 0, columns: 2000, rows: 6000 }], 'A film that fits is read whole.');
+    // A wide-detector film: 1760 × 2141 pixels at 0.625 mm (1100 × 1338 mm). The canvas is 921 of its pixels across.
+    const wide = stageAWindows(1760, 2141, [0.625, 0.625]);
+    assert.deepEqual(wide.map(w => w.x), [0, 210, 420, 629, 839]);
+    assert.ok(wide.every(w => w.y === 0 && w.columns === 921 && w.rows === 2141 && canvasSize(w.columns, w.rows, [0.625, 0.625]).fits));
+    assert.equal(stageAWindows(2400, 7500, [0.25, 0.25]).length, 25, 'A film too wide and too tall: five offsets each way.');
+    const film = Float32Array.from({ length: 6 * 4 }, (_, i) => i);
+    assert.deepEqual([...cropFilm(film, 6, { x: 2, y: 1, columns: 3, rows: 2 })], [8, 9, 10, 14, 15, 16]);
+  });
+
+  it('keeps the window that saw both legs best and moves its joints back to the film', () => {
+    const leg = (x: number, presence: readonly [number, number, number]) => ({ hip: [x, 10] as [number, number], knee: [x, 50] as [number, number], ankle: [x, 90] as [number, number], peak: 0.5, jointPresence: presence, presence: Math.min(...presence) });
+    const window = (x: number) => ({ x, y: 0, columns: 921, rows: 2141 });
+    const read = [
+      { window: window(0), legs: { left: leg(700, [0.99, 0.99, 0.99]), right: leg(900, [0.9, 0.02, 0.01]) } },      // top left: the leg on the right is cut off
+      { window: window(420), legs: { left: leg(280, [0.99, 0.98, 0.99]), right: leg(650, [0.99, 0.99, 0.97]) } },   // the middle: both legs
+      { window: window(839), legs: { left: leg(60, [0.3, 0.4, 0.2]), right: leg(231, [0.99, 0.99, 0.99]) } },
+    ];
+    assert.deepEqual(windowScore(read[1].legs), [0.97, 5.91]);
+    const best = bestWindow([1760, 2141], read);
+    assert.equal(best.window.x, 420);
+    assert.deepEqual([best.legs.left.knee, best.legs.right.ankle], [[700, 50], [1070, 90]]);
+    assert.equal(bestWindow([1760, 2141], [read[0]]).legs.left.hip[0], 700, 'One window: its joints as they are.');
+    // Equal scores: the more central window.
+    const tie = [{ window: window(0), legs: read[1].legs }, { window: window(420), legs: read[1].legs }, { window: window(839), legs: read[1].legs }];
+    assert.equal(bestWindow([1760, 2141], tie).window.x, 420);
   });
 
   it('samples crops as stageb.sample_crop: pre-blurred when the film is finer, mirrored for the image\'s right leg', () => {
