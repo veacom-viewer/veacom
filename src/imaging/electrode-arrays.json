@@ -17,6 +17,15 @@
  },
  "read_on": "2026-11-30",
  "sources": {
+  "MERTENS2020": {
+   "title": "Mertens G, et al. Prediction of the cochlear implant electrode insertion depth: clinical applicability of two analytical cochlear models. Sci Rep 2020;10:3340 (PMID 32094372, PMC7039896, open access)",
+   "publisher": "Scientific Reports",
+   "kind": "paper",
+   "url": "https://doi.org/10.1038/s41598-020-58648-6",
+   "read_on": "2026-11-30",
+   "sha256": "c5bc1b47e404c1b9371b7f7b74711b75f7b2057275eb031cb5ee6ad48a6fce42",
+   "note": "sha256 of the NCBI PMC full-text XML read"
+  },
   "ME-SG": {
    "title": "Mi1250 SYNCHRONY 2 Surgical Guide, AW38204_9.0 (English)",
    "publisher": "MED-EL",
@@ -714,10 +723,14 @@
     "note": null
    },
    "tip_to_apical_contact_mm": {
-    "value": null,
+    "value": 1.2,
     "unit": "mm",
-    "status": "empty",
-    "note": "MED-EL's public documents give the channel spacing and the marker distance, not where the first channel sits relative to the tip; the gap between stimulation range and marker is split between tip and base in a way not published"
+    "status": "stated",
+    "source": "MERTENS2020",
+    "where": "Methods, 'Equations used to predict electrode insertion depths', and Fig. 1 legend",
+    "read_on": "2026-11-30",
+    "quote": "which is located 26.8 mm from the stopper (1.2 mm from the silicon tip)",
+    "note": "stated by a peer-reviewed clinical paper (Antwerp), not by MED-EL; consistent with MED-EL's own figures (28 mm marker, 23.1 mm range: the last channel then sits 3.7 mm inside the marker)"
    },
    "array_length_mm": {
     "value": 28,
@@ -754,52 +767,31 @@
    },
    "validated_with_formula": true,
    "formula_note": "the published 0.35 mm offset is 'the average radius of a MED-EL FLEX electrode'",
-   "notes": "Bracketed: the tip offset is not public.",
+   "notes": "Anchored by Mertens 2020 (contact 1 is 1.2 mm from the tip); MED-EL's own documents do not give it.",
+   "anchor_status": "stated by a clinical paper (Mertens 2020), not by MED-EL",
    "contacts_from_tip_mm": {
-    "value": null,
+    "value": [
+     1.2,
+     3.3,
+     5.4,
+     7.5,
+     9.6,
+     11.7,
+     13.8,
+     15.9,
+     18.0,
+     20.1,
+     22.2,
+     24.3
+    ],
     "unit": "mm",
-    "status": "empty",
-    "note": "no public source found places the contacts against the tip"
-   },
-   "bracket_from_tip_mm": {
-    "value": {
-     "first_at_tip": [
-      0.0,
-      2.1,
-      4.2,
-      6.3,
-      8.4,
-      10.5,
-      12.6,
-      14.7,
-      16.8,
-      18.9,
-      21.0,
-      23.1
-     ],
-     "last_at_marker": [
-      4.9,
-      7.0,
-      9.1,
-      11.2,
-      13.3,
-      15.4,
-      17.5,
-      19.6,
-      21.7,
-      23.8,
-      25.9,
-      28.0
-     ]
-    },
-    "unit": null,
     "status": "derived",
     "inputs": [
+     "tip_to_apical_contact_mm",
      "contact_spacing_mm",
-     "n_channels",
-     "tip_to_marker_mm"
+     "n_channels"
     ],
-    "derivation": "first_at_tip: s_k = (k - 1) x 2.1; last_at_marker: s_k = 28 - (12 - k) x 2.1 mm; the two extremes allowed if every channel lies between tip and marker",
+    "derivation": "s_k = 1.2 + (k - 1) x 2.1 mm, k = 1..12 (channels, apical first)",
     "note": null
    },
    "radius_tip_mm": {
@@ -824,8 +816,7 @@
    },
    "estimate": {
     "available": true,
-    "mode": "bracket",
-    "reason": "the tip offset is not public: two extreme placements instead of one estimate"
+    "mode": "anchored"
    }
   },
   {
@@ -3825,7 +3816,7 @@
   "Oticon Medical CLASSIC and EVO: in the table, but no longer sold for new implants and without public contact positions."
  ],
  "for_ali": [
-  "MED-EL: the distance from the tip to the most apical channel of each FLEX array (FLEX20/24/26/28/SOFT/34), FORM, Medium and Compressed, ideally as a technical drawing. With it, every MED-EL straight array gets one estimate per contact instead of a bracket. MED-EL's eIFU portal (manuals.medel.com) needs a country choice, a disclaimer and cookies; not entered.",
+  "MED-EL: the distance from the tip to the most apical channel of each FLEX array (FLEX20/24/26/SOFT/34; FLEX28's 1.2 mm is stated by Mertens 2020, worth confirming), FORM, Medium and Compressed, ideally as a technical drawing. With it, every MED-EL straight array gets one estimate per contact at full insertion instead of a bracket. MED-EL's eIFU portal (manuals.medel.com) needs a country choice, a disclaimer and cookies; not entered.",
   "Cochlear: the contact positions of Slim Straight and Slim 20 (each contact's distance from the tip). The physician's guides give 'distance between centres 0.85 mm to 0.95 mm' but were reached only through Cochlear's manuals portal, whose page carries a reCAPTCHA key; not used. The Australian professional page has a 'healthcare professionals only' overlay; not opened.",
   "Oticon Medical (Cochlear): contact spacing of CLASSIC and EVO, if still of interest; Cochlear's manuals list for Oticon products loads through the same portal."
  ]

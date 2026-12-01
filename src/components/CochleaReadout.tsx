@@ -10,6 +10,9 @@ import { WarningBox } from './WarningBox';
 
 const SIDES = ['right', 'left'] as const;
 const one = (value: number) => value.toFixed(1);
+/** Where an array's first-channel distance from the tip comes from when the maker does not state it (fit.py's
+ * anchor_status), in the reader's language. */
+const ANCHOR_NOTES: Readonly<Partial<Record<string, MessageKey>>> = { medel_standard: 'electrode.anchor.standard', medel_flex28: 'electrode.anchor.flex28' };
 const WHY: Record<Exclude<NonNullable<CochleaReading['why']>, 'measure'>, MessageKey> = { plane: 'cochlea.notOnPlane', size: 'cochlea.tooSmall' };
 
 /** Under the checklist's cochlea rows (research): what A and B give on each side, in the list's Right and Left columns.
@@ -76,7 +79,7 @@ export function CochleaReadout({ notes, study }: { notes: Notes; study: string }
     t('electrode.source', { source: positionSources(array) }), t('electrode.rangeNote', { spread: READER_SPREAD_A_MM }), t('electrode.shared'), t('electrode.depthNote'),
     ...(array.estimate.mode === 'bracket' ? [t('electrode.bracket', { name: array.name })] : []),
     ...(array.estimate.mode === 'tip_only' ? [t('electrode.tipOnly', { name: array.name, mm: array.last_contact_from_tip_mm?.value ?? '' })] : []),
-    ...(array.anchor_status ? [t('electrode.anchor')] : []),
+    ...(array.anchor_status ? [t(ANCHOR_NOTES[array.id] ?? 'electrode.anchor.other', { name: array.name })] : []),
     ...(array.validated_with_formula !== true && apical?.radiusChange ? [t('electrode.borrowed', { name: array.name,
       tip: Math.round(apical.radiusChange.tip ?? 0), base: Math.round(apical.radiusChange.base ?? 0) })] : []),
   ];

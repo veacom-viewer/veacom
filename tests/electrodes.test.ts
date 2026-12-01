@@ -153,17 +153,22 @@ describe('electrode contacts on the screen', async () => {
     const slimj = ok('ab_slimj'), rows = electrodeRows(slimj);
     assert.equal(rows.length, 17);
     assert.deepEqual(rows.slice(0, 3).map(row => [row.key, row.label.key, row.label.params?.number]), [['tip', 'electrode.tip', undefined], ['contact-1', 'electrode.apex', 1], ['contact-2', 'electrode.contact', 2]]);
-    const flex = ok('medel_flex28'), bracket = electrodeRows(flex)[1].value(flex);
+    const flex = ok('medel_flex26'), bracket = electrodeRows(flex)[1].value(flex);
     assert.ok(bracket && 'bracket' in bracket);
     assert.ok(bracket.bracket[0].degrees! < bracket.bracket[1].degrees!, 'Last channel at the marker lies less deep than first channel at the tip.');
-    const outside = ok('medel_flex28', 'out_1');
+    // FLEX28's first channel is placed from a clinical paper (Mertens 2020), so it is anchored, contact by contact.
+    const flex28 = ok('medel_flex28');
+    assert.equal(flex28.mode, 'anchored');
+    assert.ok(flex28.cautions.includes('anchor_not_from_maker'));
+    const outside = ok('medel_flex26', 'out_1');
     assert.deepEqual(electrodeRows(outside)[0].value(outside), { unplaced: true }, 'With contacts outside, a FLEX tip is not placed.');
     const straight = ok('cochlear_slim_straight', 'marker:20 mm'), tipOnly = electrodeRows(straight);
     assert.deepEqual(tipOnly.map(row => [row.key, row.label.key, row.label.params?.mm]), [['tip', 'electrode.tip', undefined], ['point-0', 'electrode.lastContact', 19.1]]);
   });
 
   it('names where each array’s contact positions come from', () => {
-    assert.equal(positionSources(arrayById('medel_flex28')!), 'Mi1250 SYNCHRONY 2 Surgical Guide, AW38204_9.0 (English)');
+    assert.equal(positionSources(arrayById('medel_flex26')!), 'Mi1250 SYNCHRONY 2 Surgical Guide, AW38204_9.0 (English)');
+    assert.match(positionSources(arrayById('medel_flex28')!), /^Mertens G, et al\. Prediction of the cochlear implant electrode insertion depth.*; Mi1250 SYNCHRONY 2 Surgical Guide/);
     assert.match(positionSources(arrayById('medel_standard')!), /Summary of Safety and Effectiveness Data.*; Mi1250 SYNCHRONY 2 Surgical Guide|Mi1250 SYNCHRONY 2 Surgical Guide.*; Summary of Safety/);
     assert.equal(positionSources(arrayById('cochlear_slim_straight')!), 'FUN1142 ISS12 NOV22, Cochlear implant electrode comparison (all makers\' arrays on one linear depth scale)');
   });

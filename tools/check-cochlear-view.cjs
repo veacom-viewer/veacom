@@ -284,13 +284,13 @@ async function main() {
     await page.screenshot({ path: path.join(output, 'electrode-slimj-en.png') });
     await depthSelect.selectOption('out_3');
     assert.match((await contactCell('contact-16', 'right').textContent()).trim(), /^(Outside the cochlea|At the round window)$/, 'Three contacts outside: the last ones read so.');
-    await arraySelect.selectOption('medel_flex28');
+    await arraySelect.selectOption('medel_flex26');
     assert.equal(await depthSelect.inputValue(), 'full', 'A new array starts at the marker.');
     assert.match(await readout.locator('.electrode-contacts .cochlea-group th').textContent(), /MED-EL does not publish where the first channel sits behind the tip/);
     assert.match((await contactCell('channel-1', 'right').textContent()).trim(), /^≈\d+°–\d+°$/, 'FLEX: each channel at its two extremes.');
     await readout.locator('.electrode-contacts').scrollIntoViewIfNeeded();
     await settled();
-    await page.screenshot({ path: path.join(output, 'electrode-flex28-en.png') });
+    await page.screenshot({ path: path.join(output, 'electrode-flex26-en.png') });
     await depthSelect.selectOption('out_1');
     assert.equal((await contactCell('tip', 'right').textContent()).trim(), 'Not placed', 'With a contact outside, the FLEX tip is not placed.');
     await arraySelect.selectOption('cochlear_slim_modiolar');

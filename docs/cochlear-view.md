@@ -111,8 +111,8 @@ say depends on what the maker publishes:
 
 | Mode | Arrays | What the readout shows |
 | --- | --- | --- |
-| anchored | AB HiFocus SlimJ, MED-EL Standard | every contact, with its range |
-| bracket | MED-EL FLEX20, 24, 26, 28, SOFT, 34 | each channel at the two extremes (last channel at the marker, first channel at the tip), as MED-EL does not publish the tip offset |
+| anchored | AB HiFocus SlimJ, MED-EL Standard, MED-EL FLEX28 | every contact, with its range; FLEX28's first channel sits 1.2 mm behind the tip by a clinical paper (Mertens 2020), not by MED-EL, and Standard's by its predecessor's 2001 FDA summary |
+| bracket | MED-EL FLEX20, 24, 26, SOFT, 34 | each channel at the two extremes (last channel at the marker, first channel at the tip), as MED-EL does not publish the tip offset |
 | tip only | Cochlear Slim Straight, Slim 20 | the tip and the last contact |
 | none | pre-curved and mid-scala arrays, FORM24, FORM19, Medium, Compressed, Hybrid L24, Oticon | one line with the table's reason |
 

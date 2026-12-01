@@ -161,7 +161,7 @@ function arrayPoint(a: number, b: number, turn: number, depth: number, fromTip: 
   return { fromTipMm: fromTip, pathMm, status: here.status, degrees: here.degrees, range, radiusChange };
 }
 
-export type ContactCaution = 'research_only' | 'range_shared_by_all_contacts' | 'borrowed_formula' | 'anchor_from_predecessor'
+export type ContactCaution = 'research_only' | 'range_shared_by_all_contacts' | 'borrowed_formula' | 'anchor_not_from_maker'
   | 'tip_unplaced' | 'bracket_tip_offset_not_public' | 'contact_positions_not_public' | 'input_range_A_only' | 'beyond_fit';
 export type ContactResult =
   | { status: 'no_estimate'; array: ElectrodeArray; reason: string; scenario?: string }
@@ -242,7 +242,7 @@ export function contactAngles(a: number, b: number, array: ElectrodeArray, depth
   if (result.tip) groups.push([result.tip]);
   const cautions: ContactCaution[] = ['research_only', 'range_shared_by_all_contacts'];
   if (array.validated_with_formula !== true) cautions.push('borrowed_formula');
-  if (array.anchor_status) cautions.push('anchor_from_predecessor');
+  if (array.anchor_status) cautions.push('anchor_not_from_maker');
   if (mode === 'bracket') cautions.push(result.tip === null ? 'tip_unplaced' : 'bracket_tip_offset_not_public');
   if (mode === 'tip_only') cautions.push('contact_positions_not_public');
   if (!INPUTS[inputs].complete) cautions.push('input_range_A_only');
