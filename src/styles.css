@@ -560,8 +560,11 @@ button.import-place:hover { background: var(--bg-hover); color: var(--text-stron
 .v3d-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: 8px 12px; border-bottom: 1px solid var(--line-subtle); background: var(--bg-chrome); }
 .v3d-toolbar.compact { padding: 8px; background: transparent; }
 .v3d-toolbar label { display: flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: var(--text-sm); }
-.v3d-title { margin-right: auto; color: var(--text-strong); font-size: var(--text-lg); font-weight: 600; }
-.v3d-title > span { color: var(--text-tertiary); font-weight: 400; }
+/* A pane's title keeps its name whole; what follows it (the series, the ear) gives way first, cut with an ellipsis, so
+   the buttons beside it stay on one line on a small laptop. The full title is the tooltip. */
+.v3d-title { display: flex; flex: 1 1 0; column-gap: .3em; min-width: min-content; margin-right: auto; white-space: nowrap; color: var(--text-strong); font-size: var(--text-lg); font-weight: 600; }
+/* Contained, so the series adds nothing to the least width of the title: the row breaks only for the buttons. */
+.v3d-title > span { flex: 1 1 auto; min-width: 0; contain: inline-size; overflow: hidden; text-overflow: ellipsis; color: var(--text-tertiary); font-weight: 400; }
 /* Camera presets read as one control; Close stands apart at the end of the row. */
 .v3d-group { display: flex; }
 .v3d-group > .secondary-button { border-radius: 0; margin-left: -1px; }

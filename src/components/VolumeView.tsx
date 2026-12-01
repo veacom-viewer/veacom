@@ -1200,7 +1200,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
 
   return <section ref={focusOnMount} tabIndex={-1} className="volume-view" aria-label={t('view3d.region')} data-testid="volume-view">
     <div className="v3d-toolbar">
-      <strong className="v3d-title">{t('view3d.title')} <span>· {volume.series.description}</span></strong>
+      <strong className="v3d-title" data-tooltip={`${t('view3d.title')} · ${volume.series.description}`}>{t('view3d.title')} <span>· {volume.series.description}</span></strong>
       <div className="v3d-group" role="group" aria-label={t('view3d.title')}>
         <button type="button" className="secondary-button compact" data-testid="volume-view-front" onClick={() => sessionRef.current?.resetCamera('front')}>{t('view3d.front')}</button>
         <button type="button" className="secondary-button compact" data-testid="volume-view-side" onClick={() => sessionRef.current?.resetCamera('side')}>{t('view3d.side')}</button>

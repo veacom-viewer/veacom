@@ -46,7 +46,7 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
   /** The view last chosen, until the reader turns the camera away from it. */
   const [view, setView] = useState<EarView | null>('whole');
   const [words, setWords] = useState<SceneWord[]>([]);
-  const side = EXAMPLE_EAR_SIDES[name];
+  const side = EXAMPLE_EAR_SIDES[name], earName = t('anatomy.ear', { ear: name, side: t(side === 'left' ? 'anatomy.left' : 'anatomy.right') });
   const structureName = (item: Structure) => { const key = STRUCTURE_WORDS[item.id]; return key ? t(key) : item.label; };
 
   // The file, from this computer only (electron/example-ears.cjs), read and checked before anything is drawn.
@@ -209,7 +209,7 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
 
   return <section ref={focusOnMount} tabIndex={-1} className="volume-view anatomy-view" aria-label={t('anatomy.title')} data-usage-ignore>
     <div className="v3d-toolbar">
-      <strong className="v3d-title">{t('anatomy.title')} <span>· {t('anatomy.ear', { ear: name, side: t(side === 'left' ? 'anatomy.left' : 'anatomy.right') })}</span></strong>
+      <strong className="v3d-title" data-tooltip={`${t('anatomy.title')} · ${earName}`}>{t('anatomy.title')} <span>· {earName}</span></strong>
       <span className="anatomy-notice">{t('anatomy.notice')}</span>
       <div className="v3d-group" role="group" aria-label={t('anatomy.views')}>
         {EAR_VIEWS.map(item => <button key={item} type="button" className="secondary-button compact" aria-pressed={view === item} disabled={!ear || (item !== 'whole' && !ear.recess)}
