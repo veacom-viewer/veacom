@@ -11,7 +11,7 @@ function earFile(change: (file: Record<string, unknown>) => void = () => {}): Ar
     facial_recess_line: { status: 'preview', target_mm: [0, 0, 0], entry_mm: [0, 0, -18], drill_diameter_mm: 1.8, centre_line_distance_mm: { facial_nerve: 1.47, chorda_tympani: 1.4 },
       closest_points_mm: { facial_nerve: { on_line: [0, 0, -5], on_structure: [1.47, 0, -5] } } },
     structures: [
-      { id: 'facial_nerve', label: 'Facial nerve', group: 'nerve', shown_at_start: true, certainty: 'solid', dice_this_ear: 0.66, dice_median_7_bones: 0.68, ...tetra(2) },
+      { id: 'facial_nerve', label: 'Facial nerve', group: 'nerve', shown_at_start: true, certainty: 'solid', dice_this_ear: 0.66, dice_median_7_bones: 0.68, solid_triangle_count: 3, has_gaps: true, ...tetra(2) },
       { id: 'chorda_tympani', label: 'Chorda tympani', group: 'nerve', shown_at_start: true, certainty: 'less_certain', dice_this_ear: 0.53, dice_median_7_bones: 0.4, ...tetra(-3) },
     ],
   };
@@ -34,6 +34,7 @@ describe('example ears (the surrounding-anatomy preview’s files)', () => {
     const [nerve, chorda] = ear.structures;
     assert.deepEqual([nerve.id, nerve.group, nerve.shownAtStart, nerve.lessCertain, chorda.lessCertain], ['facial_nerve', 'nerve', true, false, true]);
     assert.deepEqual(nerve.overlap, { thisEar: 0.66, median: 0.68 });
+    assert.deepEqual([nerve.solidTriangles, nerve.hasGaps, chorda.solidTriangles, chorda.hasGaps], [3, true, 4, false], 'Without the fields, every triangle is solid and there are no gaps.');
     assert.ok(nerve.positions instanceof Float32Array && nerve.indices instanceof Uint32Array);
     assert.deepEqual([...nerve.positions.slice(0, 3)], [2, 0, 0]);
   });
@@ -58,6 +59,8 @@ describe('example ears (the surrounding-anatomy preview’s files)', () => {
     assert.match(reason(earFile(file => { (file.structures as Array<Record<string, unknown>>)[1].group = 'bone'; })) ?? '', /unknown group/);
     assert.match(reason(earFile(file => { (file.structures as Array<Record<string, unknown>>)[1].id = 'facial_nerve'; })) ?? '', /share an id/);
     assert.match(reason(earFile(file => { (file.cochlea as Record<string, unknown>).A_mm = -1; })) ?? '', /A is out of range/);
+    assert.match(reason(earFile(file => { (file.structures as Array<Record<string, unknown>>)[0].solid_triangle_count = 5; })) ?? '', /solid triangle count/);
+    assert.match(reason(earFile(file => { (file.structures as Array<Record<string, unknown>>)[0].has_gaps = 'yes'; })) ?? '', /gaps/);
   });
 
   it('gives a drill’s clearance as the distance less its radius, for the file’s drill or else 1.8 mm', () => {

@@ -1,9 +1,10 @@
 // The surrounding anatomy of an example ear in the 3D pane (research preview, not for clinical use): each outlined
-// structure as a matte mesh coloured by its kind, the planned facial recess line, and the points its two labels name.
-// Colour says the kind of structure and nothing else: ivory ossicles, one warm yellow for the nerves (the chorda a lighter
-// tint of it), a muted red artery, a muted blue sinus, a neutral translucent canal and drum, and the inner ear in the cast
-// of the inner-ear view. A less certain outline is hatched, whatever its kind. A mesh is built the first time it shows,
-// so the sinus and dura (over 100,000 triangles) costs nothing until it is switched on.
+// structure as a matte mesh coloured by its kind, the planned facial recess line with the drill's width at the level of
+// its two labels, and the points those labels name. Colour says the kind of structure and nothing else: ivory ossicles,
+// one warm yellow for the nerves (the chorda a lighter tint of it), a muted red artery, and translucent layers for the
+// sinus and dura (muted blue) and for the canal and drum (neutral); the inner ear keeps the inner-ear view's cast. A less
+// certain outline is hatched, whatever its kind, and so are a structure's stray pieces. A structure is built the first
+// time it shows.
 import * as THREE from 'three';
 import type { Vec3 } from '../model';
 import type { ExampleEar, Structure } from './exampleEar';
@@ -21,9 +22,9 @@ export function anatomyPalette(read: (token: string) => string): AnatomyPalette 
   const colour = (token: string) => { const value = read(token).trim(); return /^#[0-9a-f]{6}$/i.test(value) ? Number.parseInt(value.slice(1), 16) : 0x9ba1ab; };
   return Object.fromEntries(Object.entries(PALETTE_TOKENS).map(([key, token]) => [key, colour(token)])) as unknown as AnatomyPalette;
 }
-/** How much of what lies behind the canal and the drum shows through them. */
+/** How much of what lies behind a layer (the sinus and dura, the canal, the drum) shows through it. */
 const TRANSLUCENT_OPACITY = 0.3;
-/** The hatch of a less certain outline: every third diagonal line of device pixels left out. */
+/** The hatch: every third diagonal line of device pixels left out. */
 const HATCH = 'if (mod(gl_FragCoord.x + gl_FragCoord.y, 6.0) < 2.0) discard;';
 
 /** A structure's kind, which alone sets its colour: the cast for the inner ear, or a palette entry. */
@@ -38,10 +39,11 @@ export function structureKind(structure: Structure): StructureKind {
     case 'canal': case 'membrane': return 'neutral';
   }
 }
-/** How a structure is drawn: its kind's colour, translucent for the canal and the drum, hatched when less certain. */
+/** How a structure is drawn: its kind's colour; a translucent layer for the sinus, the canal and the drum; hatched when
+ * its outline is less certain (its stray pieces are hatched in any case). */
 export function structureLook(structure: Structure, palette: AnatomyPalette): { colour: number | 'cast'; translucent: boolean; hatched: boolean } {
   const kind = structureKind(structure);
-  return { colour: kind === 'cast' ? 'cast' : palette[kind], translucent: kind === 'neutral', hatched: structure.lessCertain };
+  return { colour: kind === 'cast' ? 'cast' : palette[kind], translucent: kind === 'neutral' || kind === 'vein', hatched: structure.lessCertain };
 }
 
 /** The two neighbours the recess line's labels name. */
@@ -54,65 +56,78 @@ export interface AnatomyDrawing {
   setRecess: (shown: boolean) => void;
   /** Where each recess label goes: the labelled structure's point nearest the line, as the file gives it, mm. */
   recessAnchors: Array<{ neighbour: RecessLabel; at: Vec3 }>;
-  /** The box holding the structures named; null when none of them has one. */
-  bounds: (ids: Iterable<string>) => { low: Vec3; high: Vec3 } | null;
+  /** Every vertex of the structures named, for framing what shows. */
+  positionsOf: (ids: Iterable<string>) => Float32Array[];
   /** Whether a structure shows now. */
   isShown: (id: string) => boolean;
-  /** What hides what lies behind it: the solid meshes showing now, all but `except`. */
+  /** What hides what lies behind it: the solid meshes showing now, all but `except`'s. */
   occluders: (except?: string) => THREE.Object3D[];
   dispose: () => void;
 }
 
 /** The drawing of one example ear. */
 export function anatomyDrawing(ear: ExampleEar, palette: AnatomyPalette): AnatomyDrawing {
-  const group = new THREE.Group(), owned: Array<{ dispose: () => void }> = [], meshes = new Map<string, THREE.Mesh>();
+  const group = new THREE.Group(), owned: Array<{ dispose: () => void }> = [];
+  const built = new Map<string, { holder: THREE.Group; parts: THREE.Mesh[]; translucent: boolean }>();
   const keep = <T extends { dispose: () => void }>(item: T): T => { owned.push(item); return item; };
-  const boxes = new Map(ear.structures.map(item => {
-    const low: Vec3 = [Infinity, Infinity, Infinity], high: Vec3 = [-Infinity, -Infinity, -Infinity];
-    for (let at = 0; at < item.positions.length; at += 3) for (let axis = 0; axis < 3; axis++) {
-      low[axis] = Math.min(low[axis], item.positions[at + axis]); high[axis] = Math.max(high[axis], item.positions[at + axis]);
-    }
-    return [item.id, { low, high }];
-  }));
 
-  function material(item: Structure): THREE.Material {
+  function material(item: Structure, hatched: boolean): THREE.Material {
     const look = structureLook(item, palette);
     const made = look.colour === 'cast' ? castMaterial() : new THREE.MeshStandardMaterial({ color: look.colour, roughness: 0.85, metalness: 0, side: THREE.DoubleSide,
       ...(look.translucent ? { transparent: true, opacity: TRANSLUCENT_OPACITY, depthWrite: false } : {}) });
-    if (look.hatched) {
+    if (hatched) {
       made.onBeforeCompile = shader => { shader.fragmentShader = shader.fragmentShader.replace('void main() {', `void main() {\n\t${HATCH}`); };
       made.customProgramCacheKey = () => 'anatomy-hatched';
     }
     return keep(made);
   }
-  function build(item: Structure): THREE.Mesh {
-    const geometry = keep(new THREE.BufferGeometry());
-    geometry.setAttribute('position', new THREE.BufferAttribute(item.positions, 3));
-    geometry.setIndex(new THREE.BufferAttribute(item.indices, 1));
-    geometry.computeVertexNormals();
-    const mesh = new THREE.Mesh(geometry, material(item));
-    // Translucent surfaces draw after the solid ones, so the solid ones show through them.
-    mesh.renderOrder = structureLook(item, palette).translucent ? 2 : 0;
-    group.add(mesh);
-    meshes.set(item.id, mesh);
-    return mesh;
+  /** The structure's substantial pieces in its own style and its stray pieces hatched, sharing its vertices. */
+  function build(item: Structure) {
+    const holder = new THREE.Group(), parts: THREE.Mesh[] = [], positions = new THREE.BufferAttribute(item.positions, 3), look = structureLook(item, palette);
+    const cut = 3 * item.solidTriangles;
+    for (const [indices, hatched] of [[item.indices.subarray(0, cut), look.hatched], [item.indices.subarray(cut), true]] as const) {
+      if (!indices.length) continue;
+      const geometry = keep(new THREE.BufferGeometry());
+      geometry.setAttribute('position', positions);
+      geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+      geometry.computeVertexNormals();
+      const mesh = new THREE.Mesh(geometry, material(item, hatched));
+      // A layer draws after the solid structures, so they show through it.
+      mesh.renderOrder = look.translucent ? 2 : 0;
+      holder.add(mesh); parts.push(mesh);
+    }
+    group.add(holder);
+    const entry = { holder, parts, translucent: look.translucent };
+    built.set(item.id, entry);
+    return entry;
   }
 
   let recessLine: THREE.Mesh | null = null;
   const recessAnchors: AnatomyDrawing['recessAnchors'] = [];
   if (ear.recess) {
-    const { entry, target } = ear.recess;
-    // A round end at each point, so the line shows as a dot seen down its own length; only its outer faces, so a camera
-    // on the line (the round window view) sees past it.
-    const lineMaterial = keep(new THREE.MeshBasicMaterial({ color: palette.line })), end = keep(new THREE.SphereGeometry(0.06, 12, 8));
+    const { entry, target, closest, distances } = ear.recess;
+    // A round end at the target, so the line shows as a dot seen down its own length; none at the entry, where the
+    // round window view's camera stands close behind; only the tube's outer faces, so a camera on the line sees past it.
+    const lineMaterial = keep(new THREE.MeshBasicMaterial({ color: palette.line }));
     recessLine = new THREE.Mesh(keep(tubeGeometry([entry, target], 0.04, undefined, 8)), lineMaterial);
-    for (const at of [entry, target]) { const cap = new THREE.Mesh(end, lineMaterial); cap.position.set(...at); recessLine.add(cap); }
+    const cap = new THREE.Mesh(keep(new THREE.SphereGeometry(0.06, 12, 8)), lineMaterial);
+    cap.position.set(...target); recessLine.add(cap);
+    for (const neighbour of RECESS_LABELS) {
+      const pair = closest[neighbour];
+      if (pair && distances[neighbour] !== undefined) recessAnchors.push({ neighbour, at: pair.onStructure });
+    }
+    // The drill's own width, faint, square to the line at the level of the two labels: what is left between its edge
+    // and each structure is the clearance the labels give.
+    const levels = RECESS_LABELS.flatMap(neighbour => { const pair = closest[neighbour]; return pair ? [pair.onLine] : []; });
+    if (levels.length) {
+      const level = [0, 1, 2].map(axis => levels.reduce((sum, at) => sum + at[axis], 0) / levels.length) as Vec3;
+      const ring = new THREE.Mesh(keep(new THREE.TorusGeometry(ear.recess.drillMm / 2, 0.025, 8, 64)),
+        keep(new THREE.MeshBasicMaterial({ color: palette.line, transparent: true, opacity: 0.45, depthWrite: false })));
+      ring.position.set(...level); ring.lookAt(new THREE.Vector3(...entry));
+      recessLine.add(ring);
+    }
     recessLine.visible = false;
     group.add(recessLine);
-    for (const neighbour of RECESS_LABELS) {
-      const pair = ear.recess.closest[neighbour];
-      if (pair && ear.recess.distances[neighbour] !== undefined) recessAnchors.push({ neighbour, at: pair.onStructure });
-    }
   }
 
   return {
@@ -120,20 +135,13 @@ export function anatomyDrawing(ear: ExampleEar, palette: AnatomyPalette): Anatom
     setShown(id, shown) {
       const item = ear.structures.find(entry => entry.id === id);
       if (!item) return;
-      const mesh = meshes.get(id) ?? (shown ? build(item) : null);
-      if (mesh) mesh.visible = shown;
+      const entry = built.get(id) ?? (shown ? build(item) : null);
+      if (entry) entry.holder.visible = shown;
     },
     setRecess(shown) { if (recessLine) recessLine.visible = shown; },
-    bounds(ids) {
-      const low: Vec3 = [Infinity, Infinity, Infinity], high: Vec3 = [-Infinity, -Infinity, -Infinity];
-      for (const id of ids) {
-        const box = boxes.get(id);
-        if (box) for (let axis = 0; axis < 3; axis++) { low[axis] = Math.min(low[axis], box.low[axis]); high[axis] = Math.max(high[axis], box.high[axis]); }
-      }
-      return Number.isFinite(low[0]) ? { low, high } : null;
-    },
-    isShown: id => meshes.get(id)?.visible === true,
-    occluders: except => [...meshes].filter(([id, mesh]) => id !== except && mesh.visible && !mesh.material.transparent).map(([, mesh]) => mesh),
-    dispose() { for (const item of owned) item.dispose(); meshes.clear(); },
+    positionsOf: ids => [...ids].flatMap(id => { const item = ear.structures.find(entry => entry.id === id); return item ? [item.positions] : []; }),
+    isShown: id => built.get(id)?.holder.visible === true,
+    occluders: except => [...built].flatMap(([id, entry]) => id !== except && entry.holder.visible && !entry.translucent ? entry.parts : []),
+    dispose() { for (const item of owned) item.dispose(); built.clear(); },
   };
 }

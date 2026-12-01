@@ -7,7 +7,7 @@ import { errorMessage, LocalizedError } from '../i18n';
 import { useTranslation } from '../i18n/react';
 import type { MessageKey } from '../i18n';
 import type { Vec3 } from '../model';
-import { anatomyDrawing, anatomyPalette, structureKind } from '../ui/anatomyScene';
+import { anatomyDrawing, anatomyPalette, structureKind, type RecessLabel } from '../ui/anatomyScene';
 import { EAR_FOV_DEG, EAR_VIEWS, earView, type EarView } from '../ui/anatomyViews';
 import { blendViews, cameraPosition, ease, orbit, type CameraView } from '../ui/cameraView';
 import { ANATOMY_SECTIONS, clearance, earFileReason, EXAMPLE_EAR_SIDES, readExampleEar, type ExampleEar, type ExampleEarName, type RecessNeighbour, type Structure } from '../ui/exampleEar';
@@ -20,6 +20,8 @@ type Load = { phase: 'loading' } | { phase: 'failed'; message: string } | { phas
 interface Session { show: (id: string, shown: boolean) => void; recess: (shown: boolean) => void; goTo: (view: EarView) => void }
 /** A word on the scene: a recess neighbour's clearance, or the round window while its view is chosen. */
 interface SceneWord { key: RecessNeighbour | 'round_window'; x: number; y: number; below: boolean }
+/** How wide each word on the scene can run, px, in either language, for keeping words apart. */
+const WORD_WIDTH: Record<RecessLabel | 'round_window', number> = { facial_nerve: 170, chorda_tympani: 120, round_window: 140 };
 /** The pane's background, as the 3D view's ray march writes it. */
 const BACKGROUND_RGB = [0.025, 0.035, 0.045] as const;
 const VIEW_WORDS: Record<EarView, MessageKey> = { whole: 'anatomy.view.whole', recess: 'anatomy.view.recess', roundWindow: 'anatomy.view.roundWindow' };
@@ -86,7 +88,8 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
     // The scene starts with what the file shows at start, as the list does.
     let visible = new Set(ear.structures.filter(item => item.shownAtStart).map(item => item.id)), recessShown = false, chosen: EarView | null = 'whole';
     for (const id of visible) drawing.setShown(id, true);
-    const wholeOf = () => drawing.bounds(visible) ?? drawing.bounds(ear.structures.map(item => item.id)) ?? { low: [-20, -20, -20] as Vec3, high: [20, 20, 20] as Vec3 };
+    // What the whole view frames: every vertex of what shows, or of everything when nothing does.
+    const wholeOf = () => drawing.positionsOf(visible.size ? visible : ear.structures.map(item => item.id));
     const aspectOf = () => { const box = host.getBoundingClientRect(); return box.height > 0 ? box.width / box.height : 1.6; };
     let current: CameraView = earView(ear, 'whole', wholeOf(), aspectOf()), stopEase = () => {}, frame = 0, width = 0, height = 0, ratio = 0;
     const point = new THREE.Vector3(), right = new THREE.Vector3(), up = new THREE.Vector3(), ray = new THREE.Raycaster(), toward = new THREE.Vector3();
@@ -109,12 +112,17 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
       renderer.render(scene, camera);
       // The two recess words, at the labelled structures' points nearest the line: only while that structure shows and
       // no solid one stands in front of its point, and the second turned below its point if the two would touch.
-      const next: SceneWord[] = [];
-      // The round window, the view's own target (a reference point from the scan's outline): named, never hidden.
+      const next: SceneWord[] = [], boxes: Array<[number, number, number, number]> = [];
+      const free = (box: [number, number, number, number]) => !boxes.some(other => box[0] < other[2] && other[0] < box[2] && box[1] < other[3] && other[1] < box[3]);
+      // The round window, the view's own target (a reference point from the scan's outline): ringed and named, never hidden.
       const roundWindow = drawingEar.roundWindow;
       if (chosen === 'roundWindow' && roundWindow) {
         point.set(...roundWindow).project(camera);
-        if (point.z >= -1 && point.z <= 1) next.push({ key: 'round_window', x: Math.round((point.x + 1) * width / 2), y: Math.round((1 - point.y) * height / 2), below: false });
+        if (point.z >= -1 && point.z <= 1) {
+          const x = Math.round((point.x + 1) * width / 2), y = Math.round((1 - point.y) * height / 2);
+          next.push({ key: 'round_window', x, y, below: false });
+          boxes.push([x - 8, y - 12, x + 12 + WORD_WIDTH.round_window, y + 12]);
+        }
       }
       if (recessShown) for (const anchor of drawing.recessAnchors) {
         if (!drawing.isShown(anchor.neighbour)) continue;
@@ -124,9 +132,12 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
         if (ray.intersectObjects(drawing.occluders(anchor.neighbour), false).length) continue;
         point.project(camera);
         if (point.z < -1 || point.z > 1 || Math.abs(point.x) > 1 || Math.abs(point.y) > 1) continue;
-        const x = Math.round((point.x + 1) * width / 2), y = Math.round((1 - point.y) * height / 2);
-        const touches = next.some(word => Math.abs(word.x - x) < 150 && Math.abs(word.y - y) < 26);
-        next.push({ key: anchor.neighbour, x, y, below: touches });
+        // Above its point, else below it, wherever it covers no word placed before it.
+        const x = Math.round((point.x + 1) * width / 2), y = Math.round((1 - point.y) * height / 2), half = WORD_WIDTH[anchor.neighbour] / 2;
+        const above: [number, number, number, number] = [x - half, y - 30, x + half, y - 6], below: [number, number, number, number] = [x - half, y + 6, x + half, y + 30];
+        const under = !free(above) && free(below);
+        boxes.push(under ? below : above);
+        next.push({ key: anchor.neighbour, x, y, below: under });
       }
       setWords(previous => previous.length === next.length && previous.every((word, index) => word.key === next[index].key && word.x === next[index].x && word.y === next[index].y && word.below === next[index].below) ? previous : next);
     }
@@ -189,7 +200,7 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
   const choice = useElectrodeChoice();
   const sides = ear ? [{ side: ear.side, a: ear.cochlea.a, b: ear.cochlea.b }] : [];
   // These A and B come from a measurement whose error fit.py does not state, so the angles show without a range.
-  const { contacts, placed } = electrodeResults(choice, sides, null), notes = electrodeNotes(t, choice, placed, null);
+  const { contacts, placed } = electrodeResults(choice, sides, null), notes = electrodeNotes(t, choice, placed, null), rangeLine = t('electrode.rangeNone');
   /** A recess word: the neighbour and the clearance the file's drill leaves it. */
   const recessWord = (neighbour: RecessNeighbour) => {
     const line = ear?.recess, distance = line?.distances[neighbour];
@@ -213,8 +224,9 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
         {load.phase === 'loading' && <p className="anatomy-state" role="status">{t('anatomy.loading')}</p>}
         {load.phase === 'failed' && <p className="anatomy-state" role="alert">{load.message}</p>}
         {ear && <div className="v3d-canvas-hint">{t('view3d.orbitHint')}<div>{t(ear.oriented ? 'anatomy.oriented' : 'anatomy.unoriented')}</div></div>}
-        {words.map(word => <span key={word.key} className={word.below ? 'v3d-ear-label below' : 'v3d-ear-label'} style={{ left: word.x, top: word.y }}>
-          {word.key === 'round_window' ? t('anatomy.view.roundWindow') : recessWord(word.key)}</span>)}
+        {words.map(word => word.key === 'round_window'
+          ? <span key={word.key}><span className="anatomy-ring" style={{ left: word.x, top: word.y }} /><span className="v3d-ear-label beside" style={{ left: word.x, top: word.y }}>{t('anatomy.view.roundWindow')}</span></span>
+          : <span key={word.key} className={word.below ? 'v3d-ear-label below' : 'v3d-ear-label'} style={{ left: word.x, top: word.y }}>{recessWord(word.key)}</span>)}
       </div>
       {ear && <aside className="anatomy-panel" aria-label={t('anatomy.panel')}>
         <section>
@@ -234,7 +246,7 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
               <p className="anatomy-group-name">{t(SECTION_WORDS[section.key])}</p>
               {items.map(item => <label key={item.id} className="anatomy-row">
                 <span className="anatomy-swatch" data-kind={structureKind(item)} aria-hidden="true" />
-                <span className="anatomy-name">{structureName(item)}{item.lessCertain && <small>{t('anatomy.lessCertain')}</small>}</span>
+                <span className="anatomy-name">{structureName(item)}{item.lessCertain && <small>{t('anatomy.lessCertain')}</small>}{item.hasGaps && <small>{t('anatomy.hasGaps')}</small>}</span>
                 <input type="checkbox" role="switch" checked={shown.has(item.id)} onChange={event => toggle(item.id, event.target.checked)} />
               </label>)}
             </div>;
@@ -251,7 +263,11 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
         </section>
         <section className="cochlea-readout">
           <ElectrodeTable choice={choice} sides={sides} contacts={contacts} placed={placed} notes={notes} inputs={null} />
-          {choice.array?.estimate.available && notes.map(note => <p key={note} className="field-help">{note}</p>)}
+          {/* One line under the table; the other cautions wait in Details. */}
+          {choice.array?.estimate.available && <>
+            <p className="field-help">{rangeLine}</p>
+            <details className="anatomy-details"><summary>{t('anatomy.details')}</summary>{notes.filter(note => note !== rangeLine).map(note => <p key={note} className="field-help">{note}</p>)}</details>
+          </>}
         </section>
         <details className="anatomy-about">
           <summary>{t('anatomy.about')}</summary>

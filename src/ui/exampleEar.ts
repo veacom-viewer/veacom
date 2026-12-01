@@ -31,6 +31,10 @@ export interface Structure {
   /** Overlap of this outline with an expert's, 0 to 1, on this ear and as the median over seven bones; null if absent. */
   overlap: { thisEar: number | null; median: number | null };
   positions: Float32Array; indices: Uint32Array;
+  /** The first this-many triangles are the substantial pieces; the rest are stray bits, drawn hatched. */
+  solidTriangles: number;
+  /** Two or more substantial pieces: the outline was not found everywhere between them. */
+  hasGaps: boolean;
 }
 export interface RecessLine {
   target: Vec3; entry: Vec3;
@@ -91,8 +95,12 @@ function structure(value: unknown, index: number, matrix: number[][] | null): St
   }
   const indices = new Uint32Array(triangles.length);
   triangles.forEach((entry, at) => { indices[at] = Number.isInteger(entry) && (entry as number) >= 0 && (entry as number) < count ? entry as number : fail(`${id} has a triangle outside its vertices`); });
+  const solid = value.solid_triangle_count ?? triangles.length / 3;
+  if (!Number.isInteger(solid) || (solid as number) < 0 || (solid as number) > triangles.length / 3) fail(`${id} has a solid triangle count outside its triangles`);
+  if (value.has_gaps !== undefined && typeof value.has_gaps !== 'boolean') fail(`${id} does not say plainly whether it has gaps`);
   return { id, label, group, shownAtStart: value.shown_at_start === true, lessCertain: value.certainty === 'less_certain',
-    overlap: { thisEar: optionalScore(value.dice_this_ear), median: optionalScore(value.dice_median_7_bones) }, positions, indices };
+    overlap: { thisEar: optionalScore(value.dice_this_ear), median: optionalScore(value.dice_median_7_bones) }, positions, indices,
+    solidTriangles: solid as number, hasGaps: value.has_gaps === true };
 }
 
 /** The example ear `name` from its file's bytes; throws with the reason when the file is not one. */

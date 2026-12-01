@@ -620,12 +620,15 @@ button.import-place:hover { background: var(--bg-hover); color: var(--text-stron
 .anatomy-swatch[data-kind="neutral"] { background: var(--anatomy-neutral); opacity: .55; }
 .anatomy-swatch[data-kind="line"] { height: 2px; background: var(--anatomy-line); }
 .anatomy-panel .cochlea-readout { padding: 0; border-top: 0; }
-.anatomy-about summary { color: var(--text-secondary); font-weight: 500; cursor: pointer; }
 .anatomy-about table { width: 100%; margin-top: var(--space-2); border-collapse: collapse; font-size: var(--text-xs); }
 .anatomy-about th { padding: 3px 0; color: var(--text-secondary); font-weight: 500; text-align: left; }
 .anatomy-about td { padding: 3px 0; color: var(--text-strong); font-variant-numeric: tabular-nums; text-align: right; }
 .anatomy-about th[scope="col"] + th[scope="col"] { text-align: right; }
 .v3d-ear-label.below { transform: translate(-50%, 30%); }
+.v3d-ear-label.beside { transform: translate(12px, -50%); }
+/* The round window's mark in its view: a small ring at the point, its word beside it. */
+.anatomy-ring { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; pointer-events: none; border: 2px solid var(--anatomy-line); border-radius: 50%; }
+.anatomy-details summary, .anatomy-about summary { color: var(--text-secondary); font-weight: 500; cursor: pointer; }
 .anatomy-about tr + tr { border-top: 1px solid var(--line-subtle); }
 .research-examples { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
 @media (max-width: 960px) {

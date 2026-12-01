@@ -207,22 +207,31 @@ outlined. The files carry no scan, so their pane draws meshes only, under "Resea
   A list beside the scene switches each structure, grouped as Inner ear, Nerves, Ossicles, Vessels, and Canal and drum.
   A mesh is built the first time it shows, so the sinus and dura costs nothing until then.
 - **Colour** says the kind of structure and nothing else, from the `--anatomy-*` tokens in `src/theme.css`: the inner
-  ear in the inner-ear view's cast, ivory ossicles, one yellow for the nerves (the chorda a lighter tint), a muted red
-  artery, a muted blue sinus and dura, and a neutral translucent canal and drum. A less certain outline (a median overlap
-  with experts' outlines under 0.65 over seven bones) is hatched. Hatching is the one mark for all four such structures,
-  because lighter tints and translucency already belong to kinds.
-- **Facial recess line (preview).** The file's planned line for a 1.8 mm drill, aimed at the round window. At the
-  file's closest points, two words give the facial nerve's and the chorda's clearance: the distance less the drill's
-  radius. The distances run to the drawn surfaces; nothing checks them against the true nerve, and no verdict is shown.
-- **Views.** Whole looks from the side of the head, head up. Facial recess looks down the line from behind its entry.
-  Round window looks close up along the line and names the round window, a reference point from the scan's own outline.
+  ear in the inner-ear view's cast, ivory ossicles, one yellow for the nerves (the chorda a lighter tint), and a muted
+  red artery. The sinus and dura (tinted muted blue), the canal and the drum are translucent layers, so they bury
+  nothing. A less certain outline (a median overlap with experts' outlines under 0.65 over seven bones) is hatched.
+  Hatching is the one mark for all four such structures, because lighter tints and translucency already belong to kinds.
+- **Pieces.** The model returns some structures in pieces. The file's `solid_triangle_count` first triangles are the
+  substantial pieces, drawn in the structure's style; the stray pieces after them are hatched, whatever the structure's
+  certainty. Where the file says `has_gaps` (two or more substantial pieces), the list says "has gaps" beside the name.
+  Nothing is joined and nothing is hidden.
+- **Facial recess line (preview).** The file's planned line for a 1.8 mm drill, aimed at the round window, with a faint
+  ring of the drill's own width square to it at the level of the two labels. At the file's closest points, two words
+  give the facial nerve's and the chorda's clearance: the distance less the drill's radius, so it also reads by eye as
+  the gap between the ring and each nerve. The distances run to the drawn surfaces; nothing checks them against the true
+  nerve, and no verdict is shown.
+- **Views.** Whole looks from the side of the head, head up, and frames what shows with a small margin. Facial recess
+  looks down the line from behind its entry. Round window looks along the line at the round window, about 12 mm across,
+  and marks it with a ring and its name: a reference point from the scan's own outline.
   Head up and the sides come from the file's rotation, which the research repository estimated from the anatomy (the
   scans lie in their grinding block's frame), so the pane says "Orientation estimated" and gives no angle from it. A move
   eases over 150 ms, at once when the system asks for reduced motion; the inner-ear view's "Down the axis" now eases the
   same way (`src/ui/cameraView.ts`).
-- **Numbers.** A, B and the first-turn length from the file, measured on that ear by the research repository's final
-  cochlea model, and the electrode table from that A and B. Its angles show without a range: fit.py states no error for
-  that model on these ears.
+- **Numbers.** A, B and the first-turn length from the file, and the electrode table from that A and B. Its angles show
+  without a range, with one line saying why: fit.py states no error for that model on these ears. Its other cautions wait
+  in a closed Details. The numbers were measured by the research repository's final cochlea model
+  (`phase3/openear_test.json`), whose locator weights are the `p2_H_*` head finder trained on CADS marks, which has an
+  open licence question. VEAcom shows the numbers only and runs no part of that model.
 - **About this preview** gives the scan's credit, each outline's overlap with experts' outlines (this ear, and the
   median over seven bones), and the rule for less certain.
 
