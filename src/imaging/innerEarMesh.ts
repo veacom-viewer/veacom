@@ -2,6 +2,7 @@
 // the outline field, its vertices shared along the grid edges (a welded mesh), then Taubin smoothing that never moves a
 // vertex farther than a set distance. A port of cochlea-autoresearch view3d/lib/mesh.py, which follows volume3d.ts's
 // cube and tetrahedra so the two triangulate alike; tests/innerEarMesh.test.ts checks it against mesh.py's vectors.
+import { invertAffine } from './innerEar';
 import { CUBE, TETRAHEDRA } from './volume3d';
 
 /** A closed surface in patient mm: positions xyz interleaved, triangles counter-clockwise seen from outside. */
@@ -191,4 +192,49 @@ export function closedManifold(indices: Uint32Array): boolean {
     }
   }
   return [...undirected.values()].every(count => count === 2);
+}
+
+/** Shading normals from a field's own gradient at each point, pointing outward (towards lower values), as the research
+ * demo shades its inner ear (view3d/make_examples.py, field_normals). The field is padded by one zero voxel, its
+ * gradient taken by central differences, sampled trilinearly with the edges held, and turned into the world by the
+ * inverse affine's transpose. Shading only: the geometry stays the mesh's. `field` is C-ordered over `shape`. */
+export function fieldNormals(field: ArrayLike<number>, shape: readonly [number, number, number], affine: readonly (readonly number[])[], positions: ArrayLike<number>): Float32Array {
+  const [nx, ny, nz] = shape, px = nx + 2, py = ny + 2, pz = nz + 2, size = px * py * pz;
+  const padded = new Float32Array(size);
+  for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) for (let k = 0; k < nz; k++) padded[((i + 1) * py + j + 1) * pz + k + 1] = field[(i * ny + j) * nz + k];
+  // numpy.gradient: central differences inside, one-sided at the two faces of each axis.
+  const counts = [px, py, pz], strides = [py * pz, pz, 1], gradient = [new Float32Array(size), new Float32Array(size), new Float32Array(size)];
+  for (let i = 0; i < px; i++) for (let j = 0; j < py; j++) for (let k = 0; k < pz; k++) {
+    const at = (i * py + j) * pz + k, place = [i, j, k];
+    for (let axis = 0; axis < 3; axis++) {
+      const step = strides[axis], here = place[axis], last = counts[axis] - 1;
+      gradient[axis][at] = here === 0 ? padded[at + step] - padded[at] : here === last ? padded[at] - padded[at - step] : (padded[at + step] - padded[at - step]) / 2;
+    }
+  }
+  const inverse = invertAffine(affine.map(row => [...row])), normals = new Float32Array(positions.length);
+  /** One gradient component at a padded index, trilinearly, beyond the edges as at them (map_coordinates' "nearest"). */
+  const sample = (values: Float32Array, index: readonly number[]) => {
+    const low = index.map((value, axis) => Math.floor(Math.min(Math.max(value, 0), counts[axis] - 1)));
+    const fraction = index.map((value, axis) => Math.min(Math.max(value, 0), counts[axis] - 1) - low[axis]);
+    let total = 0;
+    for (let corner = 0; corner < 8; corner++) {
+      let weight = 1, at = 0;
+      for (let axis = 0; axis < 3; axis++) {
+        const up = (corner >> axis) & 1, place = Math.min(low[axis] + up, counts[axis] - 1);
+        weight *= up ? fraction[axis] : 1 - fraction[axis];
+        at += place * strides[axis];
+      }
+      if (weight) total += weight * values[at];
+    }
+    return total;
+  };
+  for (let vertex = 0; vertex < positions.length; vertex += 3) {
+    const point = [positions[vertex], positions[vertex + 1], positions[vertex + 2]];
+    const index = [0, 1, 2].map(row => inverse[row][0] * point[0] + inverse[row][1] * point[1] + inverse[row][2] * point[2] + inverse[row][3] + 1);
+    const inIndex = [0, 1, 2].map(axis => sample(gradient[axis], index));
+    const world = [0, 1, 2].map(column => inIndex[0] * inverse[0][column] + inIndex[1] * inverse[1][column] + inIndex[2] * inverse[2][column]);
+    const length = Math.max(Math.hypot(world[0], world[1], world[2]), 1e-9);
+    normals.set([-world[0] / length, -world[1] / length, -world[2] / length], vertex);
+  }
+  return normals;
 }

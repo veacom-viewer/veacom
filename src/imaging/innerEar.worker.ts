@@ -6,8 +6,8 @@ import * as ort from 'onnxruntime-web/wasm';
 import runtimeScript from 'onnxruntime-web/ort-wasm-simd-threaded.mjs?url';
 import runtimeBinary from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 import { ownScript } from '../web/trusted-types';
-import { LOCATOR, MEASURER, cOrder, locatorInput, measurerInput, peak, toWorld, upsample, type Affine, type Grid, type Vec3 } from './innerEar';
-import { closedManifold, marchingTetrahedra, surfaceVolume, taubin } from './innerEarMesh';
+import { LOCATOR, MEASURER, averageDown, cOrder, locatorInput, measurerInput, peak, toWorld, upsample, type Affine, type Grid, type Vec3 } from './innerEar';
+import { closedManifold, fieldNormals, marchingTetrahedra, surfaceVolume, taubin } from './innerEarMesh';
 
 /** Smoothing never moves a surface vertex farther than this from the outline's 0.5 level, mm (view3d/lib/mesh.py). */
 export const SMOOTH_CLAMP_MM = 0.1;
@@ -21,8 +21,8 @@ export interface InnerEarOutput {
   /** The outline: the 0.5 level of the summed shares on a 0.1 mm grid, one byte a voxel, C-ordered. The engine measures it. */
   mask: Uint8Array; maskVoxels: number; shape: Vec3; affine: Affine;
   /** The outline's surface in patient mm, faces outward, Taubin-smoothed within SMOOTH_CLAMP_MM; `closed` when every
-   * edge joins two triangles (2-manifold, no holes). */
-  surface: { positions: Float32Array; indices: Uint32Array; volumeMm3: number; closed: boolean };
+   * edge joins two triangles (2-manifold, no holes). `normals` shade it smooth (fieldNormals); they move no vertex. */
+  surface: { positions: Float32Array; normals: Float32Array; indices: Uint32Array; volumeMm3: number; closed: boolean };
   /** The measurer's 96³ grid of 0.2 mm about the cochlea the locator found: what the outline can reach. */
   cropAffine: Affine;
   roundWindow: Vec3; apex: Vec3; centre: Vec3;
@@ -112,11 +112,15 @@ async function handle(request: InnerEarRequest, step: (name: InnerEarStep) => vo
   for (let index = 0; index < mask.length; index++) if (outline.field[index] >= 0.5) { mask[index] = 1; maskVoxels++; }
   timings.outline = lap();
   // Its surface as view3d/lib/mesh.py makes it: marching tetrahedra at 0.5, closed at the grid's edge, then Taubin.
-  let surface: InnerEarOutput['surface'] = { positions: new Float32Array(0), indices: new Uint32Array(0), volumeMm3: 0, closed: false };
+  let surface: InnerEarOutput['surface'] = { positions: new Float32Array(0), normals: new Float32Array(0), indices: new Uint32Array(0), volumeMm3: 0, closed: false };
   if (maskVoxels) {
     const raw = marchingTetrahedra(outline.field, outline.shape, outline.affine, 0.5, 0);
     const smooth = taubin(raw, 0.5, 0.52, 20, SMOOTH_CLAMP_MM);
-    surface = { positions: Float32Array.from(smooth), indices: raw.indices, volumeMm3: surfaceVolume(smooth, raw.indices), closed: closedManifold(raw.indices) };
+    // Shading normals as the research demo makes them: the outline field's gradient on the measurer's own 0.2 mm grid
+    // (view3d/make_round1.py display_mesh). The field already lies within 0..1, so the demo's clip changes nothing.
+    const coarse = averageDown(outline.field, outline.shape, outline.affine);
+    surface = { positions: Float32Array.from(smooth), normals: fieldNormals(coarse.field, coarse.shape, coarse.affine, smooth), indices: raw.indices,
+      volumeMm3: surfaceVolume(smooth, raw.indices), closed: closedManifold(raw.indices) };
   }
   timings.surface = lap();
   // The round window is its heat-map's raw peak (no snapping), the apex only seeds the axis fit.
@@ -132,7 +136,7 @@ async function handle(request: InnerEarRequest, step: (name: InnerEarStep) => vo
 self.onmessage = ({ data }: MessageEvent<InnerEarRequest>) => {
   const step = (name: InnerEarStep) => self.postMessage({ id: data.id, step: name } satisfies InnerEarMessage);
   handle(data, step).then(reply => {
-    const transfer = reply.ok && reply.kind === 'run' ? [reply.output.mask.buffer, reply.output.surface.positions.buffer, reply.output.surface.indices.buffer] : [];
+    const transfer = reply.ok && reply.kind === 'run' ? [reply.output.mask.buffer, reply.output.surface.positions.buffer, reply.output.surface.normals.buffer, reply.output.surface.indices.buffer] : [];
     self.postMessage(reply, { transfer });
   }, (error: unknown) => self.postMessage({ id: data.id, ok: false, error: error instanceof Error ? error.message : String(error) } satisfies InnerEarMessage));
 };

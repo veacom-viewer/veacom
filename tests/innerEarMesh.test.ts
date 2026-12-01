@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import vectors from './fixtures/inner-ear-mesh-vectors.json';
-import { closedManifold, marchingTetrahedra, surfaceVolume, taubin } from '../src/imaging/innerEarMesh';
+import normalVectors from './fixtures/inner-ear-normal-vectors.json';
+import { closedManifold, fieldNormals, marchingTetrahedra, surfaceVolume, taubin } from '../src/imaging/innerEarMesh';
 
 // mesh_vectors.json from cochlea-autoresearch view3d (make_handover_vectors.py), shipped unchanged: mesh.py's marching
 // tetrahedra and Taubin smoothing on a 14³ ellipsoid field with one mirrored axis.
@@ -41,5 +42,15 @@ describe('inner ear surface (mesh.py port)', () => {
     const empty = marchingTetrahedra(new Float32Array(27), [3, 3, 3], vectors.affine);
     assert.equal(empty.indices.length, 0);
     assert.throws(() => marchingTetrahedra(new Float32Array(26), [3, 3, 3], vectors.affine), /does not fill/);
+  });
+});
+
+// inner-ear-normal-vectors.json: view3d/make_examples.py field_normals, before its int8 rounding, on a synthetic ellipsoid
+// field over an oblique, mirrored grid, at 24 points inside and beyond it (made locally with the research function).
+describe('shading normals (view3d/make_examples.py field_normals)', () => {
+  it('match the research function, edges held, mirrored grid turned right', () => {
+    const shape: [number, number, number] = [normalVectors.shape[0], normalVectors.shape[1], normalVectors.shape[2]];
+    const normals = fieldNormals(normalVectors.field, shape, normalVectors.affine, normalVectors.points.flat());
+    normalVectors.normals.forEach((wanted, point) => wanted.forEach((value, axis) => assert.ok(Math.abs(normals[3 * point + axis] - value) < 1e-5, `point ${point} axis ${axis}: ${normals[3 * point + axis]}, not ${value}`)));
   });
 });

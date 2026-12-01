@@ -160,10 +160,18 @@ panel's electrode table, from these A and B, as in the checklist and the example
 range: the spread fit.py states for "A and B from the research model" is phase 2's arm S, not f0s0, so no error is
 stated for this model. These A and B are the model's and stay apart from the reader's in the checklist.
 
-**The panel** holds A, B and the first turn, the legend, a Bone switch (the bone dimmed behind the meshes, or none), the
-electrode table with one line under it and its other cautions in a closed Details, and, closed, what the model searched
-and how long it took. "Down the axis" joins the 3D view's Front, Side and Top while the inner ear shows. The surface is
-glass, so the wall inside it always shows.
+**The panel** holds A, B and the first turn, the legend, a See-through switch, a Bone switch (the bone dimmed behind the
+meshes, or none), the electrode table with one line under it and its other cautions in a closed Details, and, closed,
+what the model searched and how long it took. "Down the axis" joins the 3D view's Front, Side and Top while the inner ear
+shows.
+
+**The surface** is the research demo's cast by default: matte ivory and opaque, the material of the example ears' inner
+ear. A and B lie inside it, so their words go with it; the round window and the wall's angles stay, as on the demo's
+cast. See-through turns it to glass, through which the axis, A and B and the wall show with all their words. Either way
+it is shaded as the demo shades it: by the outline field's own gradient, on the measurer's 0.2 mm grid, at each vertex
+(`fieldNormals`, a port of `field_normals` with its vectors). That is shading only. The mesh is still the 0.1 mm one
+that the volume comes from. The demo also draws a coarser, smoother display mesh (0.2 mm grid, 60 Taubin passes),
+baked shadows and a physical material. None of these is ported, so the outline's edge can still show the 0.1 mm grid.
 
 **When it fails.** As the research code's failure rule says: no outline, a measurement that raises, or no A, B or
 first-turn length. The panel gives the reason. The locator looks only within 25.6 mm of the middle, so on a CT of both

@@ -1286,6 +1286,7 @@ export const tr: Record<keyof typeof en, string> = {
   'innerEar.firstTurnNote': 'Klinik BT’de yalnızca ilk tur ölçülür. 360° ötesi tahmindir.',
   'innerEar.legendWall': 'Açıya göre dış duvar, ölçülen',
   'innerEar.legendBeyond': '360° ötesi duvar, tahmin',
+  'innerEar.glass': 'Saydam yüzey',
   'innerEar.bone': 'Kemik',
   'innerEar.downAxis': 'Eksen boyunca',
   'innerEar.window': 'Model, kırpılan bölgenin ortasında {search} mm’lik bir küpte arar ve kokleanın çevresinde {outline} mm’lik bir küpün konturunu çizer. Kanallar bu sınırda düz kesilir.',

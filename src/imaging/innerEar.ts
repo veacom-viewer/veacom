@@ -148,6 +148,22 @@ export function upsample(field: ArrayLike<number>, shape: Vec3, affine: Affine, 
   return { field: values, shape: out, affine: nestedAffine(affine, k) };
 }
 
+/** The mean of each k × k × k block of a C-ordered field, with the affine of the blocks' centres, (k − 1) / 2 voxels in
+ * (view3d/make_round1.py average_down). It takes an upsampled outline back to the grid it was upsampled from, affine and
+ * all; the values come back slightly blurred. A trailing part shorter than k is left out. */
+export function averageDown(field: ArrayLike<number>, shape: Vec3, affine: Affine, k = UP): { field: Float32Array; shape: Vec3; affine: Affine } {
+  const out = shape.map(n => Math.floor(n / k)) as Vec3, strides = cOrder(shape), values = new Float32Array(out[0] * out[1] * out[2]);
+  let flat = 0;
+  for (let i = 0; i < out[0]; i++) for (let j = 0; j < out[1]; j++) for (let l = 0; l < out[2]; l++) {
+    let total = 0;
+    for (let a = 0; a < k; a++) for (let b = 0; b < k; b++) for (let c = 0; c < k; c++) total += field[(i * k + a) * strides[0] + (j * k + b) * strides[1] + l * k + c];
+    values[flat++] = total / k ** 3;
+  }
+  const shift = (k - 1) / 2;
+  return { field: values, shape: out, affine: [...[0, 1, 2].map(row => [affine[row][0] * k, affine[row][1] * k, affine[row][2] * k,
+    affine[row][3] + shift * (affine[row][0] + affine[row][1] + affine[row][2])]), [0, 0, 0, 1]] };
+}
+
 /** A CT volume's voxel-to-world affine (series.direction's columns are the i, j, k directions in patient mm). */
 export function volumeAffine(volume: Volume): Affine {
   const { direction, spacing, origin } = volume.series;

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import vectors from './fixtures/inner-ear-preprocess-vectors.json';
-import { cOrder, locatorInput, measurerInput, modelBlock, peak, toWorld, upsample, volumeAffine, type Grid, type Vec3 } from '../src/imaging/innerEar';
+import { averageDown, cOrder, locatorInput, measurerInput, modelBlock, peak, toWorld, upsample, volumeAffine, type Grid, type Vec3 } from '../src/imaging/innerEar';
 import type { Series, Volume } from '../src/model';
 
 // Written by the research repository's own functions (sim.locator_input, sim.crop_to_working, t1_post.peak,
@@ -94,5 +94,17 @@ describe('inner ear model inputs and outputs (sim.py and t1_post.py port)', () =
     assert.deepEqual(out.shape, [10, 8, 12]);
     closeAffine(out.affine, vectors.upsample.out_affine);
     vectors.upsample.out.forEach((value, index) => assert.ok(Math.abs(out.field[index] - value) < 1e-6, `upsampled ${index}`));
+  });
+
+  it('averages blocks back to the grid the outline was upsampled from', () => {
+    // 4 × 2 × 3 holding its flat index: the 2 × 2 × 2 blocks are cells 0, 1, 3, 4, 6, 7, 9, 10 and 12, 13, 15, 16, 18,
+    // 19, 21, 22; the third column of k is cut.
+    const down = averageDown(Float32Array.from({ length: 24 }, (_, index) => index), [4, 2, 3], [[0, 0, 0.5, 10], [0.4, 0, 0, -3], [0, -0.3, 0, 7], [0, 0, 0, 1]], 2);
+    assert.deepEqual(down.shape, [2, 1, 1]);
+    assert.deepEqual([...down.field], [5, 17]);
+    closeAffine(down.affine, [[0, 0, 1, 10.25], [0.8, 0, 0, -2.8], [0, -0.6, 0, 6.85], [0, 0, 0, 1]]);
+    // Upsampled and averaged back, the affine is the one it started from.
+    const affine = vectors.upsample.affine, us = vectors.upsample.shape as Vec3, up = upsample(new Float32Array(us[0] * us[1] * us[2]), us, affine, 2);
+    closeAffine(averageDown(up.field, up.shape, up.affine, 2).affine, affine);
   });
 });

@@ -1,8 +1,8 @@
 // The 3D view's inner-ear panel (research, not for clinical use), beside the scene: A, B and the first turn's length
-// measured on the outline found in this CT, the drawing's legend, the bone switch, and the electrode table from that A
-// and B. Its angles carry no range: fit.py states no error for the model that drew this outline. What the model searched
-// and how long it took wait in a closed section. These A and B are the model's and stay apart from the reader's in the
-// temporal-bone checklist.
+// measured on the outline found in this CT, the drawing's legend, the glass and bone switches, and the electrode table
+// from that A and B. Its angles carry no range: fit.py states no error for the model that drew this outline. What the
+// model searched and how long it took wait in a closed section. These A and B are the model's and stay apart from the
+// reader's in the temporal-bone checklist.
 import { useTranslation } from '../i18n/react';
 import { OUTLINE_MM, SEARCH_MM, type InnerEarResult } from '../ui/innerEar3d';
 import { ANGLE_STOPS } from '../ui/innerEarScene';
@@ -11,7 +11,9 @@ import { ElectrodeTable, electrodeNotes, electrodeResults, useElectrodeChoice, t
 const css = (colour: number) => `#${colour.toString(16).padStart(6, '0')}`;
 const WALL_GRADIENT = `linear-gradient(90deg, ${ANGLE_STOPS.map(([degrees, colour]) => `${css(colour)} ${degrees / 3.6}%`).join(', ')})`;
 
-export function InnerEarPanel({ result, boneShown, onBone }: { result: InnerEarResult; boneShown: boolean; onBone: (shown: boolean) => void }) {
+export function InnerEarPanel({ result, boneShown, onBone, glass, onGlass }: {
+  result: InnerEarResult; boneShown: boolean; onBone: (shown: boolean) => void; glass: boolean; onGlass: (glass: boolean) => void;
+}) {
   const { t } = useTranslation();
   const { measures } = result.scene;
   const choice = useElectrodeChoice();
@@ -34,6 +36,10 @@ export function InnerEarPanel({ result, boneShown, onBone }: { result: InnerEarR
         <li><span className="v3d-swatch-wall" style={{ background: WALL_GRADIENT }} />{t('innerEar.legendWall')}</li>
         <li><span className="v3d-swatch-dots" />{t('innerEar.legendBeyond')}</li>
       </ul>
+      <label className="anatomy-row">
+        <span className="anatomy-name">{t('innerEar.glass')}</span>
+        <input type="checkbox" role="switch" checked={glass} onChange={event => onGlass(event.target.checked)} />
+      </label>
       <label className="anatomy-row">
         <span className="anatomy-name">{t('innerEar.bone')}</span>
         <input type="checkbox" role="switch" checked={boneShown} onChange={event => onBone(event.target.checked)} />

@@ -2,6 +2,8 @@
 // draws it (cochlea-autoresearch view3d/demo/index.html): the model's surface, the axis, the round window, A and B, the
 // first turn's outer wall coloured by angle, and the wall past 360° dotted as an estimate. Solid means measured on this
 // scan's model outline; dotted in the estimate colour means estimated. Where an electrode lands is the panel's table.
+// The surface is the demo's cast, matte and opaque and shaded by the outline field's own gradient, or glass, through
+// which the lines and the wall inside it show.
 // Everything is in patient mm; the caller places the group where the renderer's world is (VolumeView: minus its centre).
 import * as THREE from 'three';
 import type { CochleaScene } from '../imaging/cochleaScene';
@@ -13,8 +15,8 @@ export const ESTIMATE_COLOUR = 0xf0c674;
 /** The wall's colour by angle from the round window, 0 to 360° (the demo's legend). */
 export const ANGLE_STOPS: ReadonlyArray<readonly [number, number]> = [[0, 0x4dd0e1], [90, 0x9ccc65], [180, 0xffd54f], [270, 0xff8a65], [360, 0xf06292]];
 const SURFACE_COLOUR = 0xf1e8d8, AXIS_COLOUR = 0x8fb4d9, ROUND_WINDOW_COLOUR = 0xff5a5f;
-/** The surface as glass, so the wall inside it shows. */
-const GLASS_OPACITY = 0.35;
+/** The surface's opacity as glass, the second look, so the wall inside it shows. */
+export const GLASS_OPACITY = 0.35;
 /** A dot of the estimated wall every this many degrees past 360°. */
 const DOT_STEP_DEG = 6;
 /** The wall's angles written beside it. */
@@ -87,11 +89,13 @@ export interface InnerEarAnchors { roundWindow: Vec3; A: Vec3 | null; B: Vec3 | 
 export interface InnerEarDrawing {
   group: THREE.Group;
   anchors: InnerEarAnchors;
+  /** The surface as glass, or as the cast (opaque), which it is drawn as first. */
+  setGlass: (glass: boolean) => void;
   dispose: () => void;
 }
 
-/** The drawing of one model run: the surface and the scene measured on its outline. */
-export function innerEarDrawing(surface: { positions: Float32Array; indices: Uint32Array }, scene: CochleaScene): InnerEarDrawing {
+/** The drawing of one model run: the surface, shaded by `normals`, and the scene measured on its outline. */
+export function innerEarDrawing(surface: { positions: Float32Array; normals: Float32Array; indices: Uint32Array }, scene: CochleaScene): InnerEarDrawing {
   const group = new THREE.Group(), owned: Array<{ dispose: () => void }> = [];
   const keep = <T extends { dispose: () => void }>(item: T): T => { owned.push(item); return item; };
   const standard = (colour: number, options: THREE.MeshStandardMaterialParameters = {}) => keep(new THREE.MeshStandardMaterial({ color: colour, roughness: 0.45, metalness: 0, ...options }));
@@ -104,12 +108,10 @@ export function innerEarDrawing(surface: { positions: Float32Array; indices: Uin
 
   const shape = keep(new THREE.BufferGeometry());
   shape.setAttribute('position', new THREE.BufferAttribute(surface.positions, 3));
+  // The outline field's gradient shades it, as the demo does, so the 0.1 mm grid's terraces do not (fieldNormals).
+  shape.setAttribute('normal', new THREE.BufferAttribute(surface.normals, 3));
   shape.setIndex(new THREE.BufferAttribute(surface.indices, 1));
-  shape.computeVertexNormals();
-  const glass = keep(castMaterial());
-  glass.transparent = true; glass.opacity = GLASS_OPACITY; glass.depthWrite = false;
-  const shell = new THREE.Mesh(shape, glass);
-  shell.renderOrder = 2;
+  const cast = keep(castMaterial()), shell = new THREE.Mesh(shape, cast);
   group.add(shell);
 
   // Measured on this scan's model outline: solid.
@@ -137,6 +139,11 @@ export function innerEarDrawing(surface: { positions: Float32Array; indices: Uin
   return {
     group,
     anchors: { roundWindow: scene.round_window.point, A: anchorA, B: anchorB, wall: marks },
+    setGlass(glass) {
+      // Glass draws after what it holds and writes no depth, so it hides none of it.
+      cast.transparent = glass; cast.opacity = glass ? GLASS_OPACITY : 1; cast.depthWrite = !glass; cast.needsUpdate = true;
+      shell.renderOrder = glass ? 2 : 0;
+    },
     dispose() { for (const item of owned) item.dispose(); },
   };
 }

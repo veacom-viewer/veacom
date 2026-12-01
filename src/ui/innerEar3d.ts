@@ -15,7 +15,7 @@ export const SEARCH_MM = LOCATOR.n * LOCATOR.mm, OUTLINE_MM = MEASURER.n * MEASU
 
 export interface InnerEarResult {
   /** The inner ear, patient mm, faces outward. */
-  surface: { positions: Float32Array; indices: Uint32Array; volumeMm3: number; closed: boolean };
+  surface: { positions: Float32Array; normals: Float32Array; indices: Uint32Array; volumeMm3: number; closed: boolean };
   /** Voxels of 0.1 mm inside the outline the engine measured. */
   maskVoxels: number;
   scene: CochleaScene;

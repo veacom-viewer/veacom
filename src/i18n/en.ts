@@ -1283,6 +1283,7 @@ export const en = {
   'innerEar.firstTurnNote': 'On clinical CT only the first turn is measured. Past 360° is an estimate.',
   'innerEar.legendWall': 'Outer wall by angle, measured',
   'innerEar.legendBeyond': 'Wall past 360°, estimate',
+  'innerEar.glass': 'See-through',
   'innerEar.bone': 'Bone',
   'innerEar.downAxis': 'Down the axis',
   'innerEar.window': 'The model searches a {search} mm cube at the crop’s middle and outlines {outline} mm around the cochlea. The canals end flat at that edge.',

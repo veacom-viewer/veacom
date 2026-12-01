@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import vectors from './fixtures/inner-ear-scene-vectors.json';
 import { cochleaScene } from '../src/imaging/cochleaScene';
 import type { Vec3 } from '../src/model';
-import { ANGLE_STOPS, angleColour, axisView, innerEarDrawing, tubeGeometry, WALL_MARKS } from '../src/ui/innerEarScene';
+import { ANGLE_STOPS, angleColour, axisView, GLASS_OPACITY, innerEarDrawing, tubeGeometry, WALL_MARKS } from '../src/ui/innerEarScene';
 
 const vec = (value: readonly number[]): Vec3 => [value[0], value[1], value[2]];
 const scene = cochleaScene({ ...vectors.inputs, frame: { ...vectors.inputs.frame, origin: vec(vectors.inputs.frame.origin), x: vec(vectors.inputs.frame.x), y: vec(vectors.inputs.frame.y), z: vec(vectors.inputs.frame.z) },
@@ -53,15 +53,25 @@ describe('inner ear drawing (the research demo’s scene in the 3D view)', () =>
     assert.equal(axisView([0, 0, -1]).elevation, -1.55);
   });
 
-  it('places its words where the demo does, draws the surface as glass and no ruler', () => {
-    const drawing = innerEarDrawing({ positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), indices: new Uint32Array([0, 1, 2]) }, scene);
+  it('places its words where the demo does, draws the surface as the cast or glass and no ruler', () => {
+    // Normals the surface's own face would not give, so the test sees the ones passed in.
+    const normals = new Float32Array([0.6, 0, 0.8, 0, 0.6, 0.8, 0, 0, 1]);
+    const drawing = innerEarDrawing({ positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), normals, indices: new Uint32Array([0, 1, 2]) }, scene);
     const line = scene.A;
     assert.ok(line && drawing.anchors.A);
     drawing.anchors.A.forEach((value, axis) => assert.ok(Math.abs(value - (0.725 * line.ends[0][axis] + 0.275 * line.ends[1][axis])) < 1e-12));
     assert.deepEqual(Object.keys(drawing.anchors.wall).map(Number), [...WALL_MARKS]);
-    const children = (drawing.group as unknown as { children: Array<{ children: unknown[]; material?: { transparent: boolean; opacity: number } }> }).children;
+    type Material = { transparent: boolean; opacity: number; depthWrite: boolean };
+    const children = (drawing.group as unknown as { children: Array<{ children: unknown[]; renderOrder: number; geometry?: THREE.BufferGeometry; material?: Material }> }).children;
     assert.equal(children.filter(child => child.children.length).length, 0, 'No ruler: where an electrode lands is the panel’s table.');
-    assert.deepEqual([children[0].material?.transparent, children[0].material?.opacity], [true, 0.35]);
+    const shell = children[0], look = () => [shell.material?.transparent, shell.material?.opacity, shell.material?.depthWrite, shell.renderOrder];
+    assert.ok(shell.geometry);
+    assert.deepEqual(values(shell.geometry, 'normal'), [...normals], 'Shaded by the normals given, not the faces’.');
+    assert.deepEqual(look(), [false, 1, true, 0], 'The cast first: opaque.');
+    drawing.setGlass(true);
+    assert.deepEqual(look(), [true, GLASS_OPACITY, false, 2], 'Glass: drawn after what it holds, hiding none of it.');
+    drawing.setGlass(false);
+    assert.deepEqual(look(), [false, 1, true, 0]);
     drawing.dispose();
   });
 });
