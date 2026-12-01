@@ -42,7 +42,8 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
   const [load, setLoad] = useState<Load>({ phase: 'loading' });
   const [shown, setShown] = useState<ReadonlySet<string>>(() => new Set());
   const [recess, setRecess] = useState(false);
-  const [view, setView] = useState<EarView>('whole');
+  /** The view last chosen, until the reader turns the camera away from it. */
+  const [view, setView] = useState<EarView | null>('whole');
   const [words, setWords] = useState<SceneWord[]>([]);
   const side = EXAMPLE_EAR_SIDES[name];
   const structureName = (item: Structure) => { const key = STRUCTURE_WORDS[item.id]; return key ? t(key) : item.label; };
@@ -83,7 +84,7 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
     const drawing = anatomyDrawing(ear, anatomyPalette(token => styles.getPropertyValue(token)));
     scene.add(new THREE.HemisphereLight(0xffffff, 0x30343c, 1.15), keyLight, keyLight.target, rimLight, rimLight.target, drawing.group);
     // The scene starts with what the file shows at start, as the list does.
-    let visible = new Set(ear.structures.filter(item => item.shownAtStart).map(item => item.id)), recessShown = false, chosen: EarView = 'whole';
+    let visible = new Set(ear.structures.filter(item => item.shownAtStart).map(item => item.id)), recessShown = false, chosen: EarView | null = 'whole';
     for (const id of visible) drawing.setShown(id, true);
     const wholeOf = () => drawing.bounds(visible) ?? drawing.bounds(ear.structures.map(item => item.id)) ?? { low: [-20, -20, -20] as Vec3, high: [20, 20, 20] as Vec3 };
     const aspectOf = () => { const box = host.getBoundingClientRect(); return box.height > 0 ? box.width / box.height : 1.6; };
@@ -144,7 +145,8 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
     let pointer: { id: number; x: number; y: number; pan: boolean } | null = null;
     const down = (event: PointerEvent) => {
       if (pointer) return;
-      stopEase(); event.preventDefault(); canvas.focus(); canvas.setPointerCapture(event.pointerId);
+      // The reader takes the camera: no view is chosen any more, and the round window loses its word.
+      stopEase(); chosen = null; setView(null); event.preventDefault(); canvas.focus(); canvas.setPointerCapture(event.pointerId);
       pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, pan: event.button === 1 || event.shiftKey };
     };
     const move = (event: PointerEvent) => {
@@ -160,6 +162,7 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
     };
     const release = (event: PointerEvent) => { if (pointer?.id !== event.pointerId) return; if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId); pointer = null; };
     const wheel = (event: WheelEvent) => {
+      // Zooming keeps the view's line of sight, so the view stays chosen.
       event.preventDefault(); stopEase();
       current = { ...current, distance: Math.max(2, Math.min(400, current.distance * Math.exp(event.deltaY * 0.001))) }; requestRender();
     };
