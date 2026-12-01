@@ -18,6 +18,9 @@ const DOT_STEP_DEG = 6;
 /** The wall's angles written beside it. */
 export const WALL_MARKS = [90, 180, 270, 360] as const;
 
+/** The inner ear's cast: the surface's material, matte ivory, both faces drawn. The example ears' inner ear uses it too. */
+export const castMaterial = () => new THREE.MeshStandardMaterial({ color: SURFACE_COLOUR, roughness: 0.55, metalness: 0, side: THREE.DoubleSide });
+
 /** The wall's colour at `degrees`, held at the ends. */
 export function angleColour(degrees: number): THREE.Color {
   const at = Math.max(0, Math.min(360, degrees));
@@ -105,7 +108,7 @@ export function innerEarDrawing(surface: { positions: Float32Array; indices: Uin
   shape.setAttribute('position', new THREE.BufferAttribute(surface.positions, 3));
   shape.setIndex(new THREE.BufferAttribute(surface.indices, 1));
   shape.computeVertexNormals();
-  const glass = standard(SURFACE_COLOUR, { roughness: 0.55, side: THREE.DoubleSide });
+  const glass = keep(castMaterial());
   const shell = new THREE.Mesh(shape, glass);
   shell.renderOrder = 2;
   group.add(shell);

@@ -197,6 +197,43 @@ SHA-256, as for the landmark model), and a ruling on the attribution the Stebani
 trained on it. The vectors' gap needs a look, a run needs threads to be fast, and nothing here has been tried on a
 patient's CT.
 
+## Example ears: surrounding anatomy (preview)
+
+With the switch on, the desktop app's Research section offers two example ears, GAMMA (left) and ZETA (right): ears of
+the OpenEar library (cone-beam CT, Sieber et al. 2019, CC BY 4.0) whose structures the cochlea research repository
+outlined. The files carry no scan, so their pane draws meshes only, under "Research preview. Not for clinical use."
+
+- **What shows.** At first, what the file shows at start: the inner ear, the facial nerve, the chorda and the ossicles.
+  A list beside the scene switches each structure, grouped as Inner ear, Nerves, Ossicles, Vessels, and Canal and drum.
+  A mesh is built the first time it shows, so the sinus and dura costs nothing until then.
+- **Colour** says the kind of structure and nothing else, from the `--anatomy-*` tokens in `src/theme.css`: the inner
+  ear in the inner-ear view's cast, ivory ossicles, one yellow for the nerves (the chorda a lighter tint), a muted red
+  artery, a muted blue sinus and dura, and a neutral translucent canal and drum. A less certain outline (a median overlap
+  with experts' outlines under 0.65 over seven bones) is hatched. Hatching is the one mark for all four such structures,
+  because lighter tints and translucency already belong to kinds.
+- **Facial recess line (preview).** The file's planned line for a 1.8 mm drill, aimed at the round window. At the
+  file's closest points, two words give the facial nerve's and the chorda's clearance: the distance less the drill's
+  radius. The distances run to the drawn surfaces; nothing checks them against the true nerve, and no verdict is shown.
+- **Views.** Whole looks from the side of the head, head up. Facial recess looks down the line from behind its entry.
+  Round window looks close up along the line and names the round window, a reference point from the scan's own outline.
+  Head up and the sides come from the file's rotation, which the research repository estimated from the anatomy. A move
+  eases over 150 ms, at once when the system asks for reduced motion; the inner-ear view's "Down the axis" now eases the
+  same way (`src/ui/cameraView.ts`).
+- **Numbers.** A, B and the first-turn length from the file, measured on that ear by the research repository's final
+  cochlea model, and the electrode table from that A and B. Its angles show without a range: fit.py states no error for
+  that model on these ears.
+- **About this preview** gives the scan's credit, each outline's overlap with experts' outlines (this ear, and the
+  median over seven bones), and the rule for less certain.
+
+The files are not in this repository, and VEAcom never downloads them: the outlines have an open licence question. The
+desktop app reads `userData/example-ears/`, or for development the folder that `VEACOM_EXAMPLE_EAR_DIR` names
+(`ear_GAMMA.json`, `ear_ZETA.json`), and checks each file before drawing it: its format, every number, every triangle's
+indices, at most 32 MB, a rotation without a mirror. Without them the pane says the example ears are not on this
+computer. Code: `electron/example-ears.cjs`, `src/ui/exampleEar.ts`, `src/ui/anatomyScene.ts`, `src/ui/anatomyViews.ts`,
+`src/components/ExampleEarView.tsx` and `src/components/ElectrodeTable.tsx`. Tests: `tests/example-ears.test.ts`,
+`tests/exampleEar.test.ts`, `tests/anatomyScene.test.ts`, on a synthetic ear. `tools/check-cochlear-view.cjs` checks the
+way in and the missing files only.
+
 ## Known limits
 
 - A slab takes the samples whose centres lie within half its thickness, one plane step apart. Where the plane's step

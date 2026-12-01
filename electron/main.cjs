@@ -375,6 +375,7 @@ app.whenReady().then(async () => {
   disposeUpdates = require('./updates.cjs').registerUpdateHandlers({ handle, app, getWindow: () => window, dialog, shell });
   require('./landmark-model.cjs').registerLandmarkModel({ handle, userData: app.getPath('userData'), getWindow: () => window });
   require('./cochlea-model.cjs').registerCochleaModel({ handle, userData: app.getPath('userData') });
+  require('./example-ears.cjs').registerExampleEars({ handle, userData: app.getPath('userData') });
   // A folder of films to label: main keeps the paths, and writes a plan only beside its film (label-folder.cjs).
   require('./label-folder.cjs').registerLabelFolder({ handle, dialog, getWindow: () => window, authorize: paths => imaging.authorizeImportPaths(paths), t });
   const media = require('./media.cjs');

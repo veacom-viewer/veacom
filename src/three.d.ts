@@ -40,6 +40,7 @@ declare module 'three' {
     addScalar(s: number): this;
     addScaledVector(v: Vector3, s: number): this;
     subVectors(a: Vector3, b: Vector3): this;
+    lerpVectors(a: Vector3, b: Vector3, alpha: number): this;
     crossVectors(a: Vector3, b: Vector3): this;
     multiplyScalar(s: number): this;
     divideScalar(s: number): this;
@@ -67,6 +68,14 @@ declare module 'three' {
     invert(): this;
     determinant(): number;
     multiplyMatrices(a: Matrix4, b: Matrix4): this;
+  }
+
+  export class Raycaster {
+    constructor(origin?: Vector3, direction?: Vector3, near?: number, far?: number);
+    near: number;
+    far: number;
+    set(origin: Vector3, direction: Vector3): void;
+    intersectObjects(objects: Object3D[], recursive?: boolean): Array<{ distance: number; object: Object3D }>;
   }
 
   export class Box3 {
@@ -140,6 +149,8 @@ declare module 'three' {
     transparent: boolean;
     depthWrite: boolean;
     set needsUpdate(value: boolean);
+    onBeforeCompile: (shader: { vertexShader: string; fragmentShader: string; uniforms: Record<string, IUniform> }) => void;
+    customProgramCacheKey: () => string;
     dispose(): void;
   }
 
@@ -190,6 +201,7 @@ declare module 'three' {
 
   export class Mesh extends Object3D {
     constructor(geometry?: BufferGeometry, material?: Material);
+    material: Material;
   }
 
   export class Texture {

@@ -139,6 +139,7 @@ function waitForSeriesPaint(seriesId: string): Promise<void> {
 import { fusionScaleMaxKey, petHasSuv } from './imaging/fusion';
 import { DEFAULT_SLAB_THICKNESS, SLAB_MODES, slabThicknesses, type SlabMode } from './imaging/slab';
 import { withResearch, type ResearchFeature } from './ui/research';
+import { EXAMPLE_EAR_SIDES, EXAMPLE_EARS, type ExampleEarName } from './ui/exampleEar';
 import { nextIndex } from './ui/navigation';
 import { sequenceGuess, seriesName, shownGuess, sortStudySeries } from './ui/seriesNames';
 import { dicomDate } from './ui/overlayCorners';
@@ -167,6 +168,7 @@ const LabelQueue = lazy(() => import('./components/LabelQueue').then(module => (
 // The research inner-ear model's controller, for the cochlea checks. Out here because the React Compiler leaves a
 // component holding an import() uncompiled, and App relies on its memoization (resolvedSlots, mprPrev).
 const loadInnerEar = () => import('./ui/innerEar3d');
+const ExampleEarView = lazy(() => import('./components/ExampleEarView').then(module => ({ default: module.ExampleEarView })));
 
 const errorText = errorMessage;
 
@@ -445,6 +447,8 @@ export default function App() {
   const assessmentPreviousLeft = useRef<Tool | undefined>(undefined);
   const assessmentPinnedIds = useRef(new Set<string>());
   const [show3d, setShow3d] = useState(false);
+  // The cochlea research feature's example ears (surrounding anatomy, preview): one open over the workspace, or none.
+  const [exampleEar, setExampleEar] = useState<ExampleEarName | null>(null);
   const [volumeViewportSize, setVolumeViewportSize] = useState<[number, number]>([1, 1]);
   // A point picked in 3D: the 2D panes beside the 3D view go to it; closing 3D takes it away if it is still the
   // crosshair (one picked or moved in 2D since stays).
@@ -977,12 +981,13 @@ export default function App() {
   }, [notice]);
   // Closing 3D, the assessment or the checklist returns focus to the control that opened it (or More when it moved
   // there). The checklist counts as closed only when it is closed, not when a change of series hides it.
-  const overlayWasOpen = useRef({ show3d: false, showAssessment: false, checklistOpen: false });
+  const overlayWasOpen = useRef<{ show3d: boolean; showAssessment: boolean; checklistOpen: boolean; exampleEar: ExampleEarName | null }>({ show3d: false, showAssessment: false, checklistOpen: false, exampleEar: null });
   useEffect(() => {
-    const previous = overlayWasOpen.current; overlayWasOpen.current = { show3d, showAssessment, checklistOpen };
+    const previous = overlayWasOpen.current; overlayWasOpen.current = { show3d, showAssessment, checklistOpen, exampleEar };
+    if (previous.exampleEar && !exampleEar) { const opened = previous.exampleEar; requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-example-ear="${opened}"]`)?.focus()); return; }
     const closed = previous.show3d && !show3d ? 'tool-3d' : (previous.showAssessment && !showAssessment) || (previous.checklistOpen && !checklistOpen) ? 'tool-assessment' : null;
     if (closed) requestAnimationFrame(() => (document.querySelector<HTMLElement>(`[data-testid="${closed}"]`) ?? document.querySelector<HTMLElement>('[data-testid="tool-more"]'))?.focus());
-  }, [show3d, showAssessment, checklistOpen]);
+  }, [show3d, showAssessment, checklistOpen, exampleEar]);
 
   /** A checklist note for the slice of `view`, as the slice counter numbers it, with its tilt. */
   const noteAt = (seriesId: string, series: Series, view: Pick<ViewState, 'plane' | 'slice' | 'mode' | 'oblique' | 'projection'>, joined?: Joined | null): SliceNote => {
@@ -2944,6 +2949,7 @@ export default function App() {
       // A caliper under way is the innermost layer: Esc ends it (a drawing half done is cancelled by the image first).
       if (caliperRef.current && !show3d && !field) { stopCaliper(); return; }
       // 3D closes from its sliders, lists and buttons; in a number or text field Esc stays with the field.
+      if (exampleEar) { if (!target.matches('textarea, [contenteditable="true"], input:not([type="range"], [type="checkbox"], [type="radio"], [type="button"])')) setExampleEar(null); return; }
       if (show3d) { if (!target.matches('textarea, [contenteditable="true"], input:not([type="range"], [type="checkbox"], [type="radio"], [type="button"])')) setShow3d(false); }
       else if (field) return;
       else if (target.closest('[data-testid="preop-checklist"]')) setChecklistOpen(false);
@@ -2952,7 +2958,7 @@ export default function App() {
       return;
     }
     // Fields keep their keys; the 3D view and open dialogs (Help, updates) take none of the image shortcuts.
-    if (field || show3d || target.closest('dialog[open]')) return;
+    if (field || show3d || exampleEar || target.closest('dialog[open]')) return;
     const plainKey = !event.metaKey && !event.ctrlKey && !event.altKey;
     // An open menu owns plain keys and arrows; modifier shortcuts (⌘Z, ⌘O…) keep working. Single keys can be
     // turned off, and they never fire from the assessment form (its heading takes focus when it opens).
@@ -3495,13 +3501,13 @@ export default function App() {
       if (menu && event.target instanceof Element && !event.target.closest('[data-menu]')) setMenu(null);
     }}>
     {quickMenu}
-    <div className={`toolbar-region${show3d ? ' beside-3d' : ''}`} inert={show3d || capturing || undefined} onPointerEnter={() => usage.toolbarHover(true)} onPointerLeave={() => usage.toolbarHover(false)}>
+    <div className={`toolbar-region${show3d ? ' beside-3d' : ''}`} inert={show3d || exampleEar !== null || capturing || undefined} onPointerEnter={() => usage.toolbarHover(true)} onPointerLeave={() => usage.toolbarHover(false)}>
       <Toolbar secondRow={toolbarExpanded} onSecondRow={setToolbarExpanded} label={t('toolbar.label')} start={toolbarStart} end={toolbarEnd} moreLabel={t('toolbar.more')} />
     </div>
     <TooltipLayer />
     {/* 3D opens beside the images (as in VEAcom Next): the panes stay in view and in use, so a point picked in
         3D shows in them; the series list and the toolbar wait until 3D closes. */}
-    <div className={`workspace${show3d ? ' beside-3d' : ''}`}>
+    <div className={`workspace${show3d ? ' beside-3d' : ''}`} inert={exampleEar !== null || undefined}>
       <SeriesBrowser filters={seriesFilters} series={series} activeId={activeSeries?.id ?? null} loadingIds={loadingIds} shownSegmentations={shownSegmentations} failedIds={failedPreviews} waiting={waiting}
         actionsRef={seriesActions} inert={show3d || capturing} />
       {/* While a pane's slices are captured for pictures or video, the panes are held still. */}
@@ -3700,7 +3706,12 @@ export default function App() {
           </PanelSection>
           <div className="inspector-section"><span className="section-label">{t('usage.section')}</span><label className="check-field"><input type="checkbox" data-testid="usage-sharing" checked={usageConsent === 'granted'} disabled={usageConsent === undefined} onChange={event => void chooseUsage(event.target.checked ? 'granted' : 'denied')} /> {t('usage.setting')}</label><p className="field-help">{t('usage.settingHelp')}</p></div>
           {/* Research features: off until a reader turns one on here; each says it is not for clinical use (ui/research.ts). */}
-          <div className="inspector-section"><span className="section-label">{t('research.section')}</span><label className="check-field"><input type="checkbox" checked={settings.research.includes('cochlea')} onChange={event => setResearch('cochlea', event.target.checked)} /> {t('research.cochlea')}</label><p className="field-help">{t('research.cochleaHelp')}</p></div>
+          <div className="inspector-section"><span className="section-label">{t('research.section')}</span><label className="check-field"><input type="checkbox" checked={settings.research.includes('cochlea')} onChange={event => setResearch('cochlea', event.target.checked)} /> {t('research.cochlea')}</label><p className="field-help">{t('research.cochleaHelp')}</p>
+            {settings.research.includes('cochlea') && window.veacom?.exampleEar && <div className="research-examples" role="group" aria-label={t('anatomy.examples')} data-usage-ignore>
+              <span className="field-help">{t('anatomy.examples')}</span>
+              {EXAMPLE_EARS.map(ear => <button key={ear} type="button" className="secondary-button compact" data-example-ear={ear} onClick={() => { setShow3d(false); setExampleEar(ear); }}>
+                {t('anatomy.open', { ear, side: t(EXAMPLE_EAR_SIDES[ear] === 'left' ? 'anatomy.left' : 'anatomy.right') })}</button>)}
+            </div>}</div>
           <PanelSection id="units" title={t('inspector.units')} open={openSections.has('units')} onToggle={toggleSection}>
             <label className="stacked-field">{t('inspector.displayUnits')}<select data-action="units" value={settings.measurementUnits} onChange={event => setSettings(current => ({ ...current, measurementUnits: event.target.value as 'auto' | 'px' }))}><option value="auto">{t('inspector.unitsMillimetres')}</option><option value="px">{t('inspector.unitsPixels')}</option></select></label>
             <p className="field-help">{t('inspector.calibrationHelp')}</p>
@@ -3765,5 +3776,7 @@ export default function App() {
       if (pointFrom3d.current && crosshairRef.current === pointFrom3d.current) setCrosshair(null);
       pointFrom3d.current = null;
     }} /></Suspense></div>}
+    {exampleEar && <div className="volume-overlay whole"><Suspense fallback={<div className="centered-loading"><LoaderCircle /> {t('anatomy.loading')}</div>}>
+      <ExampleEarView name={exampleEar} onClose={() => setExampleEar(null)} /></Suspense></div>}
   </div>;
 }

@@ -23,6 +23,7 @@ import { InnerEarPanel } from './InnerEarPanel';
 import type { CochleaScene } from '../imaging/cochleaScene';
 import { runInnerEar, SEARCH_MM, type InnerEarResult, type InnerEarStage } from '../ui/innerEar3d';
 import { axisView, innerEarDrawing, innerEarStl, WALL_MARKS, type InnerEarDrawing } from '../ui/innerEarScene';
+import { ease } from '../ui/cameraView';
 
 type InteractionMode = 'orbit' | 'burr' | 'pick';
 type Stroke = Uint32Array[];
@@ -527,6 +528,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
     let coarseTexture: THREE.Data3DTexture | null = null;
     let removeEvents = () => {};
     let disposeEar = () => {};
+    // A camera move under way (the inner ear's "Down the axis"): stopped by the reader's own drag, wheel or close.
+    let stopEase = () => {};
     let unregisterResidency = () => {};
     let gpuBytes = 0;
     delete canvas.dataset.renderer; delete canvas.dataset.renderBackend; delete canvas.dataset.displayPrecision; delete canvas.dataset.displayLevel;
@@ -911,12 +914,18 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         },
         lookDownAxis(frame) {
           usage.touch('scene');
-          ({ azimuth, elevation } = axisView(frame.z));
           // The hand-over's view: along the axis towards the base, at the axis 1.6 mm up from the round window's level,
-          // from 24 mm away, which shows about 15 mm across.
-          target.set(...frame.origin).addScaledVector(new THREE.Vector3(...frame.z).normalize(), 1.6).sub(center);
-          distance = Math.max(radius * 0.15, Math.min(radius * 20, 24));
-          requestRender();
+          // from 24 mm away, which shows about 15 mm across. Eased there as the example ears' views are (ui/cameraView.ts).
+          const goal = axisView(frame.z), start = { azimuth, elevation, distance, target: target.clone() };
+          const aim = new THREE.Vector3(...frame.origin).addScaledVector(new THREE.Vector3(...frame.z).normalize(), 1.6).sub(center);
+          const far = Math.max(radius * 0.15, Math.min(radius * 20, 24));
+          const turn = Math.atan2(Math.sin(goal.azimuth - start.azimuth), Math.cos(goal.azimuth - start.azimuth));
+          stopEase();
+          stopEase = ease(t => {
+            azimuth = start.azimuth + turn * t; elevation = start.elevation + (goal.elevation - start.elevation) * t;
+            distance = start.distance * (far / start.distance) ** t; target.lerpVectors(start.target, aim, t);
+            requestRender();
+          });
         },
       };
       sessionRef.current = session;
@@ -963,6 +972,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       let gesture: { handle: GestureHandle; id: string; moved: boolean; startX: number; startY: number } | null = null;
       const pointerDown = (event: PointerEvent) => {
         if (pointer) return;
+        stopEase();
         event.preventDefault(); canvas.focus(); canvas.setPointerCapture(event.pointerId);
         const id = event.button === 0 && session.mode === 'burr' ? 'view3d-burr' : event.button === 0 && session.mode === 'pick' ? 'view3d-pick'
           : event.button === 1 || event.shiftKey ? 'view3d-pan' : 'view3d-rotate';
@@ -1003,7 +1013,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         gesture = null;
       };
       const wheel = (event: WheelEvent) => {
-        event.preventDefault(); usage.action('view3d-zoom', 'wheel', { burst: true }); usage.touch('scene');
+        event.preventDefault(); stopEase(); usage.action('view3d-zoom', 'wheel', { burst: true }); usage.touch('scene');
         distance = Math.max(radius * 0.15, Math.min(radius * 20, distance * Math.exp(event.deltaY * 0.001))); requestRender(true);
       };
       const keyDown = (event: KeyboardEvent) => {
@@ -1033,7 +1043,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
     try { initializeScene(canvas, host); } catch (caught) { setError(errorMessage(caught)); }
     return () => {
       exportRef.current?.abort(); exportRef.current = null;
-      innerEarRef.current?.abort(); innerEarRef.current = null;
+      innerEarRef.current?.abort(); innerEarRef.current = null; stopEase();
       drawing.disposed = true; sessionRef.current = null; cancelAnimationFrame(drawing.requestId); clearTimeout(drawing.settledTimer);
       observer?.disconnect(); removeEvents(); disposeEar(); unregisterResidency();
       scalarTexture?.dispose(); coarseTexture?.dispose(); maskTexture?.dispose(); maskUploadSource?.dispose(); labelTexture?.dispose(); material?.dispose(); geometry?.dispose(); renderer?.dispose();

@@ -9,8 +9,9 @@
 // "Copied" holds only while Copy would give the copied text, so it goes with the language and with the switch.
 // Turning the feature off ends a caliper under way for one of its rows.
 // Last, the 3D view offers the research inner-ear model only with the switch on, and says so when the model's files are
-// not on the computer, as on every computer VEAcom installs on: the model's own run needs those files and is not
-// checked here (docs/cochlear-view.md).
+// not on the computer, as on every computer VEAcom installs on; the Research section offers the example ears, and their
+// pane says the same of their files. The model's run and the ears' anatomy need those files and are not checked here
+// (docs/cochlear-view.md).
 // usage: node tools/check-cochlear-view.cjs TEMPORAL_STUDY [OUTPUT_DIR]
 const { _electron: electron } = require('playwright');
 const fs = require('node:fs/promises');
@@ -45,7 +46,7 @@ async function main() {
   /** Starts VEAcom on this check's own profile, which keeps its settings from one start to the next. */
   const launch = async () => {
     desktop = await electron.launch({ args: [path.resolve(__dirname, '..')], timeout: 90_000,
-      env: { ...process.env, VEACOM_USER_DATA: userData, VEACOM_LOCALE: 'en', VEACOM_TELEMETRY_CONSENT: 'denied', VEACOM_USAGE_CHECK_LOCAL: '1', VEACOM_TEST_MODE: '1', VEACOM_COCHLEA_MODEL_DIR: '' } });
+      env: { ...process.env, VEACOM_USER_DATA: userData, VEACOM_LOCALE: 'en', VEACOM_TELEMETRY_CONSENT: 'denied', VEACOM_USAGE_CHECK_LOCAL: '1', VEACOM_TEST_MODE: '1', VEACOM_COCHLEA_MODEL_DIR: '', VEACOM_EXAMPLE_EAR_DIR: '' } });
     page = await desktop.firstWindow();
     await ignoreOutsideInput(desktop);
     // The copy goes to a clipboard in memory, so the check neither reads nor changes the machine's own.
@@ -473,13 +474,27 @@ async function main() {
     await page.screenshot({ path: path.join(output, 'inner-ear-no-model-en.png') });
     await page.getByTestId('volume-close').click();
     await displayPanel();
+    // The example ears open from the Research section; without their files the pane says so, and Esc gives focus back.
+    const examples = page.locator('#inspector-panel-display .research-examples');
+    assert.equal((await examples.innerText()).replace(/\s+/g, ' ').trim(), 'Open example ear GAMMA, left ZETA, right');
+    await examples.locator('[data-example-ear="GAMMA"]').click();
+    const earPane = page.locator('.anatomy-view');
+    await earPane.locator('[role="alert"]').waitFor();
+    assert.equal(await earPane.locator('[role="alert"]').textContent(), 'The example ears are not on this computer.');
+    assert.equal(await earPane.locator('.anatomy-notice').textContent(), 'Research preview. Not for clinical use.');
+    await settled();
+    await page.screenshot({ path: path.join(output, 'example-ear-no-files-en.png') });
+    await page.keyboard.press('Escape');
+    await earPane.waitFor({ state: 'detached' });
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-example-ear') === 'GAMMA');
     await researchSwitch('Cochlea measurement').uncheck();
+    assert.equal(await examples.count(), 0, 'No example ears with the switch off.');
     await page.getByTestId('tool-inspector').click();
     await page.getByTestId('tool-3d').click();
     await page.getByTestId('volume-view').waitFor();
     assert.equal(await innerEarButton.count(), 0, 'No inner ear with the switch off.');
     await page.getByTestId('volume-close').click();
-    check('The 3D view offers the inner ear only with the switch on, and says so when its model is not on this computer');
+    check('The 3D view offers the inner ear and the Research section the example ears only with the switch on; each says so when its files are not on this computer');
 
     assert.deepEqual(errors, [], 'No page errors.');
     await fs.writeFile(path.join(output, 'cochlear-view-checks.json'), JSON.stringify({ checks, errors }, null, 2));

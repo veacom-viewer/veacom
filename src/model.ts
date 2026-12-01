@@ -466,6 +466,9 @@ export interface DesktopBridge {
   /** One of the research inner-ear model's graphs (electron/cochlea-model.cjs): read from this computer only, checked by
    *  size and SHA-256; never downloaded. */
   cochleaModel?: (part: 'loc' | 'fine') => Promise<ArrayBuffer>;
+  /** An example ear for the cochlea screen's surrounding-anatomy preview (electron/example-ears.cjs): read from this
+   *  computer only; null when it is not there. */
+  exampleEar?: (name: 'GAMMA' | 'ZETA') => Promise<ArrayBuffer | null>;
   /** A folder of films to label one after another (docs/deformity-planning.md, "Labelling a folder"): chosen in the
    * system's or the browser's own dialog; a film is named by the folder's token and its place in the list. */
   labelFolder?: LabelFolderBridge;
