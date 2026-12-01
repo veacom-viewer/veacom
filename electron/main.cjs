@@ -1,4 +1,4 @@
-const { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, protocol, net, shell, nativeTheme, systemPreferences } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, nativeImage, protocol, net, screen, shell, nativeTheme, systemPreferences } = require('electron');
 const path = require('node:path');
 app.setName('VEAcom');
 if (process.env.VEACOM_USER_DATA) app.setPath('userData', path.resolve(process.env.VEACOM_USER_DATA));
@@ -24,6 +24,7 @@ const { statSync } = require('node:fs');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
 const { launchPaths } = require('./launch-paths.cjs');
+const { windowBounds } = require('./window-bounds.cjs');
 const { EngineProcess } = require('./engine-process.cjs');
 const { createHash, randomUUID } = require('node:crypto');
 const { ImagingBroker, validateApplicationSender } = require('./imaging-broker.cjs');
@@ -178,7 +179,8 @@ app.whenReady().then(async () => {
   const chrome = process.platform === 'darwin'
     ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 16, y: 15 }, titleBarOverlay: true }
     : { titleBarStyle: 'hidden', titleBarOverlay: { color: '#16181d', symbolColor: '#e4e7ec', height: 44 } };
-  window = new BrowserWindow({ width: 1500, height: 960, minWidth: 900, minHeight: 640, backgroundColor: '#111519', title: 'VEAcom', show: false, ...chrome, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true,
+  // No larger than the screen it opens on, so the right side and the status bar stay in reach (window-bounds.cjs).
+  window = new BrowserWindow({ ...windowBounds(screen.getPrimaryDisplay().workArea), backgroundColor: '#111519', title: 'VEAcom', show: false, ...chrome, webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true,
     // The preload reads the saved language from here, so the first frame is already in it.
     additionalArguments: [`--veacom-locale=${i18n.getLocale()}`, `--veacom-version=${app.getVersion()}`, `--veacom-local-usage-check=${process.env.VEACOM_USAGE_CHECK_LOCAL === '1' ? 1 : 0}`] } });
   const nextRendererFault = new Map();

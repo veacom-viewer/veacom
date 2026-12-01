@@ -48,7 +48,8 @@ async function start({ primary = true, platform = process.platform } = {}) {
     static all: BrowserWindow[] = [];
     webContents = new WebContents();
     closed = false;
-    constructor() { super(); BrowserWindow.all.push(this); }
+    options: Record<string, unknown>;
+    constructor(options: Record<string, unknown> = {}) { super(); this.options = options; BrowserWindow.all.push(this); }
     setMenuBarVisibility() {} show() {} restore() {}
     focus() { state.focused++; }
     loadURL() { return Promise.resolve(); }
@@ -81,6 +82,7 @@ async function start({ primary = true, platform = process.platform } = {}) {
   const ipcMain = Object.assign(new EventEmitter(), { handle: (channel: string, fn: (...args: unknown[]) => unknown) => handlers.set(channel, fn), removeHandler() {} });
   const electron = {
     app, BrowserWindow, ipcMain,
+    screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 25, width: 1440, height: 875 } }) },
     dialog: {
       showMessageBoxSync: () => { state.prompts++; page.onPrompt(); return page.answer; },
       showOpenDialog: async () => ({ canceled: false, filePaths: [elsewhere] }),
@@ -147,6 +149,12 @@ describe('desktop app lifecycle', () => {
     const app = await start({ platform: 'darwin' });
     // AppKit's "reopen its windows again?" alert comes before Electron's ready, so the default must be in place by then.
     assert.deepEqual(app.state.startup.slice(0, 2), [{ ApplePersistenceIgnoreState: true }, 'whenReady']);
+  });
+
+  it('opens the window inside the screen\'s work area, no larger than it', async () => {
+    const app = await start({ platform: 'darwin' });
+    const { x, y, width, height, minWidth, minHeight } = app.window().options;
+    assert.deepEqual({ x, y, width, height, minWidth, minHeight }, { x: 0, y: 25, width: 1440, height: 875, minWidth: 900, minHeight: 640 });
   });
 
   it('registers no macOS default on Windows and Linux, where Electron has none to register', async () => {
