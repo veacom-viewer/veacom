@@ -10,7 +10,9 @@
 // Turning the feature off ends a caliper under way for one of its rows.
 // Last, the 3D view offers the research inner-ear model only with the switch on, and says so when the model's files are
 // not on the computer, as on every computer VEAcom installs on; the Research section offers the example ears, and their
-// pane says the same of their files. The model's run and the ears' anatomy need those files and are not checked here
+// pane says the same of their files. At four window sizes, in English and Turkish, nothing in the 3D view or the example
+// ears' pane runs past its pane or the window, the status bar shows, and the inner-ear panel sits beside the scene only
+// where the two share 900 px. The model's run and the ears' anatomy need those files and are not checked here
 // (docs/cochlear-view.md).
 // usage: node tools/check-cochlear-view.cjs TEMPORAL_STUDY [OUTPUT_DIR]
 const { _electron: electron } = require('playwright');
@@ -21,6 +23,7 @@ const os = require('node:os');
 const { ignoreOutsideInput } = require('./lib/outside-input.cjs');
 const { closeDesktop } = require('./lib/close-desktop.cjs');
 const { toggleMpr } = require('./lib/mpr.cjs');
+const { layoutProblems, scenePanelProblems } = require('./lib/layout-edges.cjs');
 const privileged = require('./privileged-imaging.cjs');
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -29,6 +32,8 @@ const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a
 const unit = a => { const size = Math.hypot(...a); return a.map(value => value / size); };
 /** Degrees between two plane normals, whichever way each points. */
 const tilt = (a, b) => Math.acos(Math.min(1, Math.abs(dot(unit(a), unit(b))))) * 180 / Math.PI;
+/** The window sizes the layout is checked at: small laptops up to the size the window asks for, and one over it. */
+const LAYOUT_SIZES = [[1280, 800], [1440, 900], [1512, 982], [1680, 1000]];
 /** A line's screen angle folded to (-90°, 90°]: a line has no direction. */
 const fold = degrees => { const turned = ((degrees + 90) % 180 + 180) % 180 - 90; return turned === -90 ? 90 : turned; };
 
@@ -472,7 +477,29 @@ async function main() {
     assert.equal(await innerEarPanel.locator('[role="alert"]').textContent(), 'The research inner-ear model is not on this computer.');
     await settled();
     await page.screenshot({ path: path.join(output, 'inner-ear-no-model-en.png') });
+    // At each size nothing runs past its pane or the window, the status bar stays in it, and the panel sits beside the
+    // scene only where the two share 900 px (tools/lib/layout-edges.cjs). The viewport is emulated, so each size is exact
+    // on any screen; the 3D view takes 55% of it, beside the series list and the panes.
+    const layoutAt = async (panes, name) => {
+      for (const [width, height] of LAYOUT_SIZES) {
+        await page.setViewportSize({ width, height });
+        await settled();
+        assert.deepEqual([...await page.evaluate(layoutProblems, panes), ...await page.evaluate(scenePanelProblems)], [], `${name} at ${width} × ${height}`);
+        await page.screenshot({ path: path.join(output, `${name}-${width}x${height}.png`) });
+      }
+    };
+    const panes3d = ['.toolbar-region', '.series-browser', '.imaging-workspace', '.volume-view', '.app-status'];
+    await layoutAt(panes3d, 'inner-ear-layout-en');
     await page.getByTestId('volume-close').click();
+    await page.getByTestId('tool-language').press('Enter');
+    await page.getByTestId('language-tr').press('Enter');
+    await page.getByTestId('tool-3d').click();
+    await page.locator('.v3d-toolbar button', { hasText: 'İç kulak' }).click();
+    await innerEarPanel.locator('[role="alert"]').waitFor();
+    await layoutAt(panes3d, 'inner-ear-layout-tr');
+    await page.getByTestId('volume-close').click();
+    await page.getByTestId('tool-language').press('Enter');
+    await page.getByTestId('language-en').press('Enter');
     await displayPanel();
     // The example ears open from the Research section; without their files the pane says so, and Esc gives focus back.
     const examples = page.locator('#inspector-panel-display .research-examples');
@@ -484,6 +511,7 @@ async function main() {
     assert.equal(await earPane.locator('.anatomy-notice').textContent(), 'Research preview. Not for clinical use.');
     await settled();
     await page.screenshot({ path: path.join(output, 'example-ear-no-files-en.png') });
+    await layoutAt(['.toolbar-region', '.anatomy-view', '.app-status'], 'example-ear-layout-en');
     await page.keyboard.press('Escape');
     await earPane.waitFor({ state: 'detached' });
     await page.waitForFunction(() => document.activeElement?.getAttribute('data-example-ear') === 'GAMMA');
@@ -495,6 +523,7 @@ async function main() {
     assert.equal(await innerEarButton.count(), 0, 'No inner ear with the switch off.');
     await page.getByTestId('volume-close').click();
     check('The 3D view offers the inner ear and the Research section the example ears only with the switch on; each says so when its files are not on this computer');
+    check('At 1280 × 800 up to 1680 × 1000, in English and Turkish, nothing runs past its pane or the window, the status bar shows, and the inner-ear panel sits beside the scene only from 900 px');
 
     assert.deepEqual(errors, [], 'No page errors.');
     await fs.writeFile(path.join(output, 'cochlear-view-checks.json'), JSON.stringify({ checks, errors }, null, 2));

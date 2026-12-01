@@ -587,7 +587,6 @@ button.import-place:hover { background: var(--bg-hover); color: var(--text-stron
 .v3d-ear-label { position: absolute; transform: translate(-50%, -130%); padding: 1px 6px; pointer-events: none; white-space: nowrap; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--label-chip); color: var(--text-strong); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 /* The example ears' pane (research): the scene, and its panel beside it, never over it. */
 .anatomy-notice { color: var(--text-secondary); font-size: var(--text-sm); }
-.anatomy-body { display: flex; flex: 1 1 auto; min-height: 0; }
 .anatomy-stage { position: relative; flex: 1 1 auto; min-width: 0; overflow: hidden; background: var(--bg-app); }
 .anatomy-stage canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
 .anatomy-state { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: var(--space-6); color: var(--text-secondary); font-size: var(--text-sm); text-align: center; }
@@ -620,10 +619,17 @@ button.import-place:hover { background: var(--bg-hover); color: var(--text-stron
 .anatomy-details summary, .anatomy-about summary { color: var(--text-secondary); font-weight: 500; cursor: pointer; }
 .anatomy-about tr + tr { border-top: 1px solid var(--line-subtle); }
 .research-examples { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
-@media (max-width: 960px) {
-  .anatomy-body { flex-direction: column; }
-  .anatomy-stage { flex: 1 1 55%; min-height: 240px; }
-  .anatomy-panel { width: auto; flex: 1 1 45%; border: 0; border-top: 1px solid var(--line-subtle); }
+/* Where a research panel goes, in the 3D view and the example ears' pane alike: beside the scene while the two share
+   900 px or more, so the scene keeps 570 px; under it when narrower, the scene keeping at least half the height and the
+   panel scrolling by itself. The room the pane gives them decides, not the window: the 3D view takes 55% of the window,
+   less the region editor when it is open. */
+.scene-area { container: scene-area / inline-size; display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
+.scene-split { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
+.v3d-host { position: relative; flex: 1 1 auto; min-width: 0; min-height: 260px; overflow: hidden; }
+@container scene-area (width < 900px) {
+  .scene-split { flex-direction: column; }
+  .scene-split > .v3d-host, .scene-split > .anatomy-stage { flex: 1 1 0; min-height: 50%; }
+  .scene-split > .anatomy-panel { width: auto; flex: 0 1 auto; max-height: 50%; border-left: 0; border-top: 1px solid var(--line-subtle); }
 }
 .v3d-status { display: flex; flex-wrap: wrap; gap: var(--space-3); padding: 6px 12px; border-top: 1px solid var(--line-subtle); background: var(--bg-chrome); color: var(--text-tertiary); font-size: var(--text-sm); }
 .v3d-status > :last-child { margin-left: auto; }

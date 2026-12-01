@@ -241,7 +241,11 @@ itself. The check:
 - in the 3D view, finds the Inner ear button only with the switch on, and the panel saying the research model is not on
   this computer. CI has no model files, so the model's own run is checked by hand ([cochlear view](../docs/cochlear-view.md#the-inner-ear-in-3d));
 - in the Research section, finds the example ears only with the switch on, opens one, and finds its pane saying the
-  ears are not on this computer; Esc closes it and gives focus back. Their anatomy needs the files and is checked by hand.
+  ears are not on this computer; Esc closes it and gives focus back. Their anatomy needs the files and is checked by hand;
+- at 1280 × 800, 1440 × 900, 1512 × 982 and 1680 × 1000 (an emulated viewport, so exact on any screen), with the
+  inner-ear panel open in English and Turkish and with the example ears' pane, finds nothing running past its pane or
+  the window, the status bar inside it, and the panel beside the scene only where the two share 900 px, the scene then
+  480 px wide or more (`lib/layout-edges.cjs`).
 
 CI's desktop job (screens shard) and `tools/verify.sh` run it.
 

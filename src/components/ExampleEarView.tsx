@@ -217,7 +217,8 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
       </div>
       <button type="button" className="secondary-button compact v3d-close" onClick={onClose} aria-label={t('view3d.close')}><X size={15} aria-hidden="true" />{t('view3d.closeButton')}<kbd className="button-kbd">Esc</kbd></button>
     </div>
-    <div className="anatomy-body">
+    {/* The scene and its panel: side by side from 900 px, the panel under the scene when narrower (.scene-area). */}
+    <div className="scene-area"><div className="scene-split">
       <div ref={hostRef} className="anatomy-stage">
         {ear && <canvas ref={canvasRef} tabIndex={0} aria-label={t('anatomy.canvas')} />}
         {load.phase === 'loading' && <p className="anatomy-state" role="status">{t('anatomy.loading')}</p>}
@@ -280,7 +281,7 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
           <p>{t('anatomy.aboutLessCertain')}</p>
         </details>
       </aside>}
-    </div>
+    </div></div>
   </section>;
 }
 

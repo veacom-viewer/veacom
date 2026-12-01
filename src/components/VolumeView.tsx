@@ -1233,7 +1233,10 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       <div style={{ display: showSelection ? 'block' : 'none', width: '42%', minWidth: 330, maxWidth: 560 }}>
         <VoiEditor key={volume.series.id} volume={volume} initialView={initialView} annotations={annotations} disabled={exporting} onApply={applyVoi} />
       </div>
-      <div ref={hostRef} style={{ position: 'relative', flex: '1 1 auto', minWidth: 0, minHeight: 260, overflow: 'hidden', background: '#06090c' }}>
+      {/* The scene and the inner ear's panel (research): side by side while they share 900 px or more, the panel under
+          the scene when narrower (styles.css, .scene-area). The panel never covers the scene and is kept out of usage data. */}
+      <div className="scene-area"><div className="scene-split">
+      <div ref={hostRef} className="v3d-host" style={{ background: '#06090c' }}>
         <canvas ref={canvasRef} data-testid="volume-3d-canvas" tabIndex={0} aria-label={t('view3d.canvas')} style={{ width: '100%', height: '100%', display: 'block', touchAction: 'none', cursor: mode === 'orbit' ? 'grab' : mode === 'burr' ? BURR_CURSOR : 'crosshair' }} />
         {marker.visible && mode !== 'burr' && <svg data-testid="volume-linked-marker" aria-label={t('view3d.marker')} width="34" height="34" style={{ position: 'absolute', left: marker.x - 17, top: marker.y - 17, pointerEvents: 'none', overflow: 'visible' }}>
           <circle cx="17" cy="17" r="8" fill="#06100c" fillOpacity="0.65" stroke="#000" strokeWidth="5" />
@@ -1249,7 +1252,6 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         {earLabels.map(label => <span key={label.key} className="v3d-ear-label" style={{ left: label.x, top: label.y }}>{earLabelText(label.key)}</span>)}
         {error && <div role="alert" className="v3d-error">{error}</div>}
       </div>
-      {/* The inner ear's panel (research) sits beside the scene, never over it, and is kept out of usage data. */}
       {research && innerEar.phase !== 'idle' && <aside className="anatomy-panel" data-usage-ignore aria-label={t('innerEar.panel')}>
         <p className="anatomy-notice">{t('innerEar.notice')}</p>
         {innerEar.phase === 'running' && <p className="v3d-inner-ear-stage" role="status">{t(`innerEar.stage.${innerEar.stage}`)}
@@ -1257,6 +1259,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         {innerEar.phase === 'failed' && <p role="alert" className="v3d-warning">{innerEar.message}{innerEar.searched && ` ${t('innerEar.searchHint', { radius: (SEARCH_MM / 2).toFixed(1) })}`}</p>}
         {innerEar.phase === 'ready' && <InnerEarPanel result={innerEar.result} boneShown={boneShown} onBone={changeBone} glass={glass} onGlass={changeGlass} />}
       </aside>}
+      </div></div>
       </div>
       <div className="v3d-toolbar">
         <label style={{ display: 'flex', alignItems: 'center', gap: 8, flex: '1 1 240px' }}>{t('view3d.threshold')}
