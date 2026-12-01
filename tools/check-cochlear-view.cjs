@@ -463,12 +463,12 @@ async function main() {
 
     // The 3D view offers the research inner-ear model with the switch on. Without the model's files it says so, under
     // the research notice, and does not suggest a crop: the model never ran.
-    const innerEarButton = page.locator('.v3d-toolbar button', { hasText: 'Inner ear' }), innerEarPanel = page.locator('.v3d-inner-ear');
+    const innerEarButton = page.locator('.v3d-toolbar button', { hasText: 'Inner ear' }), innerEarPanel = page.getByTestId('volume-view').locator('.anatomy-panel');
     await page.getByTestId('tool-3d').click();
     await page.getByTestId('volume-view').waitFor();
     await innerEarButton.click();
     await innerEarPanel.locator('[role="alert"]').waitFor();
-    assert.equal(await innerEarPanel.locator('.v3d-research').textContent(), 'Research only, not for clinical use');
+    assert.equal(await innerEarPanel.locator('.anatomy-notice').textContent(), 'Research only, not for clinical use');
     assert.equal(await innerEarPanel.locator('[role="alert"]').textContent(), 'The research inner-ear model is not on this computer.');
     await settled();
     await page.screenshot({ path: path.join(output, 'inner-ear-no-model-en.png') });

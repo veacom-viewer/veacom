@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import vectors from './fixtures/inner-ear-scene-vectors.json';
 import { cochleaScene } from '../src/imaging/cochleaScene';
 import type { Vec3 } from '../src/model';
-import { ANGLE_STOPS, angleColour, axisView, innerEarDrawing, innerEarStl, tubeGeometry, WALL_MARKS } from '../src/ui/innerEarScene';
+import { ANGLE_STOPS, angleColour, axisView, innerEarDrawing, tubeGeometry, WALL_MARKS } from '../src/ui/innerEarScene';
 
 const vec = (value: readonly number[]): Vec3 => [value[0], value[1], value[2]];
 const scene = cochleaScene({ ...vectors.inputs, frame: { ...vectors.inputs.frame, origin: vec(vectors.inputs.frame.origin), x: vec(vectors.inputs.frame.x), y: vec(vectors.inputs.frame.y), z: vec(vectors.inputs.frame.z) },
@@ -53,30 +53,15 @@ describe('inner ear drawing (the research demo’s scene in the 3D view)', () =>
     assert.equal(axisView([0, 0, -1]).elevation, -1.55);
   });
 
-  it('writes the surface as STL marked research, faces kept outward', () => {
-    // A tetrahedron, counter-clockwise seen from outside.
-    const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]), indices = new Uint32Array([0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3]);
-    const data = innerEarStl(positions, indices), view = new DataView(data);
-    assert.match(new TextDecoder().decode(new Uint8Array(data, 0, 80)), /^VEAcom inner ear; research only, not for clinical use; patient LPS mm/);
-    assert.equal(view.getUint32(80, true), 4);
-    for (let face = 0; face < 4; face++) {
-      const at = 84 + face * 50, read = (offset: number) => [0, 1, 2].map(axis => view.getFloat32(at + offset + 4 * axis, true));
-      const centre = [read(12), read(24), read(36)].reduce((sum, point) => sum.map((value, axis) => value + point[axis] / 3), [0, 0, 0]);
-      assert.ok(dot(read(0), sub(centre, [0.25, 0.25, 0.25])) > 0, `face ${face} turns inward`);
-    }
-  });
-
-  it('places its words where the demo does and shows one ruler at a time', () => {
+  it('places its words where the demo does, draws the surface as glass and no ruler', () => {
     const drawing = innerEarDrawing({ positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), indices: new Uint32Array([0, 1, 2]) }, scene);
     const line = scene.A;
     assert.ok(line && drawing.anchors.A);
     drawing.anchors.A.forEach((value, axis) => assert.ok(Math.abs(value - (0.725 * line.ends[0][axis] + 0.275 * line.ends[1][axis])) < 1e-12));
     assert.deepEqual(Object.keys(drawing.anchors.wall).map(Number), [...WALL_MARKS]);
-    assert.equal(drawing.anchors.tips.length, scene.electrode.lengths.length);
-    const rulers = (drawing.group as unknown as { children: Array<{ visible: boolean; children: unknown[] }> }).children.filter(child => child.children.length);
-    assert.equal(rulers.length, scene.electrode.lengths.length);
-    drawing.setRuler(2);
-    assert.deepEqual(rulers.map(ruler => ruler.visible), rulers.map((_, index) => index === 2));
+    const children = (drawing.group as unknown as { children: Array<{ children: unknown[]; material?: { transparent: boolean; opacity: number } }> }).children;
+    assert.equal(children.filter(child => child.children.length).length, 0, 'No ruler: where an electrode lands is the panel’s table.');
+    assert.deepEqual([children[0].material?.transparent, children[0].material?.opacity], [true, 0.35]);
     drawing.dispose();
   });
 });

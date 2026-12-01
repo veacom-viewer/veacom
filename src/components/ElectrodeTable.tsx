@@ -8,10 +8,12 @@ import { arrayById, contactAngles, type AngleRange, type ArrayPoint, type Contac
 import type { Translator } from '../i18n';
 import { useTranslation } from '../i18n/react';
 import { arraysByMaker, depthName, depthsOf, electrodeRows, NO_ESTIMATE_REASONS, positionSources, type RowValue } from '../ui/electrodeReading';
+// The table's styles (.cochlea-readout, .electrode-*) live with the checklist's; the 3D view and the example ears need them too.
+import './PreopChecklist.css';
 
 /** A side's A and B, when it has them, and whether it has none because they cannot give one (not on one plane, too
- * small) rather than because they are not measured yet. */
-export interface ElectrodeSide { side: 'right' | 'left'; a?: number; b?: number; unavailable?: boolean }
+ * small) rather than because they are not measured yet. `one` is a single ear whose side the view does not know. */
+export interface ElectrodeSide { side: 'right' | 'left' | 'one'; a?: number; b?: number; unavailable?: boolean }
 /** Whose spread the range takes: a reader's (`hand`), the research model's (`model`), or none stated (null: no range). */
 export type RangeInputs = Inputs | null;
 type Placed = Extract<ContactResult, { status: 'ok' }>;
@@ -70,7 +72,7 @@ export function ElectrodeTable({ choice, sides, contacts, placed, notes, inputs 
   const rangeWord = (range: AngleRange | null | undefined) => !range || inputs === null ? null : range.highBeyondFit ? t('electrode.rangeOver', { low: Math.round(range.low) })
     : t('electrode.range', { low: Math.round(range.low), high: Math.round(range.high) });
   /** A side's cell in the contacts table. */
-  const contactCell = (side: 'right' | 'left', result: ContactResult | null, value: RowValue | null) => {
+  const contactCell = (side: ElectrodeSide['side'], result: ContactResult | null, value: RowValue | null) => {
     if (!result || result.status !== 'ok' || !value) return <td key={side} data-side={side} className="is-empty">{sides.find(item => item.side === side)?.unavailable ? t('caliper.unavailable') : '–'}</td>;
     if ('unplaced' in value) return <td key={side} data-side={side} className="is-empty">{t('electrode.notPlaced')}</td>;
     if ('bracket' in value) {

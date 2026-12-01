@@ -257,16 +257,14 @@ function tetraContour(vertices: SurfaceVertex[], field: 'scalar' | 'kept', thres
   return { polygon, outward };
 }
 
-/** Binary STL, written a triangle at a time. `header` fills the file's 80-byte header: ASCII, at most 80 characters. */
-export class StlWriter {
+class StlWriter {
   private readonly chunks: Uint8Array[] = [];
   private chunk = new Uint8Array(50 * 16384);
   private view = new DataView(this.chunk.buffer);
   private position = 0;
   count = 0;
   private readonly maxTriangles: number;
-  private readonly header: string;
-  constructor(maxTriangles: number, header = 'VEAcom isosurface; patient LPS mm; crop/padding boundaries may be open') { this.maxTriangles = maxTriangles; this.header = header; }
+  constructor(maxTriangles: number) { this.maxTriangles = maxTriangles; }
 
   triangle(a: Vec3, b: Vec3, c: Vec3, outward: Vec3): void {
     let normal = cross(subtract(b, a), subtract(c, a));
@@ -297,7 +295,7 @@ export class StlWriter {
   finish(): ArrayBuffer {
     const buffer = new ArrayBuffer(84 + this.count * 50);
     const bytes = new Uint8Array(buffer);
-    bytes.set(new TextEncoder().encode(this.header));
+    bytes.set(new TextEncoder().encode('VEAcom isosurface; patient LPS mm; crop/padding boundaries may be open'));
     new DataView(buffer).setUint32(80, this.count, true);
     let offset = 84;
     for (const chunk of this.chunks) { bytes.set(chunk, offset); offset += chunk.length; }

@@ -135,8 +135,8 @@ Copy for the report and the theatre card do not give it.
 
 With the switch on, the desktop app's 3D view of a CT has an **Inner ear** button. It runs the research model f0s0 of the
 cochlea research repository (`cochlea-autoresearch/view3d`), measures the cochlea on the model's outline, and draws both
-in front of the volume. Its panel says "Research only, not for clinical use" while it is open. Each step is a port of the
-research code:
+in front of the volume. Its panel sits beside the scene and says "Research only, not for clinical use" while it is open.
+Each step is a port of the research code:
 
 1. The locator network finds the cochlea on a 64³ canvas of 0.8 mm at the middle of the scan, or of the 3D view's crop.
 2. The measurer network reads a 96³ crop of 0.2 mm about it: the shares of cochlea and of the rest of the labyrinth, and
@@ -145,8 +145,7 @@ research code:
    smoothing that moves no vertex more than 0.1 mm.
 4. The engine measures the cochlea on the outline (`native/src/cochlea`, the Rust port of `reference.py` with its parity
    fixtures), from the round window heat-map's raw peak.
-5. The scene: the axis, the round window, A and B, the first turn's outer wall by angle, the wall past 360° and a 2 mm
-   electrode ruler.
+5. The scene: the axis, the round window, A and B, the first turn's outer wall by angle, and the wall past 360°.
 
 The networks run in onnxruntime-web's WebAssembly build, in a worker. It does not use the research repository's head
 finder, whose training marks have an open licence question. Code: `src/imaging/innerEar.ts` (inputs and outputs),
@@ -156,19 +155,21 @@ finder, whose training marks have an open licence question. Code: `src/imaging/i
 
 **Measured and estimated.** Solid means measured on this scan's model outline: the axis, the round window, A, B and the
 outer wall from 0° to 360°, coloured by angle. On clinical CT only the first turn is measured, so the wall past 360° is
-dotted in the estimate colour (Schurzig 2018, Eq. 7). The ruler's beads are estimates from A and B, hollow where they sit
-on the estimated wall, and the tip reads "≈" with its range: ± 1.645 standard deviations of the formula's error and of
-the model's error in A and B (0.246 and 0.109 mm mean absolute error on 15 cadaver ears it never saw). These A and B are
-the model's and stay apart from the reader's in the checklist.
+dotted in the estimate colour, the theme's caution colour (Schurzig 2018, Eq. 7). Where an electrode lands is the
+panel's electrode table, from these A and B, as in the checklist and the example ears. Its angles read "≈" without a
+range: the spread fit.py states for "A and B from the research model" is phase 2's arm S, not f0s0, so no error is
+stated for this model. These A and B are the model's and stay apart from the reader's in the checklist.
+
+**The panel** holds A, B and the first turn, the legend, a Bone switch (the bone dimmed behind the meshes, or none), the
+electrode table with one line under it and its other cautions in a closed Details, and, closed, what the model searched
+and how long it took. "Down the axis" joins the 3D view's Front, Side and Top while the inner ear shows. The surface is
+glass, so the wall inside it always shows.
 
 **When it fails.** As the research code's failure rule says: no outline, a measurement that raises, or no A, B or
 first-turn length. The panel gives the reason. The locator looks only within 25.6 mm of the middle, so on a CT of both
 ears the reader crops the 3D view around one ear first (Crop, or Around point). On the synthetic temporal-bone CT the
 measurement gives no first-turn length, and the panel says so. The measurer sees a 19.2 mm cube, so the semicircular
 canals end in a flat cut at its edges (3 to 8% of the labelled labyrinth on six Wimmer CTs).
-
-**Export.** Inner ear STL writes the surface in patient LPS mm, with "research only, not for clinical use" in its header
-and "research" in its file name.
 
 **The model's files** are not in the repository, and VEAcom never downloads them. The desktop app reads
 `userData/cochlea-model/<sha256>.onnx`, or for development the folder that `VEACOM_COCHLEA_MODEL_DIR` names

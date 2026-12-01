@@ -14,7 +14,6 @@ import { ANATOMY_SECTIONS, clearance, earFileReason, EXAMPLE_EAR_SIDES, readExam
 import { focusOnMount } from '../ui/navigation';
 import { ElectrodeTable, electrodeNotes, electrodeResults, useElectrodeChoice } from './ElectrodeTable';
 import { X } from './icons';
-import './PreopChecklist.css';
 
 type Load = { phase: 'loading' } | { phase: 'failed'; message: string } | { phase: 'ready'; ear: ExampleEar };
 interface Session { show: (id: string, shown: boolean) => void; recess: (shown: boolean) => void; goTo: (view: EarView) => void }
