@@ -10,10 +10,12 @@
 // Turning the feature off ends a caliper under way for one of its rows.
 // Last, the 3D view offers the research inner-ear model only with the switch on, and says so when the model's files are
 // not on the computer, as on every computer VEAcom installs on; the Research section offers the example ears, and their
-// pane says the same of their files. At four window sizes, in English and Turkish, nothing in the 3D view or the example
-// ears' pane runs past its pane or the window, the status bar shows, and the inner-ear panel sits beside the scene where
-// the two share 660 px, and under it with the region editor open at 1280 × 800. The model's run and the ears' anatomy
-// need those files and are not checked here (docs/cochlear-view.md).
+// pane says the same of their files. At six window sizes a laptop really gives the app, in English and Turkish, nothing
+// in the 3D view or the example ears' pane runs past its pane or the window, the status bar shows, the inner-ear panel
+// sits beside the scene where the two share 660 px (under it with the region editor open), and the scene keeps its
+// least size. The model's run and the ears' anatomy need those files and are not checked here: the panel says the model
+// is not on this computer, so what it holds with a result (A, B, the wall and the switches in view, the five angle marks
+// in the scene) is checked by hand with the model's files (docs/cochlear-view.md).
 // usage: node tools/check-cochlear-view.cjs TEMPORAL_STUDY [OUTPUT_DIR]
 const { _electron: electron } = require('playwright');
 const fs = require('node:fs/promises');
@@ -32,8 +34,10 @@ const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a
 const unit = a => { const size = Math.hypot(...a); return a.map(value => value / size); };
 /** Degrees between two plane normals, whichever way each points. */
 const tilt = (a, b) => Math.acos(Math.min(1, Math.abs(dot(unit(a), unit(b))))) * 180 / Math.PI;
-/** The window sizes the layout is checked at: small laptops up to the size the window asks for, and one over it. */
-const LAYOUT_SIZES = [[1280, 800], [1440, 900], [1512, 982], [1680, 1000]];
+/** The window sizes the layout is checked at, the ones a window really has on a laptop (the screen less the menu bar and
+ * Dock: 1280 × 800, 1352 × 878, 1440 × 900 and 1512 × 982 screens, a 1680 × 1050 one as the window opens and filled),
+ * each with the least the scene's shorter side may be there, in px. */
+const LAYOUT_SIZES = [[1280, 686, 340], [1352, 764, 400], [1440, 786, 440], [1500, 868, 480], [1500, 936, 480], [1680, 936, 480]];
 /** A line's screen angle folded to (-90°, 90°]: a line has no direction. */
 const fold = degrees => { const turned = ((degrees + 90) % 180 + 180) % 180 - 90; return turned === -90 ? 90 : turned; };
 
@@ -60,7 +64,8 @@ async function main() {
       clipboard.writeText = text => { memory.text = String(text); };
       clipboard.readText = () => memory.text;
     });
-    await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1680, 1000));
+    // The page's own size, not the window's: a window larger than the screen would run past it.
+    await page.setViewportSize({ width: 1680, height: 1000 });
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   };
@@ -477,29 +482,32 @@ async function main() {
     assert.equal(await innerEarPanel.locator('[role="alert"]').textContent(), 'The research inner-ear model is not on this computer.');
     await settled();
     await page.screenshot({ path: path.join(output, 'inner-ear-no-model-en.png') });
-    // At each size nothing runs past its pane or the window, the status bar stays in it, and the panel sits beside the
-    // scene where the two share 660 px (tools/lib/layout-edges.cjs). The viewport is emulated, so each size is exact on
-    // any screen; the 3D view takes 55% of it, beside the series list and the panes.
+    // At each size nothing runs past its pane or the window, the status bar stays in it, the panel sits beside the scene
+    // where the two share 660 px (tools/lib/layout-edges.cjs), and the scene's shorter side keeps its least size. The
+    // viewport is emulated, so each size is exact on any screen; the 3D view takes 55% of it, beside the series list and
+    // the panes.
     const layoutAt = async (panes, name) => {
-      for (const [width, height] of LAYOUT_SIZES) {
+      for (const [width, height, least] of LAYOUT_SIZES) {
         await page.setViewportSize({ width, height });
         await settled();
         assert.deepEqual([...await page.evaluate(layoutProblems, panes), ...await page.evaluate(scenePanelProblems)], [], `${name} at ${width} × ${height}`);
+        const scene = await page.locator('.scene-split > .v3d-host, .scene-split > .anatomy-stage').first().boundingBox();
+        assert.ok(Math.min(scene.width, scene.height) >= least, `${name} at ${width} × ${height}: the scene is ${Math.round(scene.width)} × ${Math.round(scene.height)} px, under ${least} on its shorter side`);
         await page.screenshot({ path: path.join(output, `${name}-${width}x${height}.png`) });
       }
     };
     const panes3d = ['.toolbar-region', '.series-browser', '.imaging-workspace', '.volume-view', '.app-status'];
     await layoutAt(panes3d, 'inner-ear-layout-en');
-    // With the region editor open at 1280 × 800 the scene and the panel share 373 px, and the panel goes under the scene.
-    await page.setViewportSize({ width: 1280, height: 800 });
+    // With the region editor open at 1280 × 686 the scene and the panel share 373 px, and the panel goes under the scene.
+    await page.setViewportSize({ width: 1280, height: 686 });
     await page.locator('[data-action="volume-select"]').click();
     await settled();
-    assert.deepEqual([...await page.evaluate(layoutProblems, panes3d), ...await page.evaluate(scenePanelProblems)], [], 'with the region editor at 1280 × 800');
+    assert.deepEqual([...await page.evaluate(layoutProblems, panes3d), ...await page.evaluate(scenePanelProblems)], [], 'with the region editor at 1280 × 686');
     assert.ok(await page.evaluate(() => {
       const scene = document.querySelector('.volume-view .scene-split > .v3d-host').getBoundingClientRect();
       return document.querySelector('.volume-view .scene-split > .anatomy-panel').getBoundingClientRect().top >= scene.bottom - 1;
     }), 'The panel is under the scene with the region editor open.');
-    await page.screenshot({ path: path.join(output, 'inner-ear-layout-editor-en-1280x800.png') });
+    await page.screenshot({ path: path.join(output, 'inner-ear-layout-editor-en-1280x686.png') });
     await page.locator('[data-action="volume-select"]').click();
     await page.setViewportSize({ width: 1680, height: 1000 });
     await page.getByTestId('volume-close').click();
@@ -535,7 +543,7 @@ async function main() {
     assert.equal(await innerEarButton.count(), 0, 'No inner ear with the switch off.');
     await page.getByTestId('volume-close').click();
     check('The 3D view offers the inner ear and the Research section the example ears only with the switch on; each says so when its files are not on this computer');
-    check('At 1280 × 800 up to 1680 × 1000, in English and Turkish, nothing runs past its pane or the window, the status bar shows, and the inner-ear panel sits beside the scene from 660 px and under it with the region editor open');
+    check('At the six sizes a laptop window has, 1280 × 686 to 1680 × 936, in English and Turkish, nothing runs past its pane or the window, the status bar shows, the inner-ear panel sits beside the scene from 660 px and under it with the region editor open, and the scene keeps its least size');
 
     assert.deepEqual(errors, [], 'No page errors.');
     await fs.writeFile(path.join(output, 'cochlear-view-checks.json'), JSON.stringify({ checks, errors }, null, 2));

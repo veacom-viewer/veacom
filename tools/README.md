@@ -60,8 +60,10 @@ On macOS and Linux, every tool here that opens the desktop app keeps its window 
 and keyboard (`tools/lib/outside-input.cjs`): the desktop checks in `tools/verify.sh`, the other `check-*.cjs` and the
 `profile-*.cjs`. Only `windows-vm/ui-windows-checks.cjs`, which needs real Windows input, goes without. The window shows
 without making the app the active one, so typing goes to the app in front, clicks and scrolls go through to the window
-below, and it keeps drawing while covered. On macOS, if the app becomes active all the same, it is hidden at once and
-keeps drawing, and `capturePage()` still returns the current frame. The checks' own input comes through Playwright, which
+below, and it keeps drawing while covered. On macOS the window is also fully transparent, so it never covers the screen;
+screenshots and measurements come from the page. If the app becomes active all the same, it is hidden at once and keeps
+drawing, and `capturePage()` still returns the current frame. A check that needs a window size sets the page's
+viewport (`page.setViewportSize`), never a window larger than the screen. The checks' own input comes through Playwright, which
 needs neither. A new desktop check calls `ignoreOutsideInput(desktop)` straight after `firstWindow()`. On Windows the
 windows still take real input, as when the Windows checks last passed.
 
@@ -242,11 +244,14 @@ itself. The check:
   this computer. CI has no model files, so the model's own run is checked by hand ([cochlear view](../docs/cochlear-view.md#the-inner-ear-in-3d));
 - in the Research section, finds the example ears only with the switch on, opens one, and finds its pane saying the
   ears are not on this computer; Esc closes it and gives focus back. Their anatomy needs the files and is checked by hand;
-- at 1280 × 800, 1440 × 900, 1512 × 982 and 1680 × 1000 (an emulated viewport, so exact on any screen), with the
-  inner-ear panel open in English and Turkish and with the example ears' pane, finds nothing running past its pane or
-  the window, the status bar inside it, and the panel beside the scene where the two share 660 px, the scene then 400 px
-  wide or more and the whole height; with the region editor open at 1280 × 800, the panel under the scene, the scene
-  keeping 65% of the height or more (`lib/layout-edges.cjs`).
+- at the sizes a window really has on a laptop, the screen less the menu bar and Dock (1280 × 686, 1352 × 764,
+  1440 × 786, 1500 × 868, 1500 × 936 and 1680 × 936, as an emulated viewport, so exact on any screen), with the inner-ear
+  panel open in English and Turkish and with the example ears' pane, finds nothing running past its pane or the window,
+  the status bar inside it, the panel beside the scene where the two share 660 px, and the scene's shorter side at least
+  340, 400, 440 and then 480 px; with the region editor open at 1280 × 686, the panel under the scene, the scene keeping
+  65% of the height or more (`lib/layout-edges.cjs`). The panel here says the model is not on this computer, so what it
+  holds with a result (A, B, the wall and the switches in view, the angle marks in the scene) is checked by hand with
+  the model's files.
 
 CI's desktop job (screens shard) and `tools/verify.sh` run it.
 
