@@ -1233,7 +1233,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       <div style={{ display: showSelection ? 'block' : 'none', width: '42%', minWidth: 330, maxWidth: 560 }}>
         <VoiEditor key={volume.series.id} volume={volume} initialView={initialView} annotations={annotations} disabled={exporting} onApply={applyVoi} />
       </div>
-      {/* The scene and the inner ear's panel (research): side by side while they share 900 px or more, the panel under
+      {/* The scene and the inner ear's panel (research): side by side while they share 660 px or more, the panel under
           the scene when narrower (styles.css, .scene-area). The panel never covers the scene and is kept out of usage data. */}
       <div className="scene-area"><div className="scene-split">
       <div ref={hostRef} className="v3d-host" style={{ background: '#06090c' }}>

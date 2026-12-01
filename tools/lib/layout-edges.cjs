@@ -2,8 +2,8 @@
 // Layout checks run in the page (page.evaluate), for the desktop checks: no control, text or panel past its pane or the
 // window, the status bar inside the window, and nothing scrolling sideways. A part that clips or scrolls (a panel, the
 // canvas host) is checked as a whole: what lies inside it may run under its edge, which its clip or scroll bar is for.
-// And where a research panel sits by its scene (styles.css, .scene-area): beside it only while the scene keeps 480 px
-// and the two share 900 px or more, under it otherwise, the scene keeping at least half the height.
+// And where a research panel sits by its scene (styles.css, .scene-area): beside it while the two share 660 px or more,
+// the scene keeping 400 px and the whole height; under it otherwise, the scene keeping at least 65% of the height.
 
 /** What runs past its pane or the window, as readable lines; none when the layout is right. `panes` are selectors. */
 function layoutProblems(panes) {
@@ -46,10 +46,11 @@ function scenePanelProblems() {
     if (!scene || !panel) continue;
     const area = split.getBoundingClientRect(), at = scene.getBoundingClientRect(), side = panel.getBoundingClientRect();
     const under = side.top >= at.bottom - 1, room = Math.round(area.width);
-    if (room >= 900 && under) problems.push(`the panel is under the scene in ${room} px`);
-    if (room < 900 && !under) problems.push(`the panel is beside the scene in ${room} px`);
-    if (!under && at.width < 480) problems.push(`the scene is ${Math.round(at.width)} px wide beside the panel`);
-    if (under && at.height < area.height / 2 - 1) problems.push(`the scene is ${Math.round(at.height)} px tall, under half of ${Math.round(area.height)}`);
+    if (room >= 660 && under) problems.push(`the panel is under the scene in ${room} px`);
+    if (room < 660 && !under) problems.push(`the panel is beside the scene in ${room} px`);
+    if (!under && at.width < 400) problems.push(`the scene is ${Math.round(at.width)} px wide beside the panel`);
+    if (!under && at.height < area.height - 1) problems.push(`the scene is ${Math.round(at.height)} px tall beside the panel, of ${Math.round(area.height)}`);
+    if (under && at.height < area.height * 0.65 - 1) problems.push(`the scene is ${Math.round(at.height)} px tall, under 65% of ${Math.round(area.height)}`);
   }
   return problems;
 }

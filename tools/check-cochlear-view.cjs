@@ -11,9 +11,9 @@
 // Last, the 3D view offers the research inner-ear model only with the switch on, and says so when the model's files are
 // not on the computer, as on every computer VEAcom installs on; the Research section offers the example ears, and their
 // pane says the same of their files. At four window sizes, in English and Turkish, nothing in the 3D view or the example
-// ears' pane runs past its pane or the window, the status bar shows, and the inner-ear panel sits beside the scene only
-// where the two share 900 px. The model's run and the ears' anatomy need those files and are not checked here
-// (docs/cochlear-view.md).
+// ears' pane runs past its pane or the window, the status bar shows, and the inner-ear panel sits beside the scene where
+// the two share 660 px, and under it with the region editor open at 1280 × 800. The model's run and the ears' anatomy
+// need those files and are not checked here (docs/cochlear-view.md).
 // usage: node tools/check-cochlear-view.cjs TEMPORAL_STUDY [OUTPUT_DIR]
 const { _electron: electron } = require('playwright');
 const fs = require('node:fs/promises');
@@ -478,8 +478,8 @@ async function main() {
     await settled();
     await page.screenshot({ path: path.join(output, 'inner-ear-no-model-en.png') });
     // At each size nothing runs past its pane or the window, the status bar stays in it, and the panel sits beside the
-    // scene only where the two share 900 px (tools/lib/layout-edges.cjs). The viewport is emulated, so each size is exact
-    // on any screen; the 3D view takes 55% of it, beside the series list and the panes.
+    // scene where the two share 660 px (tools/lib/layout-edges.cjs). The viewport is emulated, so each size is exact on
+    // any screen; the 3D view takes 55% of it, beside the series list and the panes.
     const layoutAt = async (panes, name) => {
       for (const [width, height] of LAYOUT_SIZES) {
         await page.setViewportSize({ width, height });
@@ -490,6 +490,18 @@ async function main() {
     };
     const panes3d = ['.toolbar-region', '.series-browser', '.imaging-workspace', '.volume-view', '.app-status'];
     await layoutAt(panes3d, 'inner-ear-layout-en');
+    // With the region editor open at 1280 × 800 the scene and the panel share 373 px, and the panel goes under the scene.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.locator('[data-action="volume-select"]').click();
+    await settled();
+    assert.deepEqual([...await page.evaluate(layoutProblems, panes3d), ...await page.evaluate(scenePanelProblems)], [], 'with the region editor at 1280 × 800');
+    assert.ok(await page.evaluate(() => {
+      const scene = document.querySelector('.volume-view .scene-split > .v3d-host').getBoundingClientRect();
+      return document.querySelector('.volume-view .scene-split > .anatomy-panel').getBoundingClientRect().top >= scene.bottom - 1;
+    }), 'The panel is under the scene with the region editor open.');
+    await page.screenshot({ path: path.join(output, 'inner-ear-layout-editor-en-1280x800.png') });
+    await page.locator('[data-action="volume-select"]').click();
+    await page.setViewportSize({ width: 1680, height: 1000 });
     await page.getByTestId('volume-close').click();
     await page.getByTestId('tool-language').press('Enter');
     await page.getByTestId('language-tr').press('Enter');
@@ -523,7 +535,7 @@ async function main() {
     assert.equal(await innerEarButton.count(), 0, 'No inner ear with the switch off.');
     await page.getByTestId('volume-close').click();
     check('The 3D view offers the inner ear and the Research section the example ears only with the switch on; each says so when its files are not on this computer');
-    check('At 1280 × 800 up to 1680 × 1000, in English and Turkish, nothing runs past its pane or the window, the status bar shows, and the inner-ear panel sits beside the scene only from 900 px');
+    check('At 1280 × 800 up to 1680 × 1000, in English and Turkish, nothing runs past its pane or the window, the status bar shows, and the inner-ear panel sits beside the scene from 660 px and under it with the region editor open');
 
     assert.deepEqual(errors, [], 'No page errors.');
     await fs.writeFile(path.join(output, 'cochlear-view-checks.json'), JSON.stringify({ checks, errors }, null, 2));

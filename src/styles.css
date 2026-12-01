@@ -608,6 +608,8 @@ button.import-place:hover { background: var(--bg-hover); color: var(--text-stron
 .anatomy-swatch[data-kind="neutral"] { background: var(--anatomy-neutral); opacity: .55; }
 .anatomy-swatch[data-kind="line"] { height: 2px; background: var(--anatomy-line); }
 .anatomy-panel .cochlea-readout { padding: 0; border-top: 0; }
+/* In a panel beside the scene the array and the depth take a line each, so the array's name has the panel's width. */
+.anatomy-panel .electrode-choice { grid-template-columns: minmax(0, 1fr); }
 .anatomy-about table { width: 100%; margin-top: var(--space-2); border-collapse: collapse; font-size: var(--text-xs); }
 .anatomy-about th { padding: 3px 0; color: var(--text-secondary); font-weight: 500; text-align: left; }
 .anatomy-about td { padding: 3px 0; color: var(--text-strong); font-variant-numeric: tabular-nums; text-align: right; }
@@ -619,17 +621,20 @@ button.import-place:hover { background: var(--bg-hover); color: var(--text-stron
 .anatomy-details summary, .anatomy-about summary { color: var(--text-secondary); font-weight: 500; cursor: pointer; }
 .anatomy-about tr + tr { border-top: 1px solid var(--line-subtle); }
 .research-examples { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: var(--space-2); }
-/* Where a research panel goes, in the 3D view and the example ears' pane alike: beside the scene while the two share
-   900 px or more, so the scene keeps 570 px; under it when narrower, the scene keeping at least half the height and the
-   panel scrolling by itself. The room the pane gives them decides, not the window: the 3D view takes 55% of the window,
-   less the region editor when it is open. */
+/* Where a research panel goes, in the 3D view and the example ears' pane alike. The scene's height sets how large the
+   model is drawn (a perspective camera with a fixed vertical angle), so the panel takes width, not height: beside the
+   scene while the two share 660 px or more, 330 px wide where the scene keeps 570 px and down to 260 px in a narrower
+   pane, the scene keeping 400 px. Narrower still, as when the region editor is open, the panel goes under the scene,
+   the scene keeping at least 65% of the height and the panel scrolling by itself. The room the pane gives them decides,
+   not the window: the 3D view takes 55% of the window, less the region editor when it is open. */
 .scene-area { container: scene-area / inline-size; display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
 .scene-split { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; }
+.scene-split > .anatomy-panel { width: clamp(260px, 100cqi - 570px, 330px); }
 .v3d-host { position: relative; flex: 1 1 auto; min-width: 0; min-height: 260px; overflow: hidden; }
-@container scene-area (width < 900px) {
+@container scene-area (width < 660px) {
   .scene-split { flex-direction: column; }
-  .scene-split > .v3d-host, .scene-split > .anatomy-stage { flex: 1 1 0; min-height: 50%; }
-  .scene-split > .anatomy-panel { width: auto; flex: 0 1 auto; max-height: 50%; border-left: 0; border-top: 1px solid var(--line-subtle); }
+  .scene-split > .v3d-host, .scene-split > .anatomy-stage { flex: 1 1 0; min-height: 65%; }
+  .scene-split > .anatomy-panel { width: auto; flex: 0 1 auto; max-height: 35%; border-left: 0; border-top: 1px solid var(--line-subtle); }
 }
 .v3d-status { display: flex; flex-wrap: wrap; gap: var(--space-3); padding: 6px 12px; border-top: 1px solid var(--line-subtle); background: var(--bg-chrome); color: var(--text-tertiary); font-size: var(--text-sm); }
 .v3d-status > :last-child { margin-left: auto; }

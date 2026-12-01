@@ -135,9 +135,12 @@ Copy for the report and the theatre card do not give it.
 
 With the switch on, the desktop app's 3D view of a CT has an **Inner ear** button. It runs the research model f0s0 of the
 cochlea research repository (`cochlea-autoresearch/view3d`), measures the cochlea on the model's outline, and draws both
-in front of the volume. Its panel says "Research only, not for clinical use" while it is open. It sits beside the scene
-while the two share 900 px or more, and under it in a narrower 3D view (the 3D view takes 55% of the window), the scene
-keeping at least half the height and the panel scrolling by itself. The example ears' panel follows the same rule.
+in front of the volume. Its panel says "Research only, not for clinical use" while it is open. The scene's height sets
+how large the model is drawn (a perspective camera with a fixed vertical angle), so the panel takes width, not height:
+it sits beside the scene while the two share 660 px or more, 330 px wide where the scene keeps 570 px and down to 260 px
+in a narrower 3D view (the 3D view takes 55% of the window). Narrower still, as when the region editor is open, it goes
+under the scene, the scene keeping at least 65% of the height and the panel scrolling by itself. The example ears'
+panel follows the same rule.
 Each step is a port of the research code:
 
 1. The locator network finds the cochlea on a 64³ canvas of 0.8 mm at the middle of the scan, or of the 3D view's crop.

@@ -244,8 +244,9 @@ itself. The check:
   ears are not on this computer; Esc closes it and gives focus back. Their anatomy needs the files and is checked by hand;
 - at 1280 × 800, 1440 × 900, 1512 × 982 and 1680 × 1000 (an emulated viewport, so exact on any screen), with the
   inner-ear panel open in English and Turkish and with the example ears' pane, finds nothing running past its pane or
-  the window, the status bar inside it, and the panel beside the scene only where the two share 900 px, the scene then
-  480 px wide or more (`lib/layout-edges.cjs`).
+  the window, the status bar inside it, and the panel beside the scene where the two share 660 px, the scene then 400 px
+  wide or more and the whole height; with the region editor open at 1280 × 800, the panel under the scene, the scene
+  keeping 65% of the height or more (`lib/layout-edges.cjs`).
 
 CI's desktop job (screens shard) and `tools/verify.sh` run it.
 
