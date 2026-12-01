@@ -1314,7 +1314,7 @@ export const en = {
   'anatomy.noFile': 'The example ears are not on this computer.',
   'anatomy.badFile': 'The example ear’s file could not be read: {detail}.',
   'anatomy.unoriented': 'The file gives no patient orientation: up and the sides are not the patient’s.',
-  'anatomy.oriented': 'Head up and sides as estimated from the anatomy.',
+  'anatomy.oriented': 'Orientation estimated from the anatomy.',
   'anatomy.panel': 'Example ear',
   'anatomy.cochlea': 'Cochlea',
   'anatomy.cochleaNote': 'Measured on this ear’s outline.',

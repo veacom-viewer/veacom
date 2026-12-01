@@ -216,7 +216,8 @@ outlined. The files carry no scan, so their pane draws meshes only, under "Resea
   radius. The distances run to the drawn surfaces; nothing checks them against the true nerve, and no verdict is shown.
 - **Views.** Whole looks from the side of the head, head up. Facial recess looks down the line from behind its entry.
   Round window looks close up along the line and names the round window, a reference point from the scan's own outline.
-  Head up and the sides come from the file's rotation, which the research repository estimated from the anatomy. A move
+  Head up and the sides come from the file's rotation, which the research repository estimated from the anatomy (the
+  scans lie in their grinding block's frame), so the pane says "Orientation estimated" and gives no angle from it. A move
   eases over 150 ms, at once when the system asks for reduced motion; the inner-ear view's "Down the axis" now eases the
   same way (`src/ui/cameraView.ts`).
 - **Numbers.** A, B and the first-turn length from the file, measured on that ear by the research repository's final

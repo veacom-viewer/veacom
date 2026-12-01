@@ -1317,7 +1317,7 @@ export const tr: Record<keyof typeof en, string> = {
   'anatomy.noFile': 'Örnek kulaklar bu bilgisayarda yok.',
   'anatomy.badFile': 'Örnek kulağın dosyası okunamadı: {detail}.',
   'anatomy.unoriented': 'Dosya hastanın yönünü vermiyor: yukarı ve taraflar hastanınki değil.',
-  'anatomy.oriented': 'Baş yukarıda; taraflar anatomiden tahmin edildi.',
+  'anatomy.oriented': 'Yön anatomiden tahmin edildi.',
   'anatomy.panel': 'Örnek kulak',
   'anatomy.cochlea': 'Koklea',
   'anatomy.cochleaNote': 'Bu kulağın sınırında ölçüldü.',
