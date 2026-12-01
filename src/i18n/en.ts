@@ -1331,6 +1331,8 @@ export const en = {
   'electrode.noEstimate': 'No estimate for {name}: {reason}',
   'electrode.source': 'Contact angles: Schurzig 2018, for a straight lateral-wall array 0.35 mm off the wall, inserted at the round window. Each contact is placed by its distance from the tip ({source}).',
   'electrode.rangeNote': 'Range: about 9 in 10 if the errors were normal, not checked on patients. It combines the formula’s error (27° mean absolute deviation, 47 patients) and readers’ spread in A ({spread} mm). B’s spread is not included, so the range is a lower bound.',
+  'electrode.rangeNoteModel': 'Range: about 9 in 10 if the errors were normal, not checked on patients. It combines the formula’s error (27° mean absolute deviation, 47 patients) and the measurement’s error in A and B.',
+  'electrode.rangeNone': 'No range: the error of the measurement behind these A and B is not stated. The angles are estimates.',
   'electrode.shared': 'The whole array moves together: when one contact is off, all are, the same way. The spacing between contacts is far more certain than any one angle.',
   'electrode.depthNote': '“To the marker” assumes the marker sits at the round window. Insertions often stop short: see 1 to 3 contacts outside. In the one published cohort that could be checked (SlimJ, 45 ears), the full-insertion estimate was 23° deeper than measured.',
   'electrode.bracket': '{name}: MED-EL does not publish where the first channel sits behind the tip. Each contact is shown at the two extremes: last channel at the marker, first channel at the tip.',

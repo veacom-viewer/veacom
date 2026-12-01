@@ -1,23 +1,13 @@
-// The electrode contacts under the checklist's cochlea rows (research): for the array and depth the reader chose, where
-// each contact lands on each side, from that side's A and B (src/imaging/electrodes.ts). The reader draws A and B, so
-// the range takes a reader's spread (`hand`).
+// The electrode contacts table's words and rows (research): the arrays by maker, the depths' names, the rows of each mode
+// and where the positions come from (src/imaging/electrodes.ts). components/ElectrodeTable.tsx draws the table.
 import type { MessageKey } from '../i18n';
-import { ARRAY_TABLE, contactAngles, scenarioDepths, type ArrayPoint, type ContactResult, type ElectrodeArray } from '../imaging/electrodes';
-import { cochleaReading } from './cochleaReading';
-import type { Notes } from './preopChecklist';
+import { ARRAY_TABLE, scenarioDepths, type ArrayPoint, type ContactResult, type ElectrodeArray } from '../imaging/electrodes';
 
 /** The arrays as the table lists them, grouped by maker in its order. */
 export function arraysByMaker(): Array<[string, ElectrodeArray[]]> {
   const groups = new Map<string, ElectrodeArray[]>();
   for (const array of ARRAY_TABLE.arrays) groups.set(array.maker, [...groups.get(array.maker) ?? [], array]);
   return [...groups];
-}
-
-/** Where `array`'s contacts land on `side` with the tip at the `depth` scenario, or null when that side has no estimate
- * from A and B (cochleaReading says why). */
-export function electrodeReading(notes: Notes, side: 'right' | 'left', array: ElectrodeArray, depth: string): ContactResult | null {
-  const estimate = cochleaReading(notes, side).estimate;
-  return estimate ? contactAngles(estimate.a, estimate.b, array, depth, 'hand') : null;
 }
 
 /** A depth scenario's name on screen: to the marker, to a further marker, or a count of contacts left outside. */

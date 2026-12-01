@@ -1334,6 +1334,8 @@ export const tr: Record<keyof typeof en, string> = {
   'electrode.noEstimate': '{name} için tahmin yok: {reason}',
   'electrode.source': 'Kontakt açıları: Schurzig 2018’e göre, duvardan 0.35 mm içeride duran ve yuvarlak pencereden takılan düz lateral duvar elektrodu için. Her kontakt uca uzaklığına göre yerleştirildi ({source}).',
   'electrode.rangeNote': 'Aralık: hatalar normal dağılsaydı yaklaşık 10’da 9; hastada denenmedi. Formülün hatasını (47 hastada ortalama mutlak sapma 27°) ve okuyucuların A’daki farkını ({spread} mm) birleştirir. B’deki fark dahil değil; aralık bu yüzden alt sınırdır.',
+  'electrode.rangeNoteModel': 'Aralık: hatalar normal dağılsaydı yaklaşık 10’da 9; hastada denenmedi. Formülün hatasını (47 hastada ortalama mutlak sapma 27°) ve A ile B’deki ölçüm hatasını birleştirir.',
+  'electrode.rangeNone': 'Aralık yok: bu A ve B’yi veren ölçümün hatası belirtilmemiş. Açılar tahmindir.',
   'electrode.shared': 'Elektrot tek parça kayar: bir kontakt yanlışsa hepsi aynı yöne yanlıştır. Kontaktlar arası açı, tek bir kontaktın açısından çok daha kesindir.',
   'electrode.depthNote': '“Marker’a kadar”, marker’ın yuvarlak pencerede durduğunu varsayar. Takma çoğu zaman daha kısa kalır: 1–3 kontakt dışarıda seçeneklerine bakın. Kontrol edilebilen tek yayınlanmış seride (SlimJ, 45 kulak) tam takma tahmini ölçülenden 23° derindi.',
   'electrode.bracket': '{name}: MED-EL ilk kanalın uçtan uzaklığını yayınlamıyor. Her kontakt iki uç durumla gösterilir: son kanal marker’da, ilk kanal uçta.',
