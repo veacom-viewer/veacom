@@ -128,6 +128,21 @@ describe('cochlea calipers', () => {
     const rows = checklistRows('temporal', state.answers, state.notes, 'en', true).at(-1)?.items ?? [];
     assert.deepEqual(rows.map(row => row.sides.map(side => [side.word, side.marked])), [[['9.08 mm', true], ['8.50 mm', true]], [['–', false], ['–', false]]]);
   });
+
+  it('never count a line that could not be measured, and say why in the copy beside a measured side', () => {
+    const same = noted('cochleaA', [A_POINTS[0], A_POINTS[0]], 'left');
+    assert.deepEqual(same.caliper.result, { unavailable: 'caliper.samePoint', side: 'left' });
+    const sides = (notes: Notes) => checklistRows('temporal', {}, notes, 'en', true).at(-1)?.items[0].sides.map(side => [side.word, side.marked]);
+    // Alone, it leaves the row unmarked and out of the copy.
+    const alone: Notes = { 'cochlea-a': { left: same } };
+    assert.deepEqual(sides(alone), [['–', false], ['Unavailable: both points are the same', false]]);
+    assert.ok(unmarkedItems('temporal', {}, alone, true).includes('cochlea-a'));
+    assert.ok(!checklistSummary('temporal', {}, alone, 'en', true).includes('Cochlea A'));
+    // Beside a measured side, the copy says why this one has no value; the readout has nothing to estimate from.
+    const beside: Notes = { 'cochlea-a': { right: noted('cochleaA', A_POINTS), left: same } };
+    assert.ok(checklistSummary('temporal', {}, beside, 'en', true).includes('Cochlea A: Right 9.08 mm (slice 41/120, coronal oblique 40°), Left Unavailable: both points are the same (slice 41/120, coronal oblique 40°)'));
+    assert.deepEqual(cochleaReading(beside, 'left'), { why: 'measure' });
+  });
 });
 
 describe('A and B together', () => {

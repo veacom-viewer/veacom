@@ -5,6 +5,7 @@
 // axis; two Shift-snapped handle drags turn the coronal plane into the plane of the basal turn; the slab menu gives it a
 // 1 mm MinIP; A and B are measured from the checklist by clicking the outer wall where the fixture's manifest puts it;
 // and the readout under them gives the estimates the manifest computed independently. Screenshots in English and Turkish.
+// Last: a line whose two points are moved onto each other says Unavailable in its cell and does not count as measured.
 // usage: node tools/check-cochlear-view.cjs TEMPORAL_STUDY [OUTPUT_DIR]
 const { _electron: electron } = require('playwright');
 const fs = require('node:fs/promises');
@@ -203,7 +204,10 @@ async function main() {
     assert.equal(await checklist().locator('[data-item="cochlea-a"] .preop-choice').count(), 2, 'A has a side each, and no answers.');
     assert.equal(await checklist().locator('[data-item="cochlea-a"] [data-action="checklist-answer"]').count(), 0);
     const bar = checklist().getByTestId('checklist-detail');
-    const measure = async (item, which, points) => {
+    /** Where a point of the cochlear view lies on screen, to the whole pixel: a point put there twice is one point. */
+    const pixelOf = async point => (await screenOf(paneIndex('coronal'), point)).map(Math.round);
+    /** Measures an item's side by clicking its two points; `whole`: at whole pixels (pixelOf). */
+    const measure = async (item, which, points, whole = false) => {
       await checklist().locator(`[data-item="${item}"] [data-action="checklist-select"]`).click();
       await checklist().locator(`[data-testid="checklist-detail"][data-detail-item="${item}"]`).waitFor();
       await bar.locator(`[data-detail-side="${which}"] [data-action="checklist-caliper"]`).click();
@@ -212,7 +216,7 @@ async function main() {
       now = await state();
       for (const [index, point] of points.entries()) {
         assert.match(await hint.textContent(), new RegExp(`\\(${index + 1}/2\\)`));
-        await page.mouse.click(...await screenOf(paneIndex('coronal'), point));
+        await page.mouse.click(...await (whole ? pixelOf(point) : screenOf(paneIndex('coronal'), point)));
         await page.waitForTimeout(150);
       }
       await hint.waitFor({ state: 'detached' });
@@ -324,6 +328,36 @@ async function main() {
     assert.equal(await box.count(), 0);
     assert.equal(await value('first-turn', 'left'), 'Unavailable');
     check('B slanted from A, or off its plane, is said beside the values and in the box; dismissing the box keeps the words beside them');
+
+    // A line whose two points are moved onto each other cannot be measured. Its cell says so in a word, the count
+    // leaves it out, and its label on the image says why.
+    const cellOf = (item, which) => checklist().locator(`[data-item="${item}"] [data-side="${which}"] .preop-measured span`);
+    const counted = async () => Number((await checklist().locator('.preop-count').textContent()).split('/')[0]);
+    const leftA = moved(cochlea.a, 0.68, 45);
+    await measure('cochlea-a', 'left', leftA, true);
+    assert.equal(await cellOf('cochlea-a', 'left').getAttribute('class'), null, 'A measured side has no caution.');
+    const measuredSides = await counted();
+    const from = await pixelOf(leftA[1]), onto = await pixelOf(leftA[0]);
+    await page.mouse.move(...from); await page.mouse.down(); await page.mouse.move(...onto, { steps: 6 }); await page.mouse.up();
+    await page.waitForFunction(element => element.textContent === 'Unavailable', await cellOf('cochlea-a', 'left').elementHandle());
+    assert.equal(await cellOf('cochlea-a', 'left').getAttribute('class'), 'is-caution', 'In the caution colour, not as a side nothing was drawn on.');
+    assert.equal(await counted(), measuredSides - 1, 'It does not count as measured.');
+    // The label puts the name and the reason on a line each, so its words are compared without what joins them.
+    const spoken = (await page.locator('[data-annotation-id] .annotation-label').allTextContents()).map(label => label.replace(/[\s·]/g, ''));
+    assert.ok(spoken.includes('CochleaAUnavailable:bothpointsarethesame'), `Its label on the image says why: ${spoken.join(' | ')}`);
+    assert.equal(await value('first-turn', 'left'), '–', 'The readout has nothing to estimate that side from.');
+    await checklist().locator('[data-item="cochlea-a"]').scrollIntoViewIfNeeded();
+    await settled();
+    await page.screenshot({ path: path.join(output, 'cochlear-view-unavailable-en.png') });
+    await page.getByTestId('tool-language').press('Enter');
+    await page.getByTestId('language-tr').press('Enter');
+    await checklist().getByText('Ameliyat öncesi kontrol').waitFor();
+    assert.equal(await cellOf('cochlea-a', 'left').textContent(), 'Ölçülemedi');
+    await page.screenshot({ path: path.join(output, 'cochlear-view-unavailable-tr.png') });
+    await page.getByTestId('tool-language').press('Enter');
+    await page.getByTestId('language-en').press('Enter');
+    await checklist().getByText('Pre-operative check').waitFor();
+    check('A line whose points are moved onto each other says Unavailable in its cell and does not count as measured');
 
     assert.deepEqual(errors, [], 'No page errors.');
     await fs.writeFile(path.join(output, 'cochlear-view-checks.json'), JSON.stringify({ checks, errors }, null, 2));

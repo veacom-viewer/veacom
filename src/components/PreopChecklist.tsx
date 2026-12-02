@@ -69,12 +69,16 @@ export function PreopChecklist({ series, research, hidePatient, onClose, onNote,
   const select = (id: string) => { if (id !== selected.id) setSelectedId(id); };
   const sidesOf = (sided: boolean): Side[] => sided ? ['right', 'left'] : ['both'];
   const total = items.reduce((sum, item) => sum + (item.sided ? 2 : 1), 0);
-  /** What a row its caliper measures alone shows on a side: the measurement, or null. */
+  /** What a row its caliper measures alone shows on a side: – with nothing drawn; its measurement; or "Unavailable", in
+   * the caution colour, where the caliper could not measure (the drawing's label says why). Only a measurement counts
+   * as done. */
   const measuredOn = (item: ChecklistItem, side: Side) => {
     const result = item.measure ? state.notes[item.id]?.[side]?.caliper?.result : undefined;
-    return result && 'reading' in result ? caliperShort(result, locale) : null;
+    if (!result) return { text: '–', tone: 'is-empty', measured: false };
+    const measured = 'reading' in result;
+    return { text: caliperShort(result, locale), tone: measured ? undefined : 'is-caution', measured };
   };
-  const done = items.reduce((sum, item) => sum + sidesOf(item.sided).filter(side => item.measure ? measuredOn(item, side) : state.answers[item.id]?.[side]).length, 0);
+  const done = items.reduce((sum, item) => sum + sidesOf(item.sided).filter(side => item.measure ? measuredOn(item, side).measured : state.answers[item.id]?.[side]).length, 0);
   /** `next` after `sides` of `item` were answered. With the pane on one of the item's planes, the slice on screen is
    * remembered for Show, and a side marked present notes it by itself (noteAnswered). */
   const answered = (next: ChecklistState, item: ChecklistItem, sides: readonly Side[]) => {
@@ -228,7 +232,7 @@ export function PreopChecklist({ series, research, hidePatient, onClose, onNote,
             {sidesOf(item.sided).map(side => <div className="preop-side" key={side} data-side={side}>
               {/* A row its caliper measures alone shows the measurement where others have answers; the keys still focus it. */}
               {item.measure ? <div className="preop-choice preop-measured" role="group" tabIndex={-1} aria-label={named(side)}>
-                <span className={measuredOn(item, side) ? undefined : 'is-empty'}>{measuredOn(item, side) ?? '–'}</span></div>
+                <span className={measuredOn(item, side).tone}>{measuredOn(item, side).text}</span></div>
               /* The keys focus the whole side (tabIndex -1 keeps Tab on its buttons); each answer shows its keys. */
               : <div className="preop-choice" role="radiogroup" tabIndex={-1} aria-label={named(side)}>
                 {options.map((option, index) => {

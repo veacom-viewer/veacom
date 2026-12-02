@@ -60,9 +60,11 @@
 .preop-undo { flex: none; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0; padding: 8px 12px; border-top: 1px solid var(--line-subtle); background: var(--bg-chrome); color: var(--text-secondary); font-size: var(--text-sm); }
 .preop-print-failed { flex: none; margin: 0; padding: 8px 12px; border-top: 1px solid var(--line-subtle); background: var(--bg-chrome); color: var(--danger); font-size: var(--text-sm); }
 .preop-checklist > footer { flex: none; display: flex; justify-content: flex-end; align-items: center; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line-subtle); background: var(--bg-chrome); }
-/* A row its caliper measures alone (the cochlea's A and B, research): its measurement where other rows have answers. */
+/* A row its caliper measures alone (the cochlea's A and B, research): its measurement where other rows have answers, or
+   a word in the caution colour where the caliper could not measure. */
 .preop-measured { align-items: center; justify-content: center; height: var(--control-sm); color: var(--text-strong); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 .preop-measured .is-empty { color: var(--text-tertiary); }
+.preop-measured .is-caution { color: var(--warning); }
 /* What A and B give, under their rows, in the list's Right and Left columns: each column 136px after a 6px gap. */
 .cochlea-readout { padding: 2px 12px 8px; border-top: 1px solid var(--line-subtle); }
 .cochlea-readout table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: var(--text-sm); }
