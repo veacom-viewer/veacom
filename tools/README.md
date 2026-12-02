@@ -212,6 +212,7 @@ CI's desktop job (screens shard) and `tools/verify.sh` run it.
 ```sh
 node tools/fixtures/make-sinus-study.mjs /tmp/sinus-study
 node tools/check-close-calipers.cjs /tmp/sinus-study test-results/close-calipers
+```
 
 ## Cochlear view (research)
 
