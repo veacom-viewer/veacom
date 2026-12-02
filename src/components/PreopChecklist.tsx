@@ -51,7 +51,8 @@ export function PreopChecklist({ series, research, hidePatient, onClose, onNote,
   const detected = checklistKind(series);
   // Kept per study while the viewer is open (closing the panel keeps it); a caliper on the image records into it too.
   const saved = useSyncExternalStore(subscribeChecklists, () => keptChecklist(key));
-  const state: ChecklistState = saved ? { ...saved, kind: detected ?? saved.kind } : { kind: detected ?? 'pns', answers: {}, notes: {} };
+  // The list is the one the reader chose, else the one the descriptions of the series shown name.
+  const state: ChecklistState = saved ? { ...saved, kind: saved.chosen ? saved.kind : detected ?? saved.kind } : { kind: detected ?? 'pns', answers: {}, notes: {} };
   // "Copied" holds while Copy would give the text that was copied. An answer or a measurement changes that text, and so
   // do the list, the language and the research switch, which takes its rows out of the copy or puts them in.
   const report = checklistSummary(state.kind, state.answers, state.notes, locale, research);
@@ -62,7 +63,6 @@ export function PreopChecklist({ series, research, hidePatient, onClose, onNote,
   const body = useRef<HTMLDivElement>(null);
   // The side column the keys last used, for ↑ and ↓ out of a one-answer row.
   const column = useRef<'right' | 'left'>('right');
-  const list = CHECKLISTS[state.kind];
   // The research rows (the cochlea's A and B) join the temporal-bone list only while the feature is on; every view of
   // the list below reads these groups.
   const groups = checklistGroups(state.kind, research);
@@ -213,14 +213,14 @@ export function PreopChecklist({ series, research, hidePatient, onClose, onNote,
     keys(event);
   }}>
     <header><ClipboardCheck size={17} aria-hidden="true" /><h2 ref={headingRef} tabIndex={-1}>{t('checklist.title')}</h2>
-      {/* A recognised study shows its own list only; the choice is offered when the descriptions do not say. */}
-      {detected && <span className="preop-kind-name">{list.title[locale]}</span>}
       <span className="preop-count" aria-label={t('checklist.count', { done, total })}>{done} / {total}</span>
       <button type="button" className="icon-button" aria-label={t('checklist.close')} data-action="checklist-close" onClick={onClose}><X size={16} /></button></header>
-    {!detected && <div className="preop-kinds" role="radiogroup" aria-label={t('checklist.kind')}>
+    {/* Both lists on every CT: the descriptions can name the wrong one (a temporal bone series in a study filed as a
+        sinus CT), and then only the reader can turn the list. */}
+    <div className="preop-kinds" role="radiogroup" aria-label={t('checklist.kind')}>
       {(['pns', 'temporal'] as const).map((kind: ChecklistKind) => <button key={kind} type="button" role="radio" aria-checked={state.kind === kind} data-action="checklist-kind" className={state.kind === kind ? 'is-selected' : ''}
-        onClick={() => update({ ...state, kind })}>{CHECKLISTS[kind].title[locale]}</button>)}
-    </div>}
+        onClick={() => update({ ...state, kind, chosen: true })}>{CHECKLISTS[kind].title[locale]}</button>)}
+    </div>
     <div className="preop-columns">
       <span>{unmarked.length > 0 && <button type="button" className="text-button preop-unmarked" data-action="checklist-unmarked" data-tooltip={t('checklist.unmarkedTip')}
         aria-description={t('checklist.unmarkedTip')} onClick={goToUnmarked}>{t('checklist.unmarked', { count: unmarked.length })}</button>}</span>

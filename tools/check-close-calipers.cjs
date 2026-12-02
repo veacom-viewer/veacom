@@ -5,7 +5,8 @@
 // window and says so with Undo. Esc ends one; "Copy for the report" gives every value with its side and slice, and the
 // theatre card prints them on one A4 page (the print dialog is replaced by Electron's printToPDF of the same page).
 // Screenshots in English and Turkish. Last, on a smoke CT (tools/fixtures/make-smoke-study.mjs), whose description names
-// no checklist: a caliper under way ends when the checklist no longer shows its row.
+// no checklist: every CT offers both lists, the one the reader chose stays, and a caliper under way ends when the
+// checklist no longer shows its row.
 // usage: node tools/check-close-calipers.cjs SINUS_STUDY [OUTPUT_DIR]
 const { _electron: electron } = require('playwright');
 const fs = require('node:fs/promises');
@@ -46,9 +47,13 @@ async function main() {
     const settled = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const pane = page.locator('.viewport-cell.is-active [data-testid="dicom-viewport"]');
     const checklist = page.getByTestId('preop-checklist');
+    // The two lists, above the rows on every CT: which is offered, and which one is shown.
+    const lists = checklist.locator('[data-action="checklist-kind"]');
+    const offered = () => lists.evaluateAll(buttons => buttons.map(button => `${button.textContent}${button.getAttribute('aria-checked') === 'true' ? ' (shown)' : ''}`));
+    const sinusShown = ['Sinus CT · before surgery (shown)', 'Temporal bone CT · before surgery'], temporalShown = ['Sinus CT · before surgery', 'Temporal bone CT · before surgery (shown)'];
     await page.getByTestId('tool-assessment').click();
     await checklist.waitFor();
-    assert.equal(await checklist.locator('.preop-kind-name').textContent(), 'Sinus CT · before surgery', 'The sinus CT opens the CLOSE checklist.');
+    assert.deepEqual(await offered(), sinusShown, 'The sinus CT opens the CLOSE checklist, and offers the other list too.');
 
     // A plane through the fixture: coronal at y, or sagittal at x; the image fills the pane, centred.
     const show = async (plane, at) => {
@@ -473,10 +478,12 @@ async function main() {
     assert.equal(await bar.getAttribute('data-detail-item'), 'lamina');
     check('Yes notes the slice on the item\'s plane by itself and No takes it away; Show goes to it; Enter on a row shows its item');
 
-    // A caliper ends with its row. A CT whose descriptions name no list (the smoke CT, opened through the menu) offers
-    // both lists: choosing the one already shown ends nothing; choosing the other takes the rows away, so the caliper
-    // under way ends, the left button gets its tool back and the checklist's keys work again. The same when the pane
-    // goes to a series of that study whose description names the other list.
+    // A caliper ends with its row, and the list the reader chose stays. A CT whose descriptions name no list (the smoke
+    // CT, opened through the menu) starts on the sinus list. Until the reader chooses, the list follows the series shown:
+    // a series of that study whose description names the temporal bone turns it, which takes the rows away, so the
+    // caliper under way ends and the left button gets its tool back. Choosing the list already shown ends nothing;
+    // choosing the other ends the caliper, and the checklist's keys work again. A list the reader chose stays when the
+    // pane goes to the series that names the other, and so does its caliper.
     const generator = path.join(__dirname, 'fixtures', 'make-smoke-study.mjs'), unnamed = path.join(userData, 'unnamed-study');
     await fs.mkdir(unnamed);
     execFileSync(process.execPath, [generator, path.join(unnamed, 'plain')]);
@@ -489,11 +496,21 @@ async function main() {
       if (await page.evaluate(() => window.__VEACOM_TEST__.state().activeSeriesId) !== id) await page.locator(`[data-testid="series-${id}"]`).click();
       await page.waitForFunction(id => window.__VEACOM_TEST__.state().activeSeriesId === id && window.__VEACOM_TEST__.state().fullVolumeLoaded, id, { timeout: 90_000 });
     };
-    const lists = checklist.locator('[data-action="checklist-kind"]'), hint = page.getByTestId('caliper-hint');
+    const hint = page.getByTestId('caliper-hint');
     const windowTool = () => page.getByTestId('tool-quick-window').getAttribute('aria-pressed');
     await showSeries('Synthetic CI smoke CT');
     await lists.first().waitFor();
-    assert.deepEqual(await lists.evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-checked'))), ['true', 'false'], 'A CT that names no list offers both, the sinus list chosen.');
+    assert.deepEqual(await offered(), sinusShown, 'A CT that names no list starts on the sinus list.');
+    await select('keros');
+    await caliperButton('keros', 'right').click();
+    await hint.waitFor();
+    await showSeries('Synthetic temporal bone CT');
+    await hint.waitFor({ state: 'detached' });
+    assert.deepEqual(await offered(), temporalShown, 'That series names its list, and offers the other too.');
+    assert.equal(await windowTool(), 'true', 'The left button has its window tool back.');
+    await showSeries('Synthetic CI smoke CT');
+    await settled();
+    assert.deepEqual(await offered(), sinusShown, 'With no list chosen, the list follows the series shown.');
     await select('keros');
     await caliperButton('keros', 'right').click();
     await hint.waitFor();
@@ -512,10 +529,10 @@ async function main() {
     await caliperButton('keros', 'right').click();
     await hint.waitFor();
     await showSeries('Synthetic temporal bone CT');
-    await hint.waitFor({ state: 'detached' });
-    assert.equal(await checklist.locator('.preop-kind-name').textContent(), 'Temporal bone CT · before surgery', 'That series names its list.');
-    assert.equal(await windowTool(), 'true', 'The left button has its window tool back.');
-    check('A caliper under way ends when the checklist no longer shows its row: the other list chosen, or a series that names the other list shown');
+    await settled();
+    assert.deepEqual(await offered(), sinusShown, 'The list the reader chose stays on a series that names the other.');
+    assert.equal(await caliperButton('keros', 'right').getAttribute('aria-pressed'), 'true', 'Its caliper stays under way.');
+    check('Every CT offers both lists and the one chosen stays; a caliper under way ends when the checklist no longer shows its row: the other list chosen, or a series that names the other list shown');
 
     assert.deepEqual(errors, [], 'No page errors.');
     await fs.writeFile(path.join(output, 'close-calipers-checks.json'), JSON.stringify({ checks, errors }, null, 2));
