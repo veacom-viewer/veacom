@@ -463,8 +463,8 @@ export interface DesktopBridge {
   landmarkModel?: (part: 'stageA' | 'stageB' | 'poseV3', onProgress?: (received: number) => void) => Promise<ArrayBuffer>;
   /** Stops the model's download under way. */
   cancelLandmarkModel?: () => Promise<void>;
-  /** One of the research inner-ear model's graphs (electron/cochlea-model.cjs): read from this computer only, checked by
-   *  size and SHA-256; never downloaded. */
+  /** One of the research inner-ear model's graphs (electron/cochlea-model.cjs): downloaded from VEAcom's site the first
+   *  time, which hands out the Hugging Face files the manifest pins, checked by size and SHA-256 and kept. */
   cochleaModel?: (part: 'loc' | 'fine') => Promise<ArrayBuffer>;
   /** An example ear for the cochlea screen's surrounding-anatomy preview (electron/example-ears.cjs): read from this
    *  computer only; null when it is not there. */

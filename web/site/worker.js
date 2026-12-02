@@ -7,12 +7,13 @@
 // Nothing else is fetched: a name that is not in a manifest is not found. The Worker keeps each file it fetched in
 // Cloudflare's cache under its own address, so Hugging Face is asked rarely and never sees who asked; only a whole file
 // is kept, never Hugging Face's short-lived redirect or an error. The page still connects only to this site.
+import innerEar from '../../electron/cochlea-model.json' with { type: 'json' };
 import landmarks from '../../electron/landmark-model.json' with { type: 'json' };
 
 /** Each model file the site hands out, by its name under /models/, and where it lives on Hugging Face. When a manifest
  * moves on to a new file, the old one stays listed here (as a manifest of retired files), because app releases that
  * pinned it still ask for it. */
-const MODEL_FILES = new Map([landmarks].flatMap(manifest => Object.values(manifest.files).map(entry =>
+const MODEL_FILES = new Map([landmarks, innerEar].flatMap(manifest => Object.values(manifest.files).map(entry =>
   [entry.file, `https://huggingface.co/${manifest.repository}/resolve/${manifest.revision}/${entry.file}`])));
 
 /** A model file, from Cloudflare's cache or from Hugging Face, streamed as it arrives; the reader checks its size and

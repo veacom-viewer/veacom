@@ -1262,7 +1262,7 @@ export const en = {
   'research.cochleaHelp': 'Adds A and B to the temporal-bone checklist, with lengths and insertion angles from them, and a 1 mm slab. Research feature, not for clinical use.',
   'research.cochleaOn': 'Cochlea measurement is on: a research feature, not for clinical use.',
   'innerEar.desktopOnly': 'The inner ear needs the desktop app: its engine measures the cochlea.',
-  'innerEar.noModel': 'The research inner-ear model is not on this computer.',
+  'innerEar.noModel': 'The research inner-ear model could not be downloaded from viewer.veacom.app: {detail}',
   'innerEar.modelFailed': 'The inner-ear model failed: {detail}',
   'innerEar.needsCt': 'The inner ear needs a CT in Hounsfield units.',
   'innerEar.noOutline': 'The model found no inner ear in this CT.',

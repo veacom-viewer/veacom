@@ -8,14 +8,14 @@
 // Then: a line whose two points are moved onto each other says Unavailable in its cell and does not count as measured.
 // "Copied" holds only while Copy would give the copied text, so it goes with the language and with the switch.
 // Turning the feature off ends a caliper under way for one of its rows.
-// Last, the 3D view offers the research inner-ear model only with the switch on, and says so when the model's files are
-// not on the computer, as on every computer VEAcom installs on; the Research section offers the example ears, and their
-// pane says the same of their files. At six window sizes a laptop really gives the app, in English and Turkish, nothing
+// Last, the 3D view offers the research inner-ear model only with the switch on. The check keeps the model's download
+// offline, so it never fetches or runs the model, and the panel must say the download failed and why. The Research
+// section offers the example ears, and their pane says their files are not on this computer. At six window sizes a laptop really gives the app, in English and Turkish, nothing
 // in the 3D view or the example ears' pane runs past its pane or the window, the status bar shows, the inner-ear panel
 // sits beside the scene where the two share 660 px (under it with the region editor open), and the scene keeps its
-// least size. The model's run and the ears' anatomy need those files and are not checked here: the panel says the model
-// is not on this computer, so what it holds with a result (A, B, the wall and the switches in view, the five angle marks
-// in the scene) is checked by hand with the model's files (docs/cochlear-view.md).
+// least size. The model's run and the ears' anatomy are not checked here. The panel holds only the failed download, so
+// what it holds with a result (A, B, the wall and the switches in view, the five angle marks in the scene) is checked by
+// hand with the model (docs/cochlear-view.md).
 // usage: node tools/check-cochlear-view.cjs TEMPORAL_STUDY [OUTPUT_DIR]
 const { _electron: electron } = require('playwright');
 const fs = require('node:fs/promises');
@@ -63,6 +63,13 @@ async function main() {
       const memory = { text: '' };
       clipboard.writeText = text => { memory.text = String(text); };
       clipboard.readText = () => memory.text;
+    });
+    // The models' downloads fail as they would offline (electron/model-files.cjs looks fetch up when it downloads): the
+    // check fetches no model and runs none.
+    await desktop.evaluate(() => {
+      const real = globalThis.fetch;
+      globalThis.fetch = (input, init) => String(input instanceof Request ? input.url : input).startsWith('https://viewer.veacom.app/models/')
+        ? Promise.reject(new Error('offline in this check')) : real(input, init);
     });
     // The page's own size, not the window's: a window larger than the screen would run past it.
     await page.setViewportSize({ width: 1680, height: 1000 });
@@ -471,15 +478,15 @@ async function main() {
     await page.getByTestId('tool-inspector').click();
     check('Turning the feature off ends a caliper under way for one of its rows');
 
-    // The 3D view offers the research inner-ear model with the switch on. Without the model's files it says so, under
-    // the research notice, and does not suggest a crop: the model never ran.
+    // The 3D view offers the research inner-ear model with the switch on. When its download fails it says so and why,
+    // under the research notice, and does not suggest a crop: the model never ran.
     const innerEarButton = page.locator('.v3d-toolbar button', { hasText: 'Inner ear' }), innerEarPanel = page.getByTestId('volume-view').locator('.anatomy-panel');
     await page.getByTestId('tool-3d').click();
     await page.getByTestId('volume-view').waitFor();
     await innerEarButton.click();
     await innerEarPanel.locator('[role="alert"]').waitFor();
     assert.equal(await innerEarPanel.locator('.anatomy-notice').textContent(), 'Research only, not for clinical use');
-    assert.equal(await innerEarPanel.locator('[role="alert"]').textContent(), 'The research inner-ear model is not on this computer.');
+    assert.equal(await innerEarPanel.locator('[role="alert"]').textContent(), 'The research inner-ear model could not be downloaded from viewer.veacom.app: offline in this check');
     await settled();
     await page.screenshot({ path: path.join(output, 'inner-ear-no-model-en.png') });
     // At each size nothing runs past its pane or the window, the status bar stays in it, the panel sits beside the scene
@@ -542,7 +549,7 @@ async function main() {
     await page.getByTestId('volume-view').waitFor();
     assert.equal(await innerEarButton.count(), 0, 'No inner ear with the switch off.');
     await page.getByTestId('volume-close').click();
-    check('The 3D view offers the inner ear and the Research section the example ears only with the switch on; each says so when its files are not on this computer');
+    check('The 3D view offers the inner ear and the Research section the example ears only with the switch on; each says why it has nothing to show');
     check('At the six sizes a laptop window has, 1280 × 686 to 1680 × 936, in English and Turkish, nothing runs past its pane or the window, the status bar shows, the inner-ear panel sits beside the scene from 660 px and under it with the region editor open, and the scene keeps its least size');
 
     assert.deepEqual(errors, [], 'No page errors.');

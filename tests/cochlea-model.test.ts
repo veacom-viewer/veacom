@@ -1,10 +1,10 @@
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { afterEach, describe, it } from 'node:test';
+import { afterEach, describe, it, mock } from 'node:test';
 
 const require = createRequire(import.meta.url);
 const { FILES, createCochleaModel } = require('../electron/cochlea-model.cjs');
@@ -28,17 +28,30 @@ describe('the research inner-ear model on the desktop', () => {
 
   it('reads a graph from userData or the development folder only when its size and SHA-256 match', async () => {
     const { userData, folder, bytes, files } = await setup();
-    const model = createCochleaModel({ userData, folder, files });
-    await assert.rejects(model.get('loc'), /not on this computer/);
+    // Offline: what is not on the computer cannot be had.
+    const offline = async () => { throw new Error('offline'); };
+    const model = createCochleaModel({ userData, folder, files, fetchImpl: offline });
+    await assert.rejects(model.get('loc'), /offline/);
     await writeFile(path.join(folder, 'f0s0_loc.onnx'), Buffer.concat([bytes, Buffer.from([1])]));
-    await assert.rejects(model.get('loc'), /not on this computer/, 'A file of another size is not the model.');
+    await assert.rejects(model.get('loc'), /offline/, 'A file of another size is not the model.');
     await writeFile(path.join(folder, 'f0s0_loc.onnx'), bytes.map(byte => byte ^ 1));
-    await assert.rejects(model.get('loc'), /not on this computer/, 'A file with another hash is not the model.');
+    await assert.rejects(model.get('loc'), /offline/, 'A file with another hash is not the model.');
     await writeFile(path.join(folder, 'f0s0_loc.onnx'), bytes);
     assert.deepEqual(await model.get('loc'), bytes);
     await mkdir(path.join(userData, 'cochlea-model'));
     await writeFile(path.join(userData, 'cochlea-model', `${files.loc.sha256}.onnx`), bytes);
-    assert.deepEqual(await createCochleaModel({ userData, folder: undefined, files }).get('loc'), bytes, 'A kept file needs no development folder.');
+    assert.deepEqual(await createCochleaModel({ userData, folder: undefined, files, fetchImpl: offline }).get('loc'), bytes, 'A kept file needs no development folder.');
     for (const part of ['other', '../loc', 7]) await assert.rejects(model.get(part), /Unknown model file/);
+  });
+
+  it('downloads a graph from the site the first time, then keeps it', async () => {
+    const { userData, bytes, files } = await setup();
+    const fetchImpl = mock.fn(async (_input: string, _init?: RequestInit) => new Response(new Uint8Array(bytes)));
+    const model = createCochleaModel({ userData, folder: undefined, files, fetchImpl });
+    assert.deepEqual(Buffer.from(await model.get('loc')), bytes);
+    assert.equal(fetchImpl.mock.calls[0].arguments[0], 'https://viewer.veacom.app/models/f0s0_loc.onnx');
+    assert.deepEqual(await readdir(path.join(userData, 'cochlea-model')), [`${files.loc.sha256}.onnx`]);
+    assert.deepEqual(Buffer.from(await model.get('loc')), bytes);
+    assert.equal(fetchImpl.mock.callCount(), 1, 'The kept file needs no download.');
   });
 });

@@ -184,17 +184,23 @@ ears the reader crops the 3D view around one ear first (Crop, or Around point). 
 measurement gives no first-turn length, and the panel says so. The measurer sees a 19.2 mm cube, so the semicircular
 canals end in a flat cut at its edges (3 to 8% of the labelled labyrinth on six Wimmer CTs).
 
-**The model's files** are not in the repository, and VEAcom never downloads them. The desktop app reads
-`userData/cochlea-model/<sha256>.onnx`, or for development the folder that `VEACOM_COCHLEA_MODEL_DIR` names
-(`f0s0_loc.onnx`, `f0s0_fine.onnx`), and checks each file's size and SHA-256 first. They are the f0s0 copy, trained on
-the Stebani set (CC BY 4.0), exported with `view3d/onnx_check.py`. Without them the panel says the model is not on this
-computer.
+**The model's files** are not in the repository. They live on Hugging Face, in
+[ainergiz/veacom-inner-ear](https://huggingface.co/ainergiz/veacom-inner-ear), with a model card. That is the f0s0 copy,
+trained on simulated scans of the Stebani set (CC BY 4.0) and exported with `view3d/onnx_check.py`.
+- **Pinned:** `electron/cochlea-model.json` pins the repository's revision and each file's size and SHA-256.
+- **Downloaded:** the first time the reader presses Inner ear, the desktop app downloads both files from
+  `viewer.veacom.app/models/`, whose Worker hands out exactly those files (`electron/model-files.cjs`,
+  `web/site/worker.js`).
+- **Kept:** each file is checked and kept in `userData/cochlea-model/<sha256>.onnx`.
+- **Development:** they are also read from the folder that `VEACOM_COCHLEA_MODEL_DIR` names (`f0s0_loc.onnx`,
+  `f0s0_fine.onnx`).
+- **When the download fails,** the panel says so and why.
 
 **Checks.** Unit tests compare the inputs with the research functions (`tests/innerEar.test.ts`) and the surface and the
 scene with the hand-over's vectors (`tests/innerEarMesh.test.ts`, `tests/cochleaScene.test.ts`), and check the drawing
 (`tests/innerEarScene.test.ts`) and the file loader (`tests/cochlea-model.test.ts`). `tools/check-cochlear-view.cjs`
-checks the button and the missing-model message only: CI has no model files and never runs the model. With the files,
-in the desktop app on 30 Nov 2026:
+checks the button and the message of a failed download only: it keeps the download offline and never runs the model.
+With the files, in the desktop app on 30 Nov 2026:
 
 - The hand-over's model vectors: the locator's channel sums within 2.6 × 10⁻⁵ of torch, the measurer's within
   3.6 × 10⁻⁴. That misses the hand-over's 10⁻⁴ mark. ONNX Runtime on the CPU meets it on the same inputs (1.2 × 10⁻⁵),
@@ -206,10 +212,8 @@ in the desktop app on 30 Nov 2026:
 - A run takes about 12 s, 8.9 s of it the measurer, on one thread: the app is not cross-origin isolated, so
   onnxruntime-web runs single-threaded. The first run adds about 0.2 s to load the networks.
 
-**Before a release** the model's files need the owner's decision to publish them, a pinned download (address, size and
-SHA-256, as for the landmark model), and a ruling on the attribution the Stebani set's CC BY 4.0 licence asks of a model
-trained on it. The vectors' gap needs a look, a run needs threads to be fast, and nothing here has been tried on a
-patient's CT.
+**Before a release:** the vectors' gap needs a look, and a run needs threads to be fast. Nothing here has been tried on
+a patient's CT. The files are published, CC BY 4.0, with the Stebani set credited on the model card.
 
 ## Example ears: surrounding anatomy (preview)
 

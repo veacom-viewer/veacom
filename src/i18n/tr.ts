@@ -1265,7 +1265,7 @@ export const tr: Record<keyof typeof en, string> = {
   'research.cochleaHelp': 'Temporal kemik kontrol listesine A ve B’yi, bunlardan çıkan uzunluk ve takma açılarıyla ekler. Kalın kesit menüsüne 1 mm gelir. Araştırma özelliğidir, klinik kullanım için değildir.',
   'research.cochleaOn': 'Koklea ölçümü açık: araştırma özelliğidir, klinik kullanım için değildir.',
   'innerEar.desktopOnly': 'İç kulak masaüstü uygulamasını ister: kokleayı onun motoru ölçer.',
-  'innerEar.noModel': 'Araştırma iç kulak modeli bu bilgisayarda yok.',
+  'innerEar.noModel': 'Araştırma iç kulak modeli viewer.veacom.app adresinden indirilemedi: {detail}',
   'innerEar.modelFailed': 'İç kulak modeli çalışmadı: {detail}',
   'innerEar.needsCt': 'İç kulak, Hounsfield biriminde bir BT ister.',
   'innerEar.noOutline': 'Model bu BT’de iç kulak bulamadı.',

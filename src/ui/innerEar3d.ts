@@ -79,7 +79,11 @@ async function models(): Promise<{ loc: ArrayBuffer; fine: ArrayBuffer } | undef
   try {
     const [loc, fine] = await Promise.all([bridge.cochleaModel('loc'), bridge.cochleaModel('fine')]);
     return { loc, fine };
-  } catch { throw new LocalizedError('innerEar.noModel'); }
+  } catch (error) {
+    // The desktop's main process says why (electron/model-files.cjs); Electron puts the channel's name before it.
+    const detail = (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']*': (Error: )?/, '');
+    throw new LocalizedError('innerEar.noModel', { detail });
+  }
 }
 
 /** The research model on `volume` (or on its `crop`, taken as the scan), its outline measured by the engine, and the scene

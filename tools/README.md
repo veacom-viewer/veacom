@@ -240,8 +240,9 @@ itself. The check:
   gives another text;
 - starts a caliper from a cochlea row and unticks the switch: the caliper ends, and the left button has its tool back;
 - takes screenshots in English and Turkish, the switch's among them;
-- in the 3D view, finds the Inner ear button only with the switch on, and the panel saying the research model is not on
-  this computer. CI has no model files, so the model's own run is checked by hand ([cochlear view](../docs/cochlear-view.md#the-inner-ear-in-3d));
+- in the 3D view, finds the Inner ear button only with the switch on, and the panel saying the model's download from
+  viewer.veacom.app failed and why: the check keeps it offline, so the model's own run is checked by hand
+  ([cochlear view](../docs/cochlear-view.md#the-inner-ear-in-3d));
 - in the Research section, finds the example ears only with the switch on, opens one, and finds its pane saying the
   ears are not on this computer; Esc closes it and gives focus back. Their anatomy needs the files and is checked by hand;
 - at the sizes a window really has on a laptop, the screen less the menu bar and Dock (1280 × 686, 1352 × 764,
@@ -249,9 +250,9 @@ itself. The check:
   panel open in English and Turkish and with the example ears' pane, finds nothing running past its pane or the window,
   the status bar inside it, the panel beside the scene where the two share 660 px, and the scene's shorter side at least
   340, 400, 440 and then 480 px; with the region editor open at 1280 × 686, the panel under the scene, the scene keeping
-  65% of the height or more (`lib/layout-edges.cjs`). The panel here says the model is not on this computer, so what it
+  65% of the height or more (`lib/layout-edges.cjs`). The panel here holds only the failed download, so what it
   holds with a result (A, B, the wall and the switches in view, the angle marks in the scene) is checked by hand with
-  the model's files.
+  the model.
 
 CI's desktop job (screens shard) and `tools/verify.sh` run it.
 
