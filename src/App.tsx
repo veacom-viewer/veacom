@@ -714,7 +714,8 @@ export default function App() {
   // On a stack's reference image, MPR and 3D are the stack's (the image itself is one plane of nothing).
   const leadStack = activeSeries ? stackOfReference.get(activeSeries.id) : undefined, leadVolume = leadStack ? displayVolumes.get(leadStack.id) : undefined;
   const leadReconstructs = Boolean(leadStack && leadVolume?.series.canReconstruct && leadVolume.sourceFrameIndex === undefined && !leadVolume.series.sourceFramesOnly && !loadingIds.has(leadStack.id) && !loadErrors[leadStack.id]);
-  // A caliper ends with its checklist: when the checklist closes or the active pane leaves its study.
+  // A caliper ends with its checklist: when the checklist closes or the active pane leaves its study. The checklist
+  // itself ends one whose row it no longer shows (onMeasureEnd).
   const caliperStudy = activeSeries ? studyKey(activeSeries) : null;
   useEffect(() => { if (caliperRef.current && (!checklistShown || caliperRef.current.study !== caliperStudy)) stopCaliper(); }, [checklistShown, caliperStudy]);
   /** Where a pane is set up to show `plane` in the bone window, from the active pane showing `imageSeries`
@@ -3535,7 +3536,7 @@ export default function App() {
           return volume && slot.seriesId ? noteAt(slot.seriesId, volume.series, renderedView(volume, slot.view), joinedFor(slot)) : null;
         }}
         onMeasure={(item, side, kind) => startCaliper({ kind, item, side, study: studyKey(activeSeries) })}
-        measuring={caliper && caliper.study === studyKey(activeSeries) ? caliper : null} measureBlocked={caliperBlocked}
+        measuring={caliper && caliper.study === studyKey(activeSeries) ? caliper : null} onMeasureEnd={stopCaliper} measureBlocked={caliperBlocked}
         paneShows={paneShows} onShow={showChecklistItem} showBlocked={showBlocked}
         onGoTo={note => { const item = seriesRef.current.find(value => value.id === note.seriesId); if (!item) return;
           if (activeSlot.seriesId !== note.seriesId) assignSeries(activeSlot.id, item);
