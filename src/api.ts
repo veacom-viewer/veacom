@@ -114,10 +114,12 @@ export async function prioritiseImport(capabilities: string[], planned: number):
 export interface CoreProgress { id?: number; running: boolean; stage: string; completed: number; total: number; cancelled: boolean; }
 export async function getProgress(): Promise<CoreProgress> { return brokerRequest(bridge => bridge.getProgress()); }
 export async function cancelOperation(id?: number): Promise<{ requested: boolean }> { return brokerRequest(bridge => bridge.cancelOperation(id)); }
-export async function sampleSeries(series: Series, operation: import('./imaging/nativeMeasurements').SamplingOperation): Promise<unknown> {
+export async function sampleSeries(series: Series, operation: import('./imaging/nativeMeasurements').SamplingOperation, volume?: Volume): Promise<unknown> {
   const revision = series.sourceRevision;
   if (!revision) throw new Error('Missing source revision.');
-  return brokerRequest((bridge, generation) => bridge.measure(series.id, generation, revision, operation), series.engineGeneration);
+  return brokerRequest((bridge, generation) => (bridge.web && volume
+    ? bridge.measure(series.id, generation, revision, operation, volume)
+    : bridge.measure(series.id, generation, revision, operation)), series.engineGeneration);
 }
 /** Lays `moving` over `fixed`, two series of one engine, without changing either (native/src/registration.rs). */
 export async function registerSeries(fixed: Series, moving: Series): Promise<EngineRegistration> {

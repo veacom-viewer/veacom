@@ -63,6 +63,8 @@ struct Fingerprint {
     identity: (u64, u64, i64, i64),
     #[cfg(windows)]
     identity: (u32, u64, i64),
+    #[cfg(target_arch = "wasm32")]
+    identity: u64,
 }
 
 impl Fingerprint {
@@ -83,6 +85,8 @@ impl Fingerprint {
             },
             #[cfg(windows)]
             identity: windows_identity(file)?,
+            #[cfg(target_arch = "wasm32")]
+            identity: metadata.identity(),
         })
     }
 
@@ -201,26 +205,48 @@ impl SourceFile {
                 Arc::new(prefix),
             ));
         }
-        // Only the headers are read now, as on the fast path; later reads are checked against the fingerprint, and the
-        // headers' digest when the file is opened again.
-        let mut prefix = vec![0; HEADER_PREFIX.min(len as usize)];
-        file.read_exact(&mut prefix)?;
-        ensure!(Fingerprint::of(file)? == fingerprint, changed());
-        let head = Sha256::digest(&prefix).into();
-        prefix.truncate(keep.min(prefix.len()));
-        Ok((
-            Arc::new(Self {
-                path: path.to_owned(),
-                len,
-                fingerprint,
-                head: Some(head),
-                #[cfg(any(target_os = "linux", target_os = "macos"))]
-                stamp: None,
-                #[cfg(target_os = "macos")]
-                snapshot: None,
-            }),
-            Arc::new(prefix),
-        ))
+        #[cfg(target_arch = "wasm32")]
+        {
+            // Browser memory_fs assigns a unique identity per added or written node and the browser rejects reads if an
+            // underlying File changes on disk, so hashing 8 KiB on every import and open adds no extra safety here.
+            let mut prefix = vec![0; keep.min(HEADER_PREFIX).min(len as usize)];
+            if !prefix.is_empty() {
+                file.read_exact(&mut prefix)?;
+                ensure!(Fingerprint::of(file)? == fingerprint, changed());
+            }
+            Ok((
+                Arc::new(Self {
+                    path: path.to_owned(),
+                    len,
+                    fingerprint,
+                    head: None,
+                }),
+                Arc::new(prefix),
+            ))
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            // Only the headers are read now, as on the fast path; later reads are checked against the fingerprint, and the
+            // headers' digest when the file is opened again.
+            let mut prefix = vec![0; HEADER_PREFIX.min(len as usize)];
+            file.read_exact(&mut prefix)?;
+            ensure!(Fingerprint::of(file)? == fingerprint, changed());
+            let head = Sha256::digest(&prefix).into();
+            prefix.truncate(keep.min(prefix.len()));
+            Ok((
+                Arc::new(Self {
+                    path: path.to_owned(),
+                    len,
+                    fingerprint,
+                    head: Some(head),
+                    #[cfg(any(target_os = "linux", target_os = "macos"))]
+                    stamp: None,
+                    #[cfg(target_os = "macos")]
+                    snapshot: None,
+                }),
+                Arc::new(prefix),
+            ))
+        }
     }
 
     pub fn dicom(path: &Path) -> Result<(Arc<Self>, crate::input_guard::InputInfo, SourceReader)> {
@@ -233,7 +259,7 @@ impl SourceFile {
     ) -> Result<(Arc<Self>, crate::input_guard::InputInfo, SourceReader)> {
         let (source, prefix) = Self::index_prefix(path, &mut file, IMPORT_PREFIX)?;
         let guard = source.reader(file.try_clone()?, prefix.clone(), false);
-        let info = crate::input_guard::inspect_reader(guard, source.len)?;
+        let info = crate::input_guard::inspect_reader_with_object(guard, source.len)?;
         let header = source.reader(file, prefix, false);
         Ok((source, info, header))
     }
@@ -252,9 +278,9 @@ impl SourceFile {
         if self.stamp.is_some() && other.stamp.is_some() {
             return self.stamp == other.stamp;
         }
-        // The same file, unwritten since: on Unix every write moves the change time. NTFS may defer that update until a
-        // writer closes the file, so Windows compares the bytes below.
-        #[cfg(unix)]
+        // The same file, unwritten since: on Unix every write moves the change time, and in memory_fs every add/write
+        // assigns a fresh identity. NTFS may defer change-time updates until close, so Windows compares bytes below.
+        #[cfg(any(unix, target_arch = "wasm32"))]
         if self.fingerprint == other.fingerprint {
             return true;
         }

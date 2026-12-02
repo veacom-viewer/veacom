@@ -510,10 +510,13 @@ async function checkStudy(study, mendeley, output, switches) {
       assert.deepEqual(await queue.locator('[data-action="label-film"] option').allTextContents(),
         ['1. film 1.dcm · plan saved', '2. film 2.dcm · no plan', '3. film 3.dcm · plan file not readable', '4. film 10.dcm · no plan']);
       assert.match(await queue.textContent(), /Film 2 of 4 · 1 with a plan/);
-      // Blind: no suggestion can be asked for.
+      // Blind: no suggestion, Auto-plan or Place at CORA can be used.
       await queue.locator('[data-action="label-suggestions"]', { hasText: 'Off' }).click();
       assert.equal(await panel.locator('[data-action="deformity-suggest"]').isDisabled(), true);
       assert.equal(await panel.locator('[data-action="deformity-suggest"]').getAttribute('data-tooltip'), 'Suggestions are off for this labelling run.');
+      assert.equal(await panel.getByTestId('deformity-autoplan').getAttribute('data-disabled'), 'true');
+      assert.equal(await panel.getByTestId('deformity-autoplan').getAttribute('data-tooltip'), 'Suggestions are off for this labelling run.');
+      assert.equal(await panel.locator('[data-action="deformity-autoplan-apply"]').count(), 0);
       await settle();
       await panel.locator('[data-landmark="kneeCentre"] [data-action="deformity-place"]').click();
       await click(knee); await landed('kneeCentre', knee);
@@ -523,6 +526,9 @@ async function checkStudy(study, mendeley, output, switches) {
       await settled(2);
       const written = JSON.parse(await fs.readFile(path.join(labelFolder, 'film 2.dcm.veacom-plan.json'), 'utf8'));
       assert.deepEqual(written.plans.map(item => item.side), ['R', 'L'], 'Film 2 had its plans before the legs were set.');
+      assert.match(written.openedAt, /^\d{4}-\d{2}-\d{2}T/, 'Label queue writes openedAt into the plan file.');
+      assert.equal(typeof written.activeSeconds, 'number', 'Label queue writes activeSeconds into the plan file.');
+      assert.ok(Number.isFinite(written.activeSeconds) && written.activeSeconds >= 0 && written.activeSeconds < 60);
       const kneeLabel = written.plans[0].landmarks.find(item => item.name === 'kneeCentre');
       assert.deepEqual([kneeLabel.confidence, kneeLabel.suggestionShown, kneeLabel.points[0].map(Math.round)], ['manual', false, knee.map(Math.round)]);
       assert.match(await queue.getByTestId('label-status').textContent(), /Saved film 2\.dcm\.veacom-plan\.json beside the film/);

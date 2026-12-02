@@ -18,10 +18,10 @@ export function sourceFrameRef(series: Series, index: number): FrameRef {
   return { index, sopInstanceUid: meta?.sopInstanceUid ?? '', sourceFrameNumber: meta?.sourceFrameNumber };
 }
 
-export async function measureWindow(series: Series, view: ViewState, automatic: boolean): Promise<Pick<ViewState, 'windowCenter' | 'windowWidth'> | null> {
+export async function measureWindow(series: Series, view: ViewState, automatic: boolean, volume?: Volume): Promise<Pick<ViewState, 'windowCenter' | 'windowWidth'> | null> {
   const frame = usesSourceFrames(series, view) ? sourceFrameRef(series, view.slice) : undefined;
   const plane = !frame && !isProjection(series, view) && !view.slab ? windowPlane(series, view) : undefined;
-  const result = await sampleSeries(series, { kind: 'window', frame, plane, automatic });
+  const result = await sampleSeries(series, { kind: 'window', frame, plane, automatic }, volume);
   if (result === null) return null;
   const window = result as Pick<ViewState, 'windowCenter' | 'windowWidth'>;
   if (!Number.isFinite(window.windowCenter) || !Number.isFinite(window.windowWidth) || window.windowWidth < 1) throw new Error('Invalid window range.');
@@ -43,7 +43,7 @@ export async function measureSourceRegion(annotation: Annotation, volume: Volume
   const address = index !== null ? { frame: sourceFrameRef(series, index) } : aligned ? { voxelPlane: aligned } : { oblique: { u: plane.u, v: plane.v } };
   const result = await sampleSeries(series, { kind: 'sourceRegion', ...address,
     shape: annotation.type as 'rectangle' | 'ellipse' | 'polygon', points,
-    normalization: series.suvNormalization, pixelUnits: film.measurementUnits === 'px', measurementScale: film.measurementScale });
+    normalization: series.suvNormalization, pixelUnits: film.measurementUnits === 'px', measurementScale: film.measurementScale }, volume);
   return validatedRegion(result, !('oblique' in address));
 }
 

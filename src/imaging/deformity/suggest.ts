@@ -112,10 +112,35 @@ export function windowed(pixels: ArrayLike<number>, columns: number, rows: numbe
   return out;
 }
 
-/** Whether the film fits stage A's canvas at its spacing: larger films would lose their bottom or right part. */
+/** Whether the film fits stage A's canvas at its spacing. A larger film is read through windows (`stageAWindows`). */
 export function canvasSize(columns: number, rows: number, mm: readonly [number, number]): { width: number; height: number; fits: boolean } {
   const width = Math.max(1, roundHalfEven(columns * mm[0] / STAGE_A.mm)), height = Math.max(1, roundHalfEven(rows * mm[1] / STAGE_A.mm));
   return { width, height, fits: width <= STAGE_A.columns && height <= STAGE_A.rows };
+}
+
+/** A part of a film in film pixels: where it starts and how large it is. */
+export interface FilmWindow { x: number; y: number; columns: number; rows: number }
+
+/** The parts of a film stage A reads. A film that fits the canvas is read whole, as before. A larger film (a wide
+ * detector with both legs in its middle, say) is read through canvas-sized windows at five offsets along each axis it
+ * overflows: its start, quarter, half, three quarters and end. Placed top left alone, such a film loses whatever lies
+ * beyond the canvas: on 1100 mm wide films that is the leg on the image's right. */
+export function stageAWindows(columns: number, rows: number, mm: readonly [number, number]): FilmWindow[] {
+  if (!(mm[0] > 0 && mm[1] > 0 && Number.isFinite(mm[0]) && Number.isFinite(mm[1]))) throw new Error('The film has no usable pixel spacing.');
+  if (canvasSize(columns, rows, mm).fits) return [{ x: 0, y: 0, columns, rows }];
+  // At least one pixel: a spacing larger than the canvas itself would otherwise give an empty window.
+  const width = Math.min(columns, Math.max(1, Math.floor(STAGE_A.columns * STAGE_A.mm / mm[0]))), height = Math.min(rows, Math.max(1, Math.floor(STAGE_A.rows * STAGE_A.mm / mm[1])));
+  const offsets = (slack: number) => [...new Set([0, 0.25, 0.5, 0.75, 1].map(share => roundHalfEven(share * slack)))];
+  return offsets(rows - height).flatMap(y => offsets(columns - width).map(x => ({ x, y, columns: width, rows: height })));
+}
+
+/** The windowed film's pixels inside `window`, row by row, written into `into` when it is given (the windows of one
+ * film are all the same size, so one buffer serves them all). */
+export function cropFilm(film: Float32Array, columns: number, window: FilmWindow, into?: Float32Array): Float32Array {
+  const out = into ?? new Float32Array(window.columns * window.rows);
+  if (out.length !== window.columns * window.rows) throw new Error('The buffer does not match the window.');
+  for (let y = 0; y < window.rows; y++) out.set(film.subarray((window.y + y) * columns + window.x, (window.y + y) * columns + window.x + window.columns), y * window.columns);
+  return out;
 }
 
 /** Area-average resampling of one axis, as torch's interpolate(mode='area') (adaptive average pooling): output cell i
@@ -189,6 +214,28 @@ export function decodeStageA(logits: ArrayLike<number>, height: number, width: n
   };
   return { left: leg(0), right: leg(3) };
 }
+/** How well stage A saw both legs in one window, to three decimals: the least sure of the six joints, then their sum
+ * (the presence of each joint; a graph without presence gives each leg's peak instead). */
+export function windowScore(legs: Record<ImageLeg, Anchors>): [number, number] {
+  const joints = (['left', 'right'] as const).flatMap(leg => legs[leg].jointPresence ?? [legs[leg].peak, legs[leg].peak, legs[leg].peak]);
+  const thousandth = (value: number) => Math.round(value * 1000) / 1000;
+  return [thousandth(Math.min(...joints)), thousandth(joints.reduce((sum, value) => sum + value, 0))];
+}
+
+/** Of the windows stage A read, the one that saw both legs best (`windowScore`; among equals the more central window,
+ * then the earlier one), with its joints moved from the window's pixels to the film's. */
+export function bestWindow(film: readonly [number, number], read: ReadonlyArray<{ window: FilmWindow; legs: Record<ImageLeg, Anchors> }>): { window: FilmWindow; legs: Record<ImageLeg, Anchors> } {
+  const key = ({ window, legs }: (typeof read)[number]) => [...windowScore(legs), -(Math.abs(window.x - (film[0] - window.columns) / 2) + Math.abs(window.y - (film[1] - window.rows) / 2))];
+  if (!read.length) throw new Error('No window was read.');
+  let best = read[0], bestKey = key(best);
+  for (const candidate of read.slice(1)) {
+    const candidateKey = key(candidate), differs = candidateKey.findIndex((value, index) => value !== bestKey[index]);
+    if (differs >= 0 && candidateKey[differs] > bestKey[differs]) { best = candidate; bestKey = candidateKey; }
+  }
+  const { x, y } = best.window, moved = (anchors: Anchors): Anchors => ({ ...anchors, hip: [anchors.hip[0] + x, anchors.hip[1] + y], knee: [anchors.knee[0] + x, anchors.knee[1] + y], ankle: [anchors.ankle[0] + x, anchors.ankle[1] + y] });
+  return { window: best.window, legs: { left: moved(best.legs.left), right: moved(best.legs.right) } };
+}
+
 /** A leg's joints as stage A finds them, and how sure it is of the least sure of them (see `decodeStageA`). */
 export interface Anchors extends Record<Joint, Point> {
   peak: number;

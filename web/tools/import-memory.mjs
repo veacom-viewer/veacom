@@ -61,16 +61,22 @@ async function check(browser, study, isolated) {
     const worker = page.workers().find(item => new URL(item.url()).pathname.includes('/engine.worker-'));
     assert(worker, 'The viewer must have started its engine Worker.');
     const engine = await worker.evaluateHandle(async threaded => {
+      if (typeof self.__veacomMemory === 'function') {
+        const current = self.__veacomMemory();
+        if (current.threaded !== threaded) throw Error(`Expected threaded=${threaded}, got ${current.threaded}.`);
+        return { snapshot: () => self.__veacomMemory() };
+      }
       const urls = performance.getEntriesByType('resource').map(entry => entry.name);
       for (const url of urls.filter(name => /\/veacom_web_engine-[\w-]+\.js$/.test(name))) {
         const module = await import(url);
         if (module.importPaths && Boolean(module.helperSetup) === threaded) {
-          return { memory: (await module.default()).memory, listed: module.listedFiles };
+          const memory = (await module.default()).memory;
+          return { snapshot: () => ({ bytes: memory.buffer.byteLength, listed: module.listedFiles().length }) };
         }
       }
       throw Error('Cannot find the engine module loaded by the viewer.');
     }, isolated);
-    const before = await engine.evaluate(state => state.memory.buffer.byteLength);
+    const before = await engine.evaluate(state => state.snapshot().bytes);
     // Hold the reader's first pixel requests until the engine's catalog memory has been sampled.
     await page.evaluate(() => {
       const bridge = window.veacom;
@@ -87,7 +93,10 @@ async function check(browser, study, isolated) {
     await page.getByTestId('welcome-open-files').click();
     await (await chooser).setFiles(study.files);
     await page.waitForFunction(() => window.importPixelsWaiting);
-    const after = await engine.evaluate(state => ({ memory: state.memory.buffer.byteLength, listed: state.listed().length }));
+    const after = await engine.evaluate(state => {
+      const snap = state.snapshot();
+      return { memory: snap.bytes, listed: snap.listed };
+    });
     assert.equal(after.listed, study.files.length);
     const series = await page.evaluate(async () => (await window.veacom.listSeries()).series);
     assert.equal(series.length, 1);

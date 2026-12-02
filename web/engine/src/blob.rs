@@ -110,9 +110,8 @@ pub fn add(path: &str, blob: web_sys::Blob, head: Option<Vec<u8>>) -> u32 {
         whole: Mutex::new(None),
         on_helpers: std::sync::atomic::AtomicBool::new(false),
     });
-    memory_fs::add(path, source.clone());
-    // Under the path the engine's series name it by (`.` and `..` resolved), so `retain` and `hold` find it.
-    let key = memory_fs::canonicalize(Path::new(path)).unwrap_or_else(|_| PathBuf::from(path));
+    // `memory_fs::add` returns the normalized path the engine's series name it by (`.` and `..` resolved).
+    let key = memory_fs::add(path, source.clone());
     let mut sources = sources();
     sources.by_id.insert(id, source.clone());
     if let Some(replaced) = sources.by_path.insert(key, source) {
@@ -171,6 +170,14 @@ pub fn on_helpers(paths: &[&Path]) -> bool {
 /// The numbers of the files listed now.
 pub fn listed() -> Vec<u32> {
     sources().by_id.keys().copied().collect()
+}
+
+/// The browser Blob id and size registered for `path`, when it is a page-supplied file (not an extracted ZIP entry).
+pub fn file_for_path(path: &Path) -> Option<(u32, u64)> {
+    sources()
+        .by_path
+        .get(path)
+        .map(|source| (source.id, source.length))
 }
 
 /// The page files at these paths that are not held whole yet, by number, for the Worker to read itself, several at a
