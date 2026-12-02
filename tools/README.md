@@ -215,6 +215,36 @@ CI's desktop job (screens shard) and `tools/verify.sh` run it.
 ```sh
 node tools/fixtures/make-sinus-study.mjs /tmp/sinus-study
 node tools/check-close-calipers.cjs /tmp/sinus-study test-results/close-calipers
+```
+
+## Cochlear view (research)
+
+`check-cochlear-view.cjs` opens the synthetic temporal-bone CT from `fixtures/make-temporal-study.mjs`: 0.3 × 0.3 ×
+0.4 mm voxels with a spiral lumen in dense bone, tilted 35° round the long axis and 20° out of the axial plane, a round
+window niche into an air-filled middle ear and the internal auditory canal. Its `manifest.json` gives the cochlear view
+and the outer wall's points in it, with A, B and the [estimates](../docs/cochlear-view.md) computed by the generator
+itself. The check:
+
+- with the display panel's Research switch off, as it starts, finds no cochlea rows, no readout and no 1 mm slab;
+- ticks the switch: the rows appear at once, and a notice says it is not for clinical use; unticked, they go;
+- starts VEAcom again on the same profile and finds the switch still on;
+- opens the three-plane MPR on the axis and turns the coronal plane into the basal turn with two
+  Shift-snapped handle drags, then checks that the two sections stay square to it through the axis;
+- gives it a 1 mm MinIP from the slab menu;
+- measures A and B from the checklist by clicking the manifest's points, and compares the readout with the manifest;
+- finds the readout's Right and Left columns named for a screen reader, in a header row that takes no room;
+- drags a point of a measured line onto its other point: the side's cell says Unavailable and no longer counts;
+- copies for the report, then changes the language and unticks the switch: "Copied" goes each time, because Copy now
+  gives another text;
+- starts a caliper from a cochlea row and unticks the switch: the caliper ends, and the left button has its tool back;
+- takes screenshots in English and Turkish, the switch's among them.
+
+CI's desktop job (screens shard) and `tools/verify.sh` run it.
+
+```sh
+node tools/fixtures/make-temporal-study.mjs /tmp/temporal-study
+node tools/check-cochlear-view.cjs /tmp/temporal-study test-results/cochlear-view
+```
 
 ## Comparison with an earlier study
 

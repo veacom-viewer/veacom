@@ -10,8 +10,8 @@ import { BONE_WINDOW } from '../ui/presets';
 interface CaliperSpec {
   /** The measuring tool its points are placed with: two points with Length, three with Angle. */
   tool: 'length' | 'angle';
-  /** The plane it is read on. */
-  plane: 'coronal' | 'sagittal';
+  /** The plane it is read on; null: any section the reader sets, such as the cochlear view, never a projection. */
+  plane: 'coronal' | 'sagittal' | null;
   /** For each point, in the order the result reads them (caliperOrder): whether it moves onto the nearest bone. */
   snap: readonly boolean[];
   /** What to click, point by point; the points may come in any order. */
@@ -28,10 +28,15 @@ export const CALIPERS: Record<CaliperKind, CaliperSpec> = {
   sella: { tool: 'angle', plane: 'sagittal', snap: [true, true, true], prompts: ['caliper.sella.1', 'caliper.sella.2', 'caliper.sella.3'] },
   // Maxillary crest, crista galli (the angle's vertex), the septum's most deviated point (not moved: it may be cartilage).
   septum: { tool: 'angle', plane: 'coronal', snap: [true, true, false], prompts: ['caliper.septum.1', 'caliper.septum.2', 'caliper.septum.3'] },
+  // The cochlea's basal turn in the cochlear view, the plane the reader turns into the basal turn (Verbist 2010): A from
+  // the centre of the round window through the modiolar axis to the outer wall opposite, B at right angles to it through
+  // the axis, outer wall to outer wall. Neither point moves: the reader places them.
+  cochleaA: { tool: 'length', plane: null, snap: [false, false], prompts: ['caliper.cochleaA.1', 'caliper.cochleaA.2'] },
+  cochleaB: { tool: 'length', plane: null, snap: [false, false], prompts: ['caliper.cochleaB.1', 'caliper.cochleaB.2'] },
 };
 
 /** The checklist items a caliper answers, by item id. */
-export const ITEM_CALIPERS: Readonly<Partial<Record<string, CaliperKind>>> = { keros: 'keros', 'ethmoid-artery': 'aea', pneumatisation: 'sella', septum: 'septum' };
+export const ITEM_CALIPERS: Readonly<Partial<Record<string, CaliperKind>>> = { keros: 'keros', 'ethmoid-artery': 'aea', pneumatisation: 'sella', septum: 'septum', 'cochlea-a': 'cochleaA', 'cochlea-b': 'cochleaB' };
 
 const SUPERIOR: Vec3 = [0, 0, 1], LEFT: Vec3 = [1, 0, 0], POSTERIOR: Vec3 = [0, 1, 0];
 /** The patient axis each plane faces (LPS). */
@@ -56,8 +61,12 @@ export function onPlane(plane: Plane, up: Vec3, normal: Vec3): boolean {
   return Math.abs(dot(normal, FACING[plane])) >= Math.SQRT1_2 && (plane === 'axial' || dot(up, SUPERIOR) >= Math.SQRT1_2);
 }
 
-/** A plane within 45° of the caliper's own (a tilted one still counts) whose up is the patient's head. */
-export const onCaliperPlane = (kind: CaliperKind, up: Vec3, normal: Vec3): boolean => onPlane(CALIPERS[kind].plane, up, normal);
+/** A plane within 45° of the caliper's own (a tilted one still counts) whose up is the patient's head; any plane for a
+ * caliper read on the plane the reader sets. */
+export const onCaliperPlane = (kind: CaliperKind, up: Vec3, normal: Vec3): boolean => {
+  const plane = CALIPERS[kind].plane;
+  return plane === null || onPlane(plane, up, normal);
+};
 
 /** Whether `view` (as drawn) of `series` is a section on `plane` (onPlane), not a whole-volume projection. */
 export function showsPlane(plane: Plane, series: Series, view: Pick<ViewState, 'plane' | 'mode' | 'oblique' | 'projection'>): boolean {
@@ -93,7 +102,9 @@ type CaliperReading =
   | { kind: 'aea'; distance: number; type: 1 | 2 | 3 | 4; nearLimit: boolean }
   /** `behind`: mm from the tuberculum line backwards (negative in front of it); `span`: tuberculum line to dorsum line. */
   | { kind: 'sella'; position: 'anterior' | 'sellar' | 'postsellar'; behind: number; span: number; nearLimit: boolean }
-  | { kind: 'septum'; angle: number; side: 'right' | 'left' | null; grade: 'mild' | 'moderate' | 'severe' };
+  | { kind: 'septum'; angle: number; side: 'right' | 'left' | null; grade: 'mild' | 'moderate' | 'severe' }
+  /** A or B of the cochlea's basal turn: the distance between the two points, mm. */
+  | { kind: 'cochlea'; size: number };
 type CaliperSide = CaliperTag['side'];
 /** What a caliper gives: its reading, the side it is for and the checklist answer it implies (none where it cannot tell:
  * a sinus in front of the tuberculum line may be presellar or conchal; none ever for the ethmoid artery, whether it is
@@ -135,6 +146,11 @@ export function caliperResult(tag: CaliperTag, clicked: readonly Vec3[], mmScale
   if (!onCaliperPlane(tag.kind, tag.up, tag.normal)) return unavailable(spec.plane === 'coronal' ? 'caliper.notCoronal' : 'caliper.notSagittal');
   if (clicked.length !== spec.snap.length || !clicked.every(point => point.every(Number.isFinite))) return unavailable('caliper.incomplete');
   const mm = (value: number) => value * mmScale, points = caliperOrder(tag.kind, clicked, tag.up);
+  if (tag.kind === 'cochleaA' || tag.kind === 'cochleaB') {
+    // Whether B lies on A's plane and crosses it is read from the two records together (cochlea.ts pairCochlea).
+    const size = mm(length(sub(points[1], points[0])));
+    return size > 0 ? { reading: { kind: 'cochlea', size }, side } : unavailable('caliper.samePoint');
+  }
   if (tag.kind === 'keros') {
     const [floor, roof] = points;
     const depth = mm(dot(sub(roof, floor), tag.up));
@@ -218,9 +234,21 @@ export function planeView(plane: Plane, series: Series, view: ViewState, at: Vec
   } };
 }
 
-/** What a pane needs before a caliper can measure in it: its plane in the bone window (planeView). */
-export const caliperView = (kind: CaliperKind, series: Series, view: ViewState, at: Vec3, canReconstruct: boolean) =>
-  planeView(CALIPERS[kind].plane, series, view, at, canReconstruct);
+/** What a pane showing `view` (as drawn) of `series` needs before a caliper read on the reader's own plane can measure
+ * there: a section, never a whole-volume projection, in the bone window (a CT in HU only). The plane stays as the reader
+ * set it. Null when nothing needs to change. */
+export function sectionView(series: Series, view: ViewState): { patch: Partial<ViewState>; plane: false; window: true } | { blocked: MessageKey } | null {
+  if (isProjection(series, view)) return { blocked: 'caliper.needsSection' };
+  if (series.valueUnit !== 'HU' || (view.windowWidth >= BONE_WINDOW.width && view.windowCenter >= BONE_WINDOW.center)) return null;
+  return { plane: false, window: true, patch: { windowWidth: BONE_WINDOW.width, windowCenter: BONE_WINDOW.center, windowMode: 'manual' } };
+}
+
+/** What a pane needs before a caliper can measure in it: its plane in the bone window (planeView), or for a caliper read
+ * on the reader's own plane, a section in the bone window (sectionView). */
+export function caliperView(kind: CaliperKind, series: Series, view: ViewState, at: Vec3, canReconstruct: boolean) {
+  const plane = CALIPERS[kind].plane;
+  return plane === null ? sectionView(series, view) : planeView(plane, series, view, at, canReconstruct);
+}
 
 /** The caliper's points in the order its result reads them (caliperOrder), moved onto bone where its definition says so,
  * within the plane (`up`, `normal`) they lie in. */
@@ -230,6 +258,8 @@ export function snapCaliper(kind: CaliperKind, volume: Volume, points: readonly 
 }
 
 const one = (value: number) => value.toFixed(1);
+/** A and B to 0.01 mm, as the cochlear size literature reports them (Escudé 2006, Schurzig 2018). */
+const two = (value: number) => value.toFixed(2);
 const sideWord = (side: CaliperSide, locale: Locale) => side === 'both' ? '' : translate(locale, side === 'right' ? 'caliper.right' : 'caliper.left');
 
 /** The caliper's name, as the checklist and the measurement list give it. */
@@ -244,6 +274,7 @@ export function caliperLabel(tag: CaliperTag, result: CaliperResult, locale: Loc
   if (reading.kind === 'aea') return [words('caliper.aeaDistance', { side: sideWord(result.side, locale), value: one(reading.distance) }),
     `${words('caliper.type', { type: reading.type })}${reading.nearLimit ? `, ${words('caliper.nearLimit')}` : ''}`].join(' · ');
   if (reading.kind === 'sella') return [caliperName('sella', locale), words(`caliper.sella.${reading.position}`), `${sellaOffset(reading, locale)}${reading.nearLimit ? `, ${words('caliper.nearLimit')}` : ''}`].join(' · ');
+  if (reading.kind === 'cochlea') return words('caliper.cochleaSize', { name: caliperName(tag.kind, locale), side: sideWord(result.side, locale), value: two(reading.size) });
   return `${septumSide(reading, locale)} · ${words(`caliper.grade.${reading.grade}`)}`;
 }
 
@@ -257,6 +288,7 @@ export function caliperReport(result: CaliperResult, locale: Locale): string {
   if (reading.kind === 'aea') return `${words('caliper.aeaBelow', { value: one(reading.distance) })}, ${words('caliper.type', { type: reading.type })}${near(reading.nearLimit)}`;
   // In front of the tuberculum line the caliper gives no answer, so the report says what it may be.
   if (reading.kind === 'sella') return `${reading.position === 'anterior' ? `${words('caliper.sella.anterior')}, ` : ''}${sellaOffset(reading, locale)}${near(reading.nearLimit)}`;
+  if (reading.kind === 'cochlea') return `${two(reading.size)} mm`;
   return reading.side ? `${one(reading.angle)}°, ${words(`caliper.grade.${reading.grade}`)}` : septumSide(reading, locale);
 }
 
@@ -267,6 +299,7 @@ export function caliperShort(result: CaliperResult, locale: Locale): string {
   if (reading.kind === 'keros') return `${one(reading.depth)} mm`;
   if (reading.kind === 'aea') return `${one(reading.distance)} mm`;
   if (reading.kind === 'sella') return sellaOffset(reading, locale);
+  if (reading.kind === 'cochlea') return `${two(reading.size)} mm`;
   return `${one(reading.angle)}° · ${translate(locale, `caliper.grade.${reading.grade}`)}`;
 }
 

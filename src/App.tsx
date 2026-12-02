@@ -25,9 +25,9 @@ import { joinedWith, referenceImages } from './ui/referenceImages';
 import { measuredSlice, openingSlice, pageStep, pagesBackwards, placeInSequence, shownSlice, stackSliceAt } from './imaging/paging';
 import { advanceCine, cineCycle, recordedFps } from './imaging/cine';
 import { acquiredPlane, autoWindow, fullRangeWindow, getPlaneFrame, indexToWorld, isProjection, planeAxes, reconstructedWindow, scale, sliceAtWorld, sliceCount, sourceFrameSeries, stepSlice } from './imaging/geometry';
-import { CALIPERS, caliperMmScale, caliperName, caliperRefusal, caliperResult, onCaliperPlane, planeView, showsPlane, snapCaliper } from './imaging/calipers';
+import { CALIPERS, caliperMmScale, caliperName, caliperRefusal, caliperResult, onCaliperPlane, planeView, sectionView, showsPlane, snapCaliper } from './imaging/calipers';
 import { caliperRecorded, keepCaliper, keepChecklist, keptChecklist } from './ui/checklistStore';
-import { caliperNote, remeasureRecords, type SliceNote } from './ui/preopChecklist';
+import { caliperNote, isCochleaItem, remeasureRecords, type SliceNote } from './ui/preopChecklist';
 import { filmKey, isLongLegFilm, pixelSpacingText, type FilmCalibration, type FilmCalibrations } from './imaging/radiograph';
 import { deformity, type FilmSelection } from './ui/deformityStore';
 import { labelQueue, useLabelQueue } from './ui/labelQueue';
@@ -137,7 +137,8 @@ function waitForSeriesPaint(seriesId: string): Promise<void> {
   });
 }
 import { fusionScaleMaxKey, petHasSuv } from './imaging/fusion';
-import { DEFAULT_SLAB_THICKNESS, SLAB_MODES, SLAB_THICKNESSES, type SlabMode } from './imaging/slab';
+import { DEFAULT_SLAB_THICKNESS, SLAB_MODES, slabThicknesses, type SlabMode } from './imaging/slab';
+import { withResearch, type ResearchFeature } from './ui/research';
 import { nextIndex } from './ui/navigation';
 import { sequenceGuess, seriesName, shownGuess, sortStudySeries } from './ui/seriesNames';
 import { dicomDate } from './ui/overlayCorners';
@@ -741,7 +742,11 @@ export default function App() {
     if (refused) return { blocked: refused };
     if (caliperMmScale(activeImageSeries) === null) return { blocked: 'caliper.needsSpacing' };
     if (activeSeries && loadingIds.has(activeSeries.id)) return { blocked: 'caliper.loading' };
-    return panePlan(CALIPERS[kind].plane, activeImageSeries);
+    const plane = CALIPERS[kind].plane;
+    if (plane !== null) return panePlan(plane, activeImageSeries);
+    // Read on the plane the reader set (the cochlear view): the active pane keeps it, in the bone window.
+    const section = sectionView(activeImageSeries, activeDisplayView);
+    return section && 'blocked' in section ? section : { slotId: activeSlot.id, setUp: section };
   };
   /** Why a caliper cannot measure from the active pane now (the checklist disables its button and says why), or null. */
   const caliperBlocked = (kind: CaliperKind): MessageKey | null => { const plan = caliperPlan(kind); return 'blocked' in plan ? plan.blocked : null; };
@@ -2263,10 +2268,10 @@ export default function App() {
     const setUp = caliper.setUp?.slotId === slotId ? { text: caliper.setUp.text, onUndo: undoCaliperSetUp } : undefined;
     const refused = caliperRefusal(volume.series);
     if (refused) return { key, setUp, prompts: [t(refused)] };
-    if (isProjection(volume.series, shown) || !onCaliperPlane(caliper.kind, scale(axes.v, -1), axes.normal)) return { key, setUp, prompts: [t(spec.plane === 'coronal' ? 'caliper.needsCoronal' : 'caliper.needsSagittal')] };
+    if (isProjection(volume.series, shown) || !onCaliperPlane(caliper.kind, scale(axes.v, -1), axes.normal)) return { key, setUp, prompts: [t(spec.plane === null ? 'caliper.needsSection' : spec.plane === 'coronal' ? 'caliper.needsCoronal' : 'caliper.needsSagittal')] };
     const name = caliperName(caliper.kind, locale), side = caliper.side === 'both' ? '' : t(caliper.side === 'right' ? 'caliper.right' : 'caliper.left');
-    // Without HU the points are not moved onto bone; the hint says so.
-    const noSnap = volume.series.valueUnit === 'HU' ? '' : ` · ${t('caliper.noSnap')}`;
+    // Without HU the points are not moved onto bone; the hint says so for calipers that snap.
+    const noSnap = volume.series.valueUnit === 'HU' || !spec.snap.some(Boolean) ? '' : ` · ${t('caliper.noSnap')}`;
     return { key, setUp, prompts: spec.prompts.map((prompt, index) => `${t(side ? 'caliper.hint' : 'caliper.hintMidline', { name, side, prompt: t(prompt), step: index + 1, count: spec.prompts.length })}${noSnap}`) };
   };
   const matchPriorLesion = (seriesId: string, id: string, priorLesionId: string | undefined) => {
@@ -2608,6 +2613,16 @@ export default function App() {
   };
   /** Back to VEAcom's own arrangements: what the reader kept is forgotten. */
   const forgetKept = () => { saveKept({}); say('arrangement.forgotten', 'info', undefined, true); };
+  /** The display panel's Research section: a research feature turned on says, once, that it is not for clinical use.
+   * Turned off, its rows leave the checklist, and a caliper under way for one of them ends with them. */
+  const setResearch = (feature: ResearchFeature, on: boolean) => {
+    setSettings(current => ({ ...current, research: withResearch(current.research, feature, on) }));
+    if (on) say('research.cochleaOn', 'info');
+    else {
+      if (caliperRef.current && isCochleaItem(caliperRef.current.item)) stopCaliper();
+      setSlabThickness(current => slabThicknesses(false).includes(current) ? current : DEFAULT_SLAB_THICKNESS);
+    }
+  };
   const keptNames = Object.entries(kept).flatMap(([id, variant]: [string, KeptVariant]) => {
     const name = BUILTIN_ARRANGEMENTS.find(item => item.id === id)?.name;
     return name ? ['off' in variant ? t('arrangement.keptOff', { name: t(name) }) : t(name)] : [];
@@ -3211,7 +3226,7 @@ export default function App() {
     <MenuDivider /><MenuHeading>{t('slab.title')}</MenuHeading>
     <MenuItem action="menu-option" kind="radio" checked={!activeDisplayView.slab} disabled={!canReconstruct} onClick={() => close(() => chooseSlab(null))}>{t('slab.off')}</MenuItem>
     {SLAB_MODES.map(mode => <MenuItem action="menu-option" key={mode} kind="radio" checked={activeDisplayView.slab?.mode === mode} disabled={!canReconstruct} onClick={() => close(() => chooseSlab(mode))}>{t(`slab.${mode}` as const)}</MenuItem>)}
-    {SLAB_THICKNESSES.map(mm => <MenuItem action="menu-option" key={mm} kind="radio" checked={(activeDisplayView.slab?.thickness ?? slabThickness) === mm} disabled={!canReconstruct} onClick={() => close(() => chooseSlab(activeDisplayView.slab?.mode ?? null, mm))}>{t('slab.thickness', { thickness: mm })}</MenuItem>)}
+    {slabThicknesses(settings.research.includes('cochlea')).map(mm => <MenuItem action="menu-option" key={mm} kind="radio" checked={(activeDisplayView.slab?.thickness ?? slabThickness) === mm} disabled={!canReconstruct} onClick={() => close(() => chooseSlab(activeDisplayView.slab?.mode ?? null, mm))}>{t('slab.thickness', { thickness: mm })}</MenuItem>)}
   </>;
   /** The mouse as it came: the left button with the chosen tool, middle pans, right zooms, the wheel pages slices. */
   const resetMouse = () => setSettings(current => ({ ...current, mouseBindings: { middle: 'pan', right: 'zoom' }, wheelAction: 'scroll' }));
@@ -3522,7 +3537,7 @@ export default function App() {
       </main>
 
       {/* Docked beside the image (not over it), so the panels it replaces cannot hold hidden keyboard focus. */}
-      {checklistShown && <div className="assessment-overlay"><Suspense fallback={null}><PreopChecklist key={studyKey(activeSeries)} series={activeSeries} hidePatient={settings.hidePatientData}
+      {checklistShown && <div className="assessment-overlay"><Suspense fallback={null}><PreopChecklist key={studyKey(activeSeries)} series={activeSeries} research={settings.research.includes('cochlea')} hidePatient={settings.hidePatientData}
         /* Undo brought caliper records back: each series of the study measures them again at its scale now (a calibration
            may have changed since), from their drawings, which may have moved, or from their own points where the drawing is
            gone. Drawings keep their series loaded (publishVolumes), so a series whose volume left the cache has records
@@ -3667,6 +3682,8 @@ export default function App() {
               <button type="button" className="secondary-button compact" data-action="arrangement-forget" onClick={forgetKept}>{t('arrangement.forget')}</button></div>}
           </PanelSection>
           <div className="inspector-section"><span className="section-label">{t('usage.section')}</span><label className="check-field"><input type="checkbox" data-testid="usage-sharing" checked={usageConsent === 'granted'} disabled={usageConsent === undefined} onChange={event => void chooseUsage(event.target.checked ? 'granted' : 'denied')} /> {t('usage.setting')}</label><p className="field-help">{t('usage.settingHelp')}</p></div>
+          {/* Research features: off until a reader turns one on here; each says it is not for clinical use (ui/research.ts). */}
+          <div className="inspector-section"><span className="section-label">{t('research.section')}</span><label className="check-field"><input type="checkbox" checked={settings.research.includes('cochlea')} onChange={event => setResearch('cochlea', event.target.checked)} /> {t('research.cochlea')}</label><p className="field-help">{t('research.cochleaHelp')}</p></div>
           <PanelSection id="units" title={t('inspector.units')} open={openSections.has('units')} onToggle={toggleSection}>
             <label className="stacked-field">{t('inspector.displayUnits')}<select data-action="units" value={settings.measurementUnits} onChange={event => setSettings(current => ({ ...current, measurementUnits: event.target.value as 'auto' | 'px' }))}><option value="auto">{t('inspector.unitsMillimetres')}</option><option value="px">{t('inspector.unitsPixels')}</option></select></label>
             <p className="field-help">{t('inspector.calibrationHelp')}</p>

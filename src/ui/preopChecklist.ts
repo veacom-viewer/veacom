@@ -11,7 +11,9 @@ export type ChecklistKind = 'pns' | 'temporal';
 type Words = { tr: string; en: string };
 export interface ChecklistItem { id: string; label: Words; hint: Words; sided: boolean; options?: Array<{ value: string } & Words>;
   /** The planes it is read on, the usual one first: Show turns the pane to them in turn. */
-  planes?: readonly Plane[] }
+  planes?: readonly Plane[];
+  /** Measured by its caliper alone: the row has no answers, and a side counts as marked once measured. */
+  measure?: true }
 export interface ChecklistGroup { title: Words; items: ChecklistItem[] }
 export type Side = 'right' | 'left' | 'both';
 export type Answers = Partial<Record<string, Partial<Record<Side, string>>>>;
@@ -104,6 +106,32 @@ export const CHECKLISTS: Record<ChecklistKind, { title: Words; groups: Checklist
   },
 };
 
+/** The cochlea's basal turn for cochlear implant planning (research): A and B, measured per side in the cochlear view
+ * (src/imaging/cochlea.ts). Only in the temporal-bone checklist, and only with the research feature on. */
+const COCHLEA: ChecklistGroup = {
+  title: { tr: 'Koklea · araştırma', en: 'Cochlea · research' },
+  items: [
+    { id: 'cochlea-a', label: { tr: 'Koklea A', en: 'Cochlea A' }, sided: true, measure: true,
+      hint: { tr: 'Yuvarlak pencere merkezinden modiolustan geçip karşı dış duvara', en: 'Round window centre, through the modiolus, to the outer wall opposite' } },
+    { id: 'cochlea-b', label: { tr: 'Koklea B', en: 'Cochlea B' }, sided: true, measure: true,
+      hint: { tr: 'A’ya dik, modiolustan geçerek dış duvardan dış duvara', en: 'At right angles to A, through the modiolus, outer wall to outer wall' } },
+  ],
+};
+
+/** Whether `id` is one of the cochlea research rows. They leave the list when the feature is turned off, and a caliper
+ * under way for one of them ends with them. */
+export const isCochleaItem = (id: string): boolean => COCHLEA.items.some(item => item.id === id);
+
+/** The groups of a checklist as the reader sees them: the research rows join the temporal-bone list only with
+ * `research` on. Every view of the list (its rows, the copy, the unmarked count, the theatre card) reads it here. */
+export function checklistGroups(kind: ChecklistKind, research = false): ChecklistGroup[] {
+  const groups = CHECKLISTS[kind].groups;
+  return research && kind === 'temporal' ? [...groups, COCHLEA] : groups;
+}
+
+/** The answers a row offers: none for a row its caliper measures alone. */
+export const answersOf = (item: ChecklistItem): Array<{ value: string } & Words> => item.measure ? [] : item.options ?? FINDING;
+
 /** Which checklist a CT's descriptions suggest: sinuses or temporal bone; none for anything else. */
 export function checklistKind(series: Series | undefined): ChecklistKind | null {
   if (!series || series.modality.toUpperCase() !== 'CT') return null;
@@ -137,17 +165,19 @@ export interface CheckedItem { id: string; label: string; hint: string; sided: b
   /** Both olfactory fossae measured: "right–left difference 2.5 mm". */
   difference?: string }
 
-/** Every item of the checklist with its sides as marked, measured and noted, group by group, in one language. */
-export function checklistRows(kind: ChecklistKind, answers: Answers, notes: Notes, locale: 'tr' | 'en'): Array<{ title: string; items: CheckedItem[] }> {
-  return CHECKLISTS[kind].groups.map(group => ({ title: group.title[locale], items: group.items.map(item => {
-    const given = answers[item.id] ?? {}, seen = notes[item.id] ?? {}, options = item.options ?? FINDING, sides = sidesOf(item);
+/** Every item of the checklist with its sides as marked, measured and noted, group by group, in one language. A row its
+ * caliper measures alone gives its measurement as the side's word. `research`: with the research rows (checklistGroups). */
+export function checklistRows(kind: ChecklistKind, answers: Answers, notes: Notes, locale: 'tr' | 'en', research = false): Array<{ title: string; items: CheckedItem[] }> {
+  return checklistGroups(kind, research).map(group => ({ title: group.title[locale], items: group.items.map(item => {
+    const given = answers[item.id] ?? {}, seen = notes[item.id] ?? {}, options = answersOf(item), sides = sidesOf(item);
     const checked = sides.map((side): CheckedSide => {
       const note = seen[side], result = note?.caliper?.result, value = given[side];
       const tilted = note?.tilt ? `, ${PLANE_NAMES[locale][note.plane] ?? note.plane} ${locale === 'tr' ? 'oblik' : 'oblique'} ${note.tilt}°` : '';
+      const where = note ? { slice: `${locale === 'tr' ? 'kesit' : 'slice'} ${note.shown}${tilted}`, plane: PLANE_NAMES[locale][note.plane] ?? note.plane } : {};
+      if (item.measure) return { side, word: result ? caliperReport(result, locale) : '–', marked: Boolean(result && 'reading' in result), nearLimit: false, ...where };
       return { side, word: options.find(option => option.value === value)?.[locale] ?? '–', marked: Boolean(value),
         nearLimit: Boolean(result && 'reading' in result && 'nearLimit' in result.reading && result.reading.nearLimit),
-        ...(result ? { measured: caliperReport(result, locale) } : {}),
-        ...(note ? { slice: `${locale === 'tr' ? 'kesit' : 'slice'} ${note.shown}${tilted}`, plane: PLANE_NAMES[locale][note.plane] ?? note.plane } : {}) };
+        ...(result ? { measured: caliperReport(result, locale) } : {}), ...where };
     });
     const depths = sides.map(side => { const result = seen[side]?.caliper?.result; return result && 'reading' in result && result.reading.kind === 'keros' ? result.reading.depth : null; });
     const difference = depths.length === 2 && depths[0] !== null && depths[1] !== null
@@ -161,15 +191,15 @@ const inReport = (item: CheckedItem) => item.sides.some(side => side.marked || s
 
 /** The ids of the rows "Copy for the report" leaves out, in the list's order: nothing on any side answered or measured.
  * A row with one side answered is copied, the other side as "–". */
-export function unmarkedItems(kind: ChecklistKind, answers: Answers, notes: Notes): string[] {
-  return checklistRows(kind, answers, notes, 'en').flatMap(group => group.items).filter(item => !inReport(item)).map(item => item.id);
+export function unmarkedItems(kind: ChecklistKind, answers: Answers, notes: Notes, research = false): string[] {
+  return checklistRows(kind, answers, notes, 'en', research).flatMap(group => group.items).filter(item => !inReport(item)).map(item => item.id);
 }
 
 /** The checklist as text for the report: what was marked or measured, each side with its measurement and the slice it
  * was seen on. Both olfactory fossae measured give their difference. */
-export function checklistSummary(kind: ChecklistKind, answers: Answers, notes: Notes, locale: 'tr' | 'en'): string {
+export function checklistSummary(kind: ChecklistKind, answers: Answers, notes: Notes, locale: 'tr' | 'en', research = false): string {
   const lines = [CHECKLISTS[kind].title[locale]];
-  for (const group of checklistRows(kind, answers, notes, locale)) for (const item of group.items) {
+  for (const group of checklistRows(kind, answers, notes, locale, research)) for (const item of group.items) {
     if (!inReport(item)) continue;
     const parts = item.sides.map(side => {
       const details = [side.measured, side.slice].filter(Boolean).join('; ');
@@ -217,7 +247,7 @@ export function moveCell(items: readonly ChecklistItem[], at: ChecklistCell, mov
  * and the cell the keys move on to: the left side after the right, else the next row's right side; the last cell stays.
  * A key sets its answer and never clears it, unlike a second click. Null when the row has no such answer. */
 export function answerByKey(state: ChecklistState, items: readonly ChecklistItem[], at: ChecklistCell, index: number, both: boolean): { state: ChecklistState; next: ChecklistCell } | null {
-  const item = items.at(at.row), option = item && (item.options ?? FINDING).at(index);
+  const item = items.at(at.row), option = item && answersOf(item).at(index);
   if (!option) return null;
   const sides = both ? sidesOf(item) : [at.side];
   const answers = { ...state.answers, [item.id]: { ...state.answers[item.id], ...Object.fromEntries(sides.map(side => [side, option.value])) } };
@@ -240,7 +270,7 @@ export function nextPlane(item: Pick<ChecklistItem, 'planes'>, shown: Plane | nu
  * answer is no longer Var loses a note it got that way. A note the reader took or a caliper made stays. Only the default
  * answers (Var, Yok, ?) note by themselves: a measured item notes where it was measured. */
 export function noteAnswered(state: ChecklistState, item: ChecklistItem, sides: readonly Side[], here: SliceNote | null, shown: Plane | null): ChecklistState {
-  if (item.options) return state;
+  if (item.options || item.measure) return state;
   const notes = { ...state.notes[item.id] };
   let changed = false;
   for (const side of sides) {
