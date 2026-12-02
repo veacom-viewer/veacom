@@ -135,6 +135,7 @@ fn rar5(walk: &mut Walk) -> Result<()> {
     const FILE: u64 = 2;
     const ENCRYPTION: u64 = 4;
     const END: u64 = 5;
+    let mut saw_main = false;
     loop {
         crate::progress::check()?;
         let Some(crc) = walk.take(4)? else {
@@ -185,17 +186,28 @@ fn rar5(walk: &mut Walk) -> Result<()> {
             // set, or that another part follows.
             MAIN | END => match vint(&mut fields) {
                 Some(own) if own & 1 != 0 => bail!(part()),
-                Some(_) if kind == END => return Ok(()),
-                Some(_) => {}
+                Some(_) if kind == END => {
+                    if !saw_main {
+                        bail!(damaged());
+                    }
+                    return Ok(());
+                }
+                Some(_) => saw_main = true,
                 None => bail!(damaged()),
             },
-            FILE => match file5(fields) {
-                Some(Entry::Folder) => {}
-                Some(Entry::File(Some(crc))) => walk.list(crc)?,
-                // A file with another checksum than CRC-32: there is nothing here to compare it by.
-                Some(Entry::File(None)) => bail!(unreadable()),
-                None => bail!(damaged()),
-            },
+            FILE => {
+                // General header flags 0x0008 and 0x0010: file data continues from previous or into next volume.
+                if flags & 0x0018 != 0 {
+                    bail!(part());
+                }
+                match file5(fields) {
+                    Some(Entry::Folder) => {}
+                    Some(Entry::File(Some(crc))) => walk.list(crc)?,
+                    // A file with another checksum than CRC-32: there is nothing here to compare it by.
+                    Some(Entry::File(None)) => bail!(unreadable()),
+                    None => bail!(damaged()),
+                }
+            }
             _ => {}
         }
         if !walk.skip(data)? {
@@ -228,13 +240,14 @@ fn file5(mut fields: &[u8]) -> Option<Entry> {
     Some(Entry::File(Some(u32::from_le_bytes(*crc))))
 }
 
-/// RAR 4: blocks up to the end block. A block is a CRC-16, a type, flags and its size; flag 0x8000 says data follows
-/// it, whose size is the block's next field.
+/// RAR 4: blocks up to the end block. A block is a CRC-16 (lower 16 bits of CRC-32 over type, flags, size and fields),
+/// a type, flags and its size; flag 0x8000 says data follows it, whose size is the block's next field.
 fn rar4(walk: &mut Walk) -> Result<()> {
     const MAIN: u8 = 0x73;
     const FILE: u8 = 0x74;
     const SERVICE: u8 = 0x7a;
     const END: u8 = 0x7b;
+    let mut saw_main = false;
     loop {
         crate::progress::check()?;
         let Some(head) = walk.take(7)? else {
@@ -247,12 +260,29 @@ fn rar4(walk: &mut Walk) -> Result<()> {
         let Some(rest) = walk.take(rest)? else {
             bail!(damaged())
         };
+        let mut covered = flate2::Crc::new();
+        covered.update(&head[2..]);
+        covered.update(&rest);
+        if (covered.sum() as u16).to_le_bytes() != head[..2] {
+            bail!(damaged());
+        }
         match kind {
             // Main flags 0x80 and 1: the headers after this one are encrypted; the archive is one part of a set.
             MAIN if flags & 0x80 != 0 => bail!(protected()),
             // End flag 1: another part follows.
             MAIN | END if flags & 1 != 0 => bail!(part()),
-            END => return Ok(()),
+            MAIN => saw_main = true,
+            END => {
+                if !saw_main {
+                    bail!(damaged());
+                }
+                return Ok(());
+            }
+            // File flags: 0x0004 encrypted file, 0x0003 split before/after, and 0x8000 PACK_SIZE present
+            // (libarchive always reads PACK_SIZE on FILE blocks, so omitting 0x8000 would desync block framing).
+            FILE if flags & 0x0004 != 0 => bail!(protected()),
+            FILE if flags & 0x0003 != 0 => bail!(part()),
+            FILE if flags & 0x8000 == 0 => bail!(damaged()),
             _ => {}
         }
         let field = |at: usize| Some(u32::from_le_bytes(*rest.get(at..)?.first_chunk::<4>()?));
@@ -447,6 +477,32 @@ mod tests {
             scratch.refusal(&archive(0, &entry, 1)).as_deref(),
             Some("rar.part")
         );
+        // Split file header (general header flag 0x0010) and END without MAIN.
+        let split_entry = [
+            header(
+                2,
+                2 | 0x10,
+                &[
+                    &written(3),
+                    &written(4),
+                    &written(3),
+                    &written(0x20),
+                    &crc(b"one"),
+                    &written(0),
+                    &written(0),
+                    &written(1),
+                    b"x",
+                ],
+            ),
+            b"one".to_vec(),
+        ]
+        .concat();
+        assert_eq!(
+            scratch.refusal(&archive(0, &[split_entry], 0)).as_deref(),
+            Some("rar.part")
+        );
+        let no_main = [SIGNATURE.to_vec(), header(5, 0, &[&written(0)])].concat();
+        assert_eq!(scratch.refusal(&no_main).as_deref(), Some("rar.damaged"));
         let hidden = [
             SIGNATURE.to_vec(),
             header(4, 0, &[&written(0), &written(0), &[15], &[7u8; 16]]),
@@ -456,16 +512,18 @@ mod tests {
         assert_eq!(scratch.refusal(&hidden).as_deref(), Some("rar.protected"));
     }
 
-    /// A RAR 4 block: a CRC-16 that is not checked here, its type, flags, size and fields.
+    /// A RAR 4 block: its CRC-16, type, flags, size and fields.
     fn block(kind: u8, flags: u16, fields: &[u8]) -> Vec<u8> {
         let size = (7 + fields.len()) as u16;
-        [
-            &[0, 0, kind][..],
+        let body = [
+            &[kind][..],
             &flags.to_le_bytes(),
             &size.to_le_bytes(),
             fields,
         ]
-        .concat()
+        .concat();
+        let sum = u32::from_le_bytes(crc(&body)) as u16;
+        [&sum.to_le_bytes()[..], &body].concat()
     }
     /// A RAR 4 file block and its data: both sizes, the system, the CRC-32, twelve bytes of other fields and a name.
     fn file4(flags: u16, data: &[u8]) -> Vec<u8> {
@@ -491,6 +549,16 @@ mod tests {
             scratch.read(&whole),
             Ok(vec![sum(b"first"), sum(b"second file")])
         );
+        // Any changed byte in a RAR 4 header fails HEAD_CRC.
+        for at in RAR4.len()..RAR4.len() + main(0).len() {
+            let mut changed = whole.clone();
+            changed[at] ^= 0x40;
+            assert_eq!(
+                scratch.refusal(&changed).as_deref(),
+                Some("rar.damaged"),
+                "header byte {at}"
+            );
+        }
         for length in RAR4.len()..whole.len() {
             assert_eq!(
                 scratch.refusal(&whole[..length]).as_deref(),
@@ -500,14 +568,36 @@ mod tests {
         }
         let entry = file4(0, b"first");
         assert_eq!(
+            scratch.refusal(&of(&[end(0)])).as_deref(),
+            Some("rar.damaged")
+        );
+        assert_eq!(
             scratch.refusal(&of(&[main(1), end(0)])).as_deref(),
             Some("rar.part")
         );
         assert_eq!(
+            scratch.refusal(&of(&[main(0), entry, end(1)])).as_deref(),
+            Some("rar.part")
+        );
+        assert_eq!(
             scratch
-                .refusal(&of(&[main(0), entry.clone(), end(1)]))
+                .refusal(&of(&[main(0), file4(0x0001, b"first"), end(0)]))
                 .as_deref(),
             Some("rar.part")
+        );
+        assert_eq!(
+            scratch
+                .refusal(&of(&[main(0), file4(0x0004, b"first"), end(0)]))
+                .as_deref(),
+            Some("rar.protected")
+        );
+        // A RAR 4 FILE header without 0x8000 would desync PACK_SIZE against libarchive.
+        let no_add_size = block(0x74, 0, &[0; 26]);
+        assert_eq!(
+            scratch
+                .refusal(&of(&[main(0), no_add_size, end(0)]))
+                .as_deref(),
+            Some("rar.damaged")
         );
         assert_eq!(
             scratch
@@ -516,10 +606,23 @@ mod tests {
             Some("rar.protected")
         );
         // A size above 4 GiB has its upper half in a field of its own; no such data follows here.
-        let mut large = entry;
-        large[3..5].copy_from_slice(&(0x8000u16 | 0x100).to_le_bytes());
-        large.splice(7 + 25..7 + 25, 1u32.to_le_bytes());
-        large[5..7].copy_from_slice(&((7 + 25 + 4 + 1) as u16).to_le_bytes());
+        let size = (5u32).to_le_bytes();
+        let high = (1u32).to_le_bytes();
+        let large_fields = [
+            &size[..],
+            &size,
+            &[2],
+            &crc(b"first"),
+            &[0; 12],
+            &high,
+            b"x",
+        ]
+        .concat();
+        let large = [
+            block(0x74, 0x8000 | 0x100, &large_fields),
+            b"first".to_vec(),
+        ]
+        .concat();
         assert_eq!(
             scratch.refusal(&of(&[main(0), large, end(0)])).as_deref(),
             Some("rar.damaged")

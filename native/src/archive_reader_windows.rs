@@ -46,6 +46,7 @@ use windows_sys::Win32::{
         PSID, SECURITY_CAPABILITIES, SECURITY_MAX_SID_SIZE, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE,
         TOKEN_QUERY,
     },
+    Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
     System::{
         JobObjects::{
             CreateJobObjectW, IsProcessInJob, JOB_OBJECT_LIMIT, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
@@ -249,6 +250,7 @@ pub(crate) fn create(
     if made == 0 {
         return Err(io::Error::last_os_error());
     }
+    drop(attributes);
     // SAFETY: Windows opened both handles for the engine, which owns them from here.
     let (process, thread) = unsafe {
         (
@@ -291,6 +293,9 @@ pub fn remove_left_profiles() -> io::Result<usize> {
     };
     let mut removed = 0;
     for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
         let Some(name) = entry
             .file_name()
             .to_str()
@@ -300,7 +305,12 @@ pub fn remove_left_profiles() -> io::Result<usize> {
             continue;
         };
         // An engine holds the marker of a profile in use, and it cannot be opened.
-        let Ok(marker) = File::options().read(true).share_mode(0).open(entry.path()) else {
+        let Ok(marker) = File::options()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(entry.path())
+        else {
             continue;
         };
         let name = wide(OsStr::new(&name));
@@ -617,7 +627,8 @@ fn command_line(program: &Path, args: &[&str]) -> Vec<u16> {
 /// application data folder, without which Windows starts no AppContainer process (ERROR_ENVVAR_NOT_FOUND).
 fn environment() -> io::Result<Vec<u16>> {
     let mut block = Vec::new();
-    for name in ["SystemRoot", "windir", "LOCALAPPDATA"] {
+    // CreateProcessAsUserW requires Unicode environment blocks to be sorted alphabetically (case-insensitively).
+    for name in ["LOCALAPPDATA", "SystemRoot", "windir"] {
         let Some(value) = std::env::var_os(name) else {
             if name == "LOCALAPPDATA" {
                 return Err(io::Error::other("LOCALAPPDATA is not set"));
@@ -1625,10 +1636,10 @@ mod tests {
         assert_eq!(made, S_OK);
         // SAFETY: the SID came from CreateAppContainerProfile, and is freed once.
         unsafe { FreeSid(sid) };
+        assert!(listed(&name));
         let markers = markers().unwrap();
         fs::create_dir_all(&markers).unwrap();
         fs::write(markers.join(&name), b"").unwrap();
-        assert!(listed(&name));
         remove_left_profiles().unwrap();
         assert!(!listed(&name));
         assert!(!markers.join(&name).exists());

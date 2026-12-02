@@ -16,10 +16,12 @@ use anyhow::{Context, Result, anyhow, bail};
 use std::{
     fs::{self, File},
     io::{self, Read, Write},
+    os::windows::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::mpsc::{self, RecvTimeoutError},
     time::Duration,
 };
+use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
 
 /// What one extraction may write, as for a ZIP.
 pub(crate) struct Limits {
@@ -34,6 +36,8 @@ pub(crate) struct Limits {
 const BLOCK: usize = 512;
 /// The longest extended header of one entry: its name and little else.
 const MAX_EXTENDED: u64 = 64 << 10;
+/// Maximum consecutive PAX extended/global headers before a real entry.
+const MAX_EXTENDED_HEADERS: usize = 8;
 /// The folders above a file and the bytes of its whole name: a stream cannot make folders without end.
 const MAX_PARTS: usize = 32;
 const MAX_NAME: usize = 1024;
@@ -99,8 +103,11 @@ pub(crate) fn extract_into(archive: &Path, dir: &Path, limits: &Limits) -> Resul
         return Err(no_reader());
     };
     // The reader is started only for a whole RAR archive, and what it hands over is compared with the checksums
-    // the archive's own headers give (rar_headers.rs).
-    let mut archive = File::open(archive)?;
+    // the archive's own headers give (rar_headers.rs). Deny concurrent writers while header check and extraction run.
+    let mut archive = File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE)
+        .open(archive)?;
     let expected = crate::rar_headers::check(&mut archive, limits.files)?;
     // A reader that cannot be started confined is not started at all.
     let (reader, stream, mut complaints) = match start(&program, archive) {
@@ -110,16 +117,20 @@ pub(crate) fn extract_into(archive: &Path, dir: &Path, limits: &Limits) -> Resul
             return Err(no_reader());
         }
     };
-    let over = AtomicBool::new(false);
-    /// Tells the watch below that the reading is over, however it ended.
-    struct Over<'a>(&'a AtomicBool);
-    impl Drop for Over<'_> {
+    /// Ends the reader before `std::thread::scope` joins the stderr thread, including on panic unwind.
+    struct EndOnDrop<'a> {
+        reader: &'a Reader,
+        active: bool,
+    }
+    impl Drop for EndOnDrop<'_> {
         fn drop(&mut self) {
-            self.0.store(true, Ordering::Release);
+            if self.active {
+                self.reader.end();
+            }
         }
     }
     let (written, status, complaints) = std::thread::scope(|scope| {
-        let _over = Over(&over);
+        let (done_tx, done_rx) = mpsc::channel::<()>();
         // What the reader says of the archive, only to tell a protected one from a damaged one. It is never shown,
         // and a reader that says nothing readable is treated as one that said nothing.
         let said = scope.spawn(move || {
@@ -130,20 +141,30 @@ pub(crate) fn extract_into(archive: &Path, dir: &Path, limits: &Limits) -> Resul
         });
         // A reader that has stopped writing holds the reading below in a read no check can interrupt: a cancelled
         // import ends the reader, and with it that read.
-        scope.spawn(|| {
-            while !over.load(Ordering::Acquire) {
+        let reader_ref = &reader;
+        scope.spawn(move || {
+            loop {
                 if crate::progress::check().is_err() {
-                    reader.end();
+                    reader_ref.end();
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(50));
+                match done_rx.recv_timeout(Duration::from_millis(50)) {
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => break,
+                }
             }
         });
+        let mut end_guard = EndOnDrop {
+            reader: &reader,
+            active: true,
+        };
         let written = write_entries(stream, dir, limits);
-        if written.is_err() {
-            reader.end();
+        if written.is_ok() {
+            end_guard.active = false;
         }
+        drop(end_guard);
         let status = reader.wait();
+        drop(done_tx);
         (written, status, said.join().unwrap_or_default())
     });
     crate::progress::check()?;
@@ -153,13 +174,13 @@ pub(crate) fn extract_into(archive: &Path, dir: &Path, limits: &Limits) -> Resul
     };
     match written {
         Err(Stop::Refused(error)) => Err(error),
-        _ if protected => Err(crate::rar_headers::protected()),
         Ok((written, bytes)) if status == Some(0) => {
             if written != expected {
                 bail!(crate::rar_headers::damaged());
             }
             Ok(bytes)
         }
+        _ if protected => Err(crate::rar_headers::protected()),
         _ => Err(crate::rar_headers::unreadable()),
     }
 }
@@ -180,11 +201,19 @@ fn write_entries(
     limits: &Limits,
 ) -> Result<(Vec<u32>, u64), Stop> {
     let (mut files, mut remaining) = (Vec::new(), limits.total_bytes);
+    let mut entries = 0usize;
     let mut room = limits.room;
     let mut buffer = vec![0u8; 256 << 10];
     while let Some(entry) = next_entry(&mut stream)? {
         crate::progress::check()?;
+        if entries == limits.files {
+            return Err(crate::rar_headers::too_many().into());
+        }
+        entries += 1;
         if entry.kind == b'5' {
+            if entry.size != 0 {
+                return Err(Stop::Stream);
+            }
             continue;
         }
         if !matches!(entry.kind, b'0' | 0) {
@@ -193,9 +222,6 @@ fn write_entries(
                 "RAR links and special files are not accepted"
             ))
             .into());
-        }
-        if files.len() == limits.files {
-            return Err(crate::rar_headers::too_many().into());
         }
         if entry.size > limits.file_bytes {
             return Err(anyhow::Error::from(coded!(
@@ -277,7 +303,9 @@ fn skip(stream: &mut impl Read, bytes: u64) -> Result<(), Stop> {
 /// an extended header before an entry whose name or size a plain header cannot hold. Anything else ends the reading.
 fn next_entry(stream: &mut impl Read) -> Result<Option<Entry>, Stop> {
     let (mut name, mut size) = (None, None);
+    let mut extended_headers = 0usize;
     loop {
+        crate::progress::check()?;
         let mut block = [0u8; BLOCK];
         stream.read_exact(&mut block).map_err(|_| Stop::Stream)?;
         if block.iter().all(|&byte| byte == 0) {
@@ -307,7 +335,8 @@ fn next_entry(stream: &mut impl Read) -> Result<Option<Entry>, Stop> {
         let stated = octal(&block[124..136]).ok_or(Stop::Stream)?;
         match block[156] {
             b'x' | b'g' => {
-                if stated > MAX_EXTENDED {
+                extended_headers += 1;
+                if extended_headers > MAX_EXTENDED_HEADERS || stated > MAX_EXTENDED {
                     return Err(Stop::Stream);
                 }
                 let mut records = vec![0u8; stated as usize];
@@ -411,7 +440,7 @@ fn extended(mut records: &[u8]) -> Option<Vec<(&[u8], &[u8])>> {
 /// `name` as a path of plain parts, in this system's separators, that stays inside the folder it is joined to; None
 /// for anything else: an absolute name, "..", an empty name, a name too deep or too long, and a part that Windows
 /// reads specially (a colon, a device name, a trailing dot or space, a control character).
-pub(crate) fn enclosed(name: &str) -> Option<PathBuf> {
+fn enclosed(name: &str) -> Option<PathBuf> {
     if name.len() > MAX_NAME || name.starts_with(['/', '\\']) || name.contains('\0') {
         return None;
     }
@@ -722,6 +751,37 @@ pub(crate) mod tests {
         assert_eq!(refused(damaged, &ROOMY).1, "stream");
         assert_eq!(refused(file("a")[..BLOCK + 2].to_vec(), &ROOMY).1, "stream");
         assert_eq!(refused(tar_entry("a", b"data", b'0'), &ROOMY).1, "stream");
+        // Directory headers count against the entry limit and must carry zero payload bytes.
+        let many_dirs = [
+            tar_entry("d1/", b"", b'5'),
+            tar_entry("d2/", b"", b'5'),
+            tar_entry("a.dcm", b"1", b'0'),
+            tar_end(),
+        ]
+        .concat();
+        assert_eq!(
+            refused(many_dirs, &Limits { files: 2, ..ROOMY })
+                .0
+                .as_deref(),
+            Some("rar.tooManyEntries")
+        );
+        let sized_dir = [tar_entry("d/", b"data", b'5'), tar_end()].concat();
+        assert_eq!(refused(sized_dir, &ROOMY).1, "stream");
+        // Consecutive PAX extended headers are capped and BINARY hdrcharset is refused.
+        let mut pax_flood = Vec::new();
+        for _ in 0..=MAX_EXTENDED_HEADERS {
+            pax_flood.extend(tar_entry("PaxHeader/x", b"10 path=a\n", b'x'));
+        }
+        pax_flood.extend(tar_entry("a", b"1", b'0'));
+        pax_flood.extend(tar_end());
+        assert_eq!(refused(pax_flood, &ROOMY).1, "stream");
+        let binary_charset = [
+            tar_entry("PaxHeader/x", b"21 hdrcharset=BINARY\n", b'x'),
+            tar_entry("a", b"1", b'0'),
+            tar_end(),
+        ]
+        .concat();
+        assert_eq!(refused(binary_charset, &ROOMY).1, "stream");
     }
 
     /// Runs `check` with the RAR archive on disk and a folder to extract into; None on a system without a reader.
@@ -738,10 +798,11 @@ pub(crate) mod tests {
 
     #[test]
     fn the_systems_reader_hands_over_a_rar_archives_files() {
-        let files: [(&str, &[u8]); 3] = [
+        let files: [(&str, &[u8]); 4] = [
             ("study/IM1.dcm", &[1u8; 3000]),
             ("study/sub/IM2.dcm", b"two"),
             ("study/çğıöşü.txt", b"three"),
+            ("study/password_note.txt", b"four"),
         ];
         let ran = with_rar(&stored_rar(&files), |archive, dir| {
             extract_into(archive, dir, &ROOMY).unwrap();
