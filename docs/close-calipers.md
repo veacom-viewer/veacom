@@ -59,9 +59,10 @@ spacing is unknown, it is still loading, or the series cannot be shown on the ca
 a scout or on another modality of the study (an MR) while a caliper waits stays a plain measurement, and such a pane's
 hint says why. A caliper that waits ends, and the left button gets back the tool it had, when the checklist no longer
 shows its row. Every CT's checklist offers both lists: it opens on the one the descriptions name (the sinus list when
-they name neither) and, until the reader chooses, follows the series shown; a list the reader chose stays for the
-study. So the row goes when the reader chooses the temporal bone checklist or, with no list chosen, when the pane goes
-to a series of the study whose descriptions name that checklist.
+they name neither) and follows the series shown until the reader chooses the other list. A list chosen that way stays
+for the study; a press on the list already shown changes nothing. So the row goes when the reader chooses the temporal
+bone checklist or, with no list chosen, when the pane goes to a series of the study whose descriptions name that
+checklist.
 
 Show, in the bar under the checklist, sets the pane up the same way for any sinus item, on the plane it is read on:
 coronal for Keros, the lamina papyracea, the ethmoid artery, the septum, a concha bullosa and a Haller cell; coronal,

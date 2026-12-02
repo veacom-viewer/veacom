@@ -216,10 +216,11 @@ export function PreopChecklist({ series, research, hidePatient, onClose, onNote,
       <span className="preop-count" aria-label={t('checklist.count', { done, total })}>{done} / {total}</span>
       <button type="button" className="icon-button" aria-label={t('checklist.close')} data-action="checklist-close" onClick={onClose}><X size={16} /></button></header>
     {/* Both lists on every CT: the descriptions can name the wrong one (a temporal bone series in a study filed as a
-        sinus CT), and then only the reader can turn the list. */}
+        sinus CT), and then only the reader can turn the list. A press on the list already shown chooses nothing: a
+        choice the reader cannot see would stop the list following the series shown. */}
     <div className="preop-kinds" role="radiogroup" aria-label={t('checklist.kind')}>
       {(['pns', 'temporal'] as const).map((kind: ChecklistKind) => <button key={kind} type="button" role="radio" aria-checked={state.kind === kind} data-action="checklist-kind" className={state.kind === kind ? 'is-selected' : ''}
-        onClick={() => update({ ...state, kind, chosen: true })}>{CHECKLISTS[kind].title[locale]}</button>)}
+        onClick={() => { if (kind !== state.kind) update({ ...state, kind, chosen: true }); }}>{CHECKLISTS[kind].title[locale]}</button>)}
     </div>
     <div className="preop-columns">
       <span>{unmarked.length > 0 && <button type="button" className="text-button preop-unmarked" data-action="checklist-unmarked" data-tooltip={t('checklist.unmarkedTip')}
