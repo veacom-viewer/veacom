@@ -1191,7 +1191,7 @@ export const en = {
   'cochlea.notSquare': '{side}: B is {angle}° to A, not at right angles.',
   'cochlea.notCrossing': '{side}: A and B do not cross. Both pass through the modiolar axis.',
   'cochlea.source': 'From A and B by Schurzig 2018, for a normal cochlea. Mean absolute error against micro-CT: {one} mm at one turn, {two} mm at two.',
-  'cochlea.spread': 'Readers differ on A by up to {spread} mm (Iyaniwura 2017). Here that moves one turn {first} mm, two turns {two} mm.',
+  'cochlea.spread': 'Readers differ on A by {spread} mm on average (Iyaniwura 2017). Here that much moves one turn {first} mm, two turns {two} mm.',
   'cochlea.angles': 'Angles assume a lateral-wall array 0.35 mm off the wall, inserted at the round window. Mean absolute error {error}° in 47 patients.',
   'report.copy': 'Copy for the report',
   'report.copied': 'Copied',

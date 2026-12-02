@@ -71,7 +71,9 @@ p rises everywhere (its derivative has no real root), so every length has one an
 - **Lengths:** mean absolute error 0.12 ± 0.10, 0.38 ± 0.26 and 0.71 ± 0.43 mm at 1, 1.5 and 2 turns, against
   lateral-wall tracings on micro-CT of 20 temporal bones (abstract). This is the formula's own error, with A and B taken
   from the same micro-CT.
-- **Readers:** four specialists measuring A on clinical CT differed by 0.77 to 0.90 mm (Iyaniwura 2017, PMID 28383464).
+- **Readers:** four specialists measuring A on clinical CT of 20 cadaveric cochleae differed from each other by 0.77 ±
+  0.42 mm on average on standard views and by 0.90 ± 0.31 mm on multiplanar reconstructions (mean absolute difference
+  between readers; Iyaniwura 2017, PMID 28383464). These are averages, not limits: two readers can be further apart.
   0.9 mm in A moves the first turn by about 0.7 mm and two turns by about 1.1 mm (dBTL/dA = 1.18 − √(0.72 B/A)/2, about
   0.8). The box gives this for the side shown, so the 0.12 mm is not read as the whole uncertainty.
 - **Angles:** predicted against post-operative insertion angle in 47 patients on cone-beam CT, mean absolute deviation 27°.

@@ -1194,7 +1194,7 @@ export const tr: Record<keyof typeof en, string> = {
   'cochlea.notSquare': '{side}: B, A’ya {angle}° açıda; dik değil.',
   'cochlea.notCrossing': '{side}: A ile B kesişmiyor. İkisi de modiolus ekseninden geçer.',
   'cochlea.source': 'Schurzig 2018’e göre A ve B’den, normal koklea için. Mikro-BT’ye göre ortalama mutlak hata: bir turda {one} mm, iki turda {two} mm.',
-  'cochlea.spread': 'Okuyucular A’yı {spread} mm’ye kadar farklı ölçer (Iyaniwura 2017). Bu, burada bir turu {first} mm, iki turu {two} mm değiştirir.',
+  'cochlea.spread': 'Okuyucular A’yı ortalama {spread} mm farklı ölçer (Iyaniwura 2017). Bu kadar fark burada bir turu {first} mm, iki turu {two} mm değiştirir.',
   'cochlea.angles': 'Açılar, yuvarlak pencereden takılan ve duvardan 0.35 mm içeride duran bir lateral duvar elektrodunu varsayar. 47 hastada ortalama mutlak hata {error}°.',
   'report.copy': 'Rapor için kopyala',
   'report.copied': 'Kopyalandı',

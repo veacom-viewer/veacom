@@ -26,8 +26,10 @@ export const LENGTH_ERROR_MM = { 360: 0.12, 540: 0.38, 720: 0.71 } as const;
  * abstract gives ± 18°, the results section ± 22°. A and B were measured by hand there, so this one includes the
  * reader. */
 export const ANGLE_ERROR_DEGREES = 27;
-/** How far four specialists measuring A on clinical CT of 20 temporal bones differed from each other: 0.77 to 0.90 mm
- * (Iyaniwura 2017, PMID 28383464). The readout shows what the upper end does to the lengths. */
+/** How far apart four specialists measuring A on clinical CT of 20 cadaveric cochleae were on average: a mean absolute
+ * difference between readers of 0.77 ± 0.42 mm on standard views and 0.90 ± 0.31 mm on multiplanar reconstructions
+ * (Iyaniwura 2017, PMID 28383464). An average, not a limit: two readers can be further apart. The readout shows what
+ * the multiplanar figure does to the lengths, the cochlear view being one. */
 export const READER_SPREAD_A_MM = 0.9;
 
 /** Equation 1, the elliptic-circular approximation: the lateral-wall length of the basal turn (0° to 360°), in mm. */

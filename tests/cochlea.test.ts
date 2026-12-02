@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { angleAtLength, ARRAY_LENGTHS_MM, basalTurnLength, cochleaEstimate, FIT_MAX_DEGREES, percentOfBasalTurn, wallLength, type Reach } from '../src/imaging/cochlea';
+import { angleAtLength, ARRAY_LENGTHS_MM, basalTurnLength, cochleaEstimate, FIT_MAX_DEGREES, percentOfBasalTurn, READER_SPREAD_A_MM, wallLength, type Reach } from '../src/imaging/cochlea';
+import { translate } from '../src/i18n';
 
 const close = (actual: number, expected: number, tolerance: number, what: string) =>
   assert.ok(Math.abs(actual - expected) <= tolerance, `${what}: ${actual}, not ${expected} ± ${tolerance}`);
@@ -76,5 +77,16 @@ describe('Schurzig 2018 cochlear lengths', () => {
     const shifted = cochleaEstimate(9.98, 7.28);
     assert.ok(!('unavailable' in shifted));
     close(shifted.firstTurn - estimate.firstTurn, estimate.spread.firstTurn, 0.01, 'first-order estimate against the real change');
+  });
+
+  it('gives the readers’ difference in A as an average, never as a limit', () => {
+    // Iyaniwura 2017 reports mean absolute differences between readers: two readers can be further apart than 0.9 mm.
+    const values = { spread: READER_SPREAD_A_MM, first: '0.7', two: '1.1' };
+    const english = translate('en', 'cochlea.spread', values), turkish = translate('tr', 'cochlea.spread', values);
+    assert.match(english, /\baverage\b/);
+    assert.doesNotMatch(english, /up to|at most|no more than/);
+    assert.match(turkish, /\bortalama\b/);
+    assert.doesNotMatch(turkish, /’ye kadar|en fazla|en çok/);
+    for (const sentence of [english, turkish]) assert.ok(sentence.includes('0.9 mm'), sentence);
   });
 });
