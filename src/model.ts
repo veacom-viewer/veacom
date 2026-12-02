@@ -387,13 +387,20 @@ export type BridgeFeature =
 export interface LabelFilm { name: string; plan: string | null; unreadable?: true }
 /** A folder chosen for labelling: `writes` says where Save and next puts a plan, beside its film or as a download (a
  * browser that cannot write into a folder). */
-export interface LabelFolder { token: string; folder: string; films: LabelFilm[]; writes: 'beside' | 'download' }
+export interface LabelFolder { token: string; folder: string; films: LabelFilm[]; writes: 'beside' | 'download';
+  /** The desktop viewer can send the folder's plans to a study (docs/deformity-labels.md, "Sharing with a study"). */
+  shares?: true }
+/** What became of a folder's plans sent to a study: stored now, there already, not rebuildable, not sent; `rejected`
+ * when the study did not accept the code. */
+export interface StudyShareResult { stored: number; already: number; refused: number; failed: number; rejected?: true }
 export interface LabelFolderBridge {
   open(): Promise<LabelFolder | null>;
   /** Import capabilities for one film, for importSelected. */
   film(token: string, index: number): Promise<string[]>;
   /** Writes a film's plan, and gives the file's name. */
   write(token: string, index: number, text: string): Promise<string>;
+  /** Sends the folder's saved plans to the study the code names (desktop only). */
+  share?(token: string, code: string): Promise<StudyShareResult>;
 }
 
 export interface DesktopBridge {

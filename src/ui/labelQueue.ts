@@ -52,6 +52,8 @@ export interface QueueState {
   visited: Readonly<Record<number, true>>;
   /** A film is being opened or its plan written: the queue's buttons wait. */
   busy: boolean;
+  /** What the queue is waiting on while `busy`, when it is not opening a film. */
+  busyLabel: string | null;
   /** Suggestions, Auto-plan and Place at CORA may be used on this run; off, the reader labels unaided. */
   suggestions: boolean;
   /** The legs a film gets a plan for when it has none. */
@@ -59,7 +61,7 @@ export interface QueueState {
   status: string | null;
 }
 
-const EMPTY: QueueState = { folder: null, index: 0, seriesIds: [], loaded: null, held: {}, seen: {}, visited: {}, busy: false, suggestions: true, sides: ['R', 'L'], status: null };
+const EMPTY: QueueState = { folder: null, index: 0, seriesIds: [], loaded: null, held: {}, seen: {}, visited: {}, busy: false, busyLabel: null, suggestions: true, sides: ['R', 'L'], status: null };
 let state = EMPTY;
 const listeners = new Set<() => void>();
 // Kept outside React state so high-frequency pointer and key events never trigger re-renders.
@@ -80,12 +82,12 @@ export const labelQueue = {
   get: () => state,
   subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
   /** A folder chosen: its films, none shown yet. The settings carry over from the last run. */
-  start(folder: LabelFolder) { timings.clear(); set({ folder, index: 0, seriesIds: [], loaded: null, held: {}, seen: {}, visited: {}, busy: false, status: null }); },
+  start(folder: LabelFolder) { timings.clear(); set({ folder, index: 0, seriesIds: [], loaded: null, held: {}, seen: {}, visited: {}, busy: false, busyLabel: null, status: null }); },
   stop() { timings.clear(); set({ ...EMPTY, suggestions: state.suggestions, sides: state.sides }); },
   /** Waits (true) while a film opens or a plan is written; refused (false) when the queue already waits. */
-  begin(): boolean { if (state.busy || !state.folder) return false; pauseAllTimings(); set({ busy: true }); return true; },
+  begin(busyLabel: string | null = null): boolean { if (state.busy || !state.folder) return false; pauseAllTimings(); set({ busy: true, busyLabel }); return true; },
   /** Done waiting, with what the reader should read, or keeping what is shown. */
-  end(status?: string | null) { set({ busy: false, ...(status === undefined ? {} : { status }) }); },
+  end(status?: string | null) { set({ busy: false, busyLabel: null, ...(status === undefined ? {} : { status }) }); },
   say(status: string | null) { set({ status }); },
   shown(index: number, seriesIds: string[]) { pauseAllTimings(); set({ index, seriesIds, loaded: null, seen: { ...state.seen, ...Object.fromEntries(seriesIds.map(id => [id, index])) } }); },
   /** Whether any of these series was opened for another film of the run. */

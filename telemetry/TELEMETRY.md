@@ -44,6 +44,15 @@ Upgrade the backend before shipping a viewer that sends new fault fields or reas
 
 Verify a packaged lab report in ClickHouse, then run `telemetry/gcp/05-collector.sh`. This reserves the `veacom-crash` service name by dropping those spans on the public usage receiver. The installer’s usage token cannot invoke the private service. Keep the public filter in place for subsequent intake rollouts. If an older intake must be restored, restore the previous public collector configuration first.
 
+## Plans shared with a study
+
+Not telemetry, and kept off its path: a reader who holds a study code may send the plans of a folder they labelled
+(docs/deformity-labels.md, "Sharing with a study"). They go to a separate service, `veacom-study-intake`
+(telemetry/study-intake, deployed by `gcp/10-study-intake.sh`), which rebuilds each plan from a whitelist and writes it
+into the private bucket `veacom-platform-study-submissions`. Nothing of it reaches the collector, ClickHouse or the
+crash intake, and the usage timings still carry no plan, landmark or value. The service keeps no request log and can
+neither read nor list what it stored. Reading the bucket is for the study's owner, by their own Google Cloud login.
+
 ## Querying it (agents)
 
 1. Open the tunnel and leave it running: `telemetry/tunnel.sh` (localhost:18123).
