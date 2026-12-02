@@ -124,6 +124,7 @@ npm @cloudflare/workerd-darwin-arm64
 npm @cloudflare/workerd-linux-64
 npm @cloudflare/workerd-linux-arm64
 npm @cloudflare/workerd-windows-64
+npm @cloudflare/workers-utils
 npm @cspotcode/source-map-support
 npm @electron/asar
 npm @electron/fuses
@@ -239,9 +240,12 @@ npm @types/http-cache-semantics
 npm @types/keyv
 npm @types/ms
 npm @types/node
+npm @types/node-fetch
 npm @types/react
 npm @types/react-dom
 npm @types/responselike
+npm @types/yargs
+npm @types/yargs-parser
 npm @typescript/typescript-aix-ppc64
 npm @typescript/typescript-darwin-arm64
 npm @typescript/typescript-darwin-x64
@@ -264,7 +268,9 @@ npm @typescript/typescript-win32-arm64
 npm @typescript/typescript-win32-x64
 npm @xmldom/xmldom
 npm abbrev
+npm abort-controller
 npm agent-base
+npm agentkeepalive
 npm ajv
 npm ansi-regex
 npm ansi-styles
@@ -278,7 +284,6 @@ npm at-least-node
 npm aws4
 npm balanced-match
 npm base64-js
-npm blake3-wasm
 npm bluebird
 npm boolean
 npm brace-expansion
@@ -295,6 +300,7 @@ npm chromium-pickle-js
 npm ci-info
 npm cliui
 npm clone-response
+npm cloudflare
 npm color-convert
 npm color-name
 npm combined-stream
@@ -313,6 +319,7 @@ npm define-properties
 npm delayed-stream
 npm detect-libc
 npm detect-node
+npm devtools-protocol
 npm dir-compare
 npm dmg-builder
 npm dotenv
@@ -336,12 +343,15 @@ npm es6-error
 npm esbuild
 npm escalade
 npm escape-string-regexp
+npm event-target-shim
 npm exponential-backoff
 npm fast-deep-equal
 npm fast-uri
 npm fdir
 npm filelist
 npm form-data
+npm form-data-encoder
+npm formdata-node
 npm fs-extra
 npm fs.realpath
 npm function-bind
@@ -365,6 +375,7 @@ npm http-cache-semantics
 npm http-proxy-agent
 npm http2-wrapper
 npm https-proxy-agent
+npm humanize-ms
 npm inflight
 npm inherits
 npm is-fullwidth-code-point
@@ -412,6 +423,8 @@ npm ms
 npm nanoid
 npm node-abi
 npm node-api-version
+npm node-domexception
+npm node-fetch
 npm node-gyp
 npm node-int64
 npm nopt
@@ -486,6 +499,7 @@ npm tiny-async-pool
 npm tinyglobby
 npm tmp
 npm tmp-promise
+npm tr46
 npm truncate-utf8-bytes
 npm tslib
 npm type-fest
@@ -498,7 +512,10 @@ npm unzipper
 npm utf8-byte-length
 npm util-deprecate
 npm vite
+npm web-streams-polyfill
 npm webcrypto-core
+npm webidl-conversions
+npm whatwg-url
 npm which
 npm workerd
 npm wrangler
