@@ -33,6 +33,8 @@ window. In VEAcom that is the three-plane MPR:
    be measured, such as one whose two points were moved onto each other, says Unavailable in its side's cell and does
    not count as measured. Its label on the image says why, and so does the copy when the row's other side is measured.
 
+   Turning the feature off ends a caliper under way for one of these rows.
+
 An arrangement cannot do steps 1 to 3. A pane's plane in an arrangement is axial, coronal or sagittal, never tilted. The
 tilt handles exist only in the three-plane MPR, and an arranged screen leaves it. A tilt written into data would be a guess
 anyway: the plane differs per ear and per head position.

@@ -233,6 +233,7 @@ itself. The check:
 - drags a point of a measured line onto its other point: the side's cell says Unavailable and no longer counts;
 - copies for the report, then changes the language and unticks the switch: "Copied" goes each time, because Copy now
   gives another text;
+- starts a caliper from a cochlea row and unticks the switch: the caliper ends, and the left button has its tool back;
 - takes screenshots in English and Turkish, the switch's among them.
 
 CI's desktop job (screens shard) and `tools/verify.sh` run it.

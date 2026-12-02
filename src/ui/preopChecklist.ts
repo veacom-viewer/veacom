@@ -118,6 +118,10 @@ const COCHLEA: ChecklistGroup = {
   ],
 };
 
+/** Whether `id` is one of the cochlea research rows. They leave the list when the feature is turned off, and a caliper
+ * under way for one of them ends with them. */
+export const isCochleaItem = (id: string): boolean => COCHLEA.items.some(item => item.id === id);
+
 /** The groups of a checklist as the reader sees them: the research rows join the temporal-bone list only with
  * `research` on. Every view of the list (its rows, the copy, the unmarked count, the theatre card) reads it here. */
 export function checklistGroups(kind: ChecklistKind, research = false): ChecklistGroup[] {

@@ -6,7 +6,7 @@ import { caliperLabel, caliperReport, caliperResult, caliperShort, caliperView, 
 import { cochleaEstimate, pairCochlea, SAME_PLANE_MM } from '../src/imaging/cochlea';
 import { slabSampling, slabThicknesses, SLAB_THICKNESSES } from '../src/imaging/slab';
 import { cochleaReading } from '../src/ui/cochleaReading';
-import { answerByKey, caliperNote, checklistGroups, checklistRows, checklistSummary, CHECKLISTS, recordCaliper, unmarkedItems, type ChecklistState, type Notes, type SliceNote } from '../src/ui/preopChecklist';
+import { answerByKey, caliperNote, checklistGroups, checklistRows, checklistSummary, CHECKLISTS, isCochleaItem, recordCaliper, unmarkedItems, type ChecklistState, type Notes, type SliceNote } from '../src/ui/preopChecklist';
 import { researchFeatures, withResearch } from '../src/ui/research';
 import { translate } from '../src/i18n';
 import type { CaliperTag, Series, Vec3, ViewState } from '../src/model';
@@ -87,6 +87,13 @@ describe('research flag', () => {
     assert.ok(!/turn|mean error|≈/.test(text), 'No estimate goes into the copy.');
     assert.ok(!checklistSummary('temporal', {}, notes, 'en').includes('Cochlea'), 'With the feature off, its rows are not copied.');
     assert.ok(checklistSummary('temporal', {}, notes, 'tr', true).includes('Koklea A: Sağ 9.08 mm (kesit 41/120, koronal oblik 40°), Sol –'));
+  });
+
+  it('knows exactly the rows it adds', () => {
+    const ids = (research: boolean) => checklistGroups('temporal', research).flatMap(group => group.items).map(item => item.id);
+    const added = ids(true).filter(id => !ids(false).includes(id));
+    assert.deepEqual(ids(true).filter(isCochleaItem), added, 'Exactly the rows the switch adds.');
+    assert.deepEqual(CHECKLISTS.pns.groups.flatMap(group => group.items).map(item => item.id).filter(isCochleaItem), []);
   });
 });
 

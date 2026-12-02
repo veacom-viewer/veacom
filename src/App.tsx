@@ -27,7 +27,7 @@ import { advanceCine, cineCycle, recordedFps } from './imaging/cine';
 import { acquiredPlane, autoWindow, fullRangeWindow, getPlaneFrame, indexToWorld, isProjection, planeAxes, reconstructedWindow, scale, sliceAtWorld, sliceCount, sourceFrameSeries, stepSlice } from './imaging/geometry';
 import { CALIPERS, caliperMmScale, caliperName, caliperRefusal, caliperResult, onCaliperPlane, planeView, sectionView, showsPlane, snapCaliper } from './imaging/calipers';
 import { caliperRecorded, keepCaliper, keepChecklist, keptChecklist } from './ui/checklistStore';
-import { caliperNote, remeasureRecords, type SliceNote } from './ui/preopChecklist';
+import { caliperNote, isCochleaItem, remeasureRecords, type SliceNote } from './ui/preopChecklist';
 import { filmKey, isLongLegFilm, pixelSpacingText, type FilmCalibration, type FilmCalibrations } from './imaging/radiograph';
 import { deformity, type FilmSelection } from './ui/deformityStore';
 import { labelQueue, useLabelQueue } from './ui/labelQueue';
@@ -2516,10 +2516,12 @@ export default function App() {
   };
   /** Back to VEAcom's own arrangements: what the reader kept is forgotten. */
   const forgetKept = () => { saveKept({}); say('arrangement.forgotten', 'info', undefined, true); };
-  /** The display panel's Research section: a research feature turned on says, once, that it is not for clinical use. */
+  /** The display panel's Research section: a research feature turned on says, once, that it is not for clinical use.
+   * Turned off, its rows leave the checklist, and a caliper under way for one of them ends with them. */
   const setResearch = (feature: ResearchFeature, on: boolean) => {
     setSettings(current => ({ ...current, research: withResearch(current.research, feature, on) }));
     if (on) say('research.cochleaOn', 'info');
+    else if (caliperRef.current && isCochleaItem(caliperRef.current.item)) stopCaliper();
   };
   const keptNames = Object.entries(kept).flatMap(([id, variant]: [string, KeptVariant]) => {
     const name = BUILTIN_ARRANGEMENTS.find(item => item.id === id)?.name;

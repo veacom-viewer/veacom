@@ -7,6 +7,7 @@
 // and the readout under them gives the estimates the manifest computed independently. Screenshots in English and Turkish.
 // Last: a line whose two points are moved onto each other says Unavailable in its cell and does not count as measured.
 // "Copied" holds only while Copy would give the copied text, so it goes with the language and with the switch.
+// Turning the feature off ends a caliper under way for one of its rows.
 // usage: node tools/check-cochlear-view.cjs TEMPORAL_STUDY [OUTPUT_DIR]
 const { _electron: electron } = require('playwright');
 const fs = require('node:fs/promises');
@@ -396,6 +397,26 @@ async function main() {
     await page.getByTestId('notice-dismiss').click();
     await page.getByTestId('tool-inspector').click();
     check('"Copied" goes when the language or the switch changes what Copy gives');
+
+    // Turning the feature off ends a caliper under way for one of its rows: its hint goes with the rows, and the left
+    // button has its tool back.
+    await displayPanel();
+    await checklist().locator('[data-item="cochlea-a"] [data-action="checklist-select"]').click();
+    const armed = bar.locator('[data-detail-side="right"] [data-action="checklist-caliper"]');
+    await armed.click();
+    await page.getByTestId('caliper-hint').waitFor();
+    assert.equal(await armed.getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.getByTestId('tool-quick-window').getAttribute('aria-pressed'), 'false', 'The caliper has the left button.');
+    await researchSwitch('Cochlea measurement').uncheck();
+    await cochleaRows().first().waitFor({ state: 'detached' });
+    await page.getByTestId('caliper-hint').waitFor({ state: 'detached', timeout: 5_000 });
+    assert.equal(await page.getByTestId('tool-quick-window').getAttribute('aria-pressed'), 'true', 'The left button has its window tool back.');
+    await researchSwitch('Cochlea measurement').check();
+    await cochleaRows().first().waitFor();
+    assert.equal(await armed.getAttribute('aria-pressed'), 'false', 'Turned on again, no caliper is under way.');
+    await page.getByTestId('notice-dismiss').click();
+    await page.getByTestId('tool-inspector').click();
+    check('Turning the feature off ends a caliper under way for one of its rows');
 
     assert.deepEqual(errors, [], 'No page errors.');
     await fs.writeFile(path.join(output, 'cochlear-view-checks.json'), JSON.stringify({ checks, errors }, null, 2));
