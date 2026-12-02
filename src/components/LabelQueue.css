@@ -11,6 +11,8 @@
 .label-queue-progress { color: var(--text-secondary); font-variant-numeric: tabular-nums; }
 .label-queue-settings { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 10px; color: var(--text-secondary); }
 .label-queue-note { color: var(--text-tertiary); }
+.label-queue-study { display: grid; gap: 6px; color: var(--text-secondary); }
+.label-queue-study input { min-width: 0; }
 .label-queue-actions { display: flex; align-items: center; gap: 8px; }
 .label-queue-status { flex: 1; min-width: 0; color: var(--text-secondary); }
 /* The run's settings show which is chosen, as the toolbar's segments do. */

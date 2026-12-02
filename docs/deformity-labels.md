@@ -6,9 +6,37 @@ how far it can be trusted, the calibration it was measured with, the side and th
 `src/ui/deformityFile.ts`; tests: `tests/deformity-plan.test.ts`.
 
 The file is written only when the reader saves it: through the save dialog, or with Save and next while labelling a
-folder, beside its film as `<film's file name>.veacom-plan.json` (docs/deformity-planning.md, "Labelling a folder"). VEAcom has no path that uploads it and keeps it apart from the usage
-timings, which never carry a plan, a landmark or a value. Gathering files for training is the institution's work, under
+folder, beside its film as `<film's file name>.veacom-plan.json` (docs/deformity-planning.md, "Labelling a folder"). VEAcom keeps it apart from the usage
+timings, which never carry a plan, a landmark or a value, and sends it nowhere by itself. One path can send plans: a reader
+who holds a study code may share a folder's saved plans with that study (below). Gathering files for training is the institution's work, under
 its own approvals, after anonymisation (feasibility study, section 6.9).
+
+## Sharing with a study
+
+A reader taking part in a study can hand over the plans of a folder they labelled (docs/deformity-planning.md,
+"Labelling a folder"). Code: `electron/study-share.mjs` (what may be shared), `src/ui/studyShare.ts`,
+`electron/label-folder.cjs` (`share`), `telemetry/study-intake` (the service); tests: `tests/study-share.test.ts`,
+`tests/study-intake.test.ts`, `tests/study-send.test.ts`.
+
+- **Nothing is offered until a study code is typed** in the labelling queue, and nothing leaves without a press. A code
+  has four parts: study, centre, reader, and 20 random characters. It is kept on the reader's computer so it is typed
+  once.
+- **What is shared is rebuilt, not copied.** Each saved plan is rebuilt from the fields `electron/study-share.mjs`
+  names: the landmarks' points with how each was made, the cuts, the values, the calibration and the times. A field
+  that file does not name stays behind. There is no pixel, no patient field, no file or folder name; the plan's
+  name, which is the reader's own text, is dropped. Every string in the result is one of a fixed list or fits a
+  tight pattern (a tested property).
+- **The film** is known by `SHA-256("veacom-study|<study>|<centre>|<the file's own film hash>")`: two readers of one
+  centre get the same key for the same film, so their reads can be compared, and no key matches across studies or
+  centres or with the saved file's own hash.
+- **Save study file** (desktop and browser) writes the rebuilt plans as one JSON document,
+  `<study>-<centre>-<reader>-<time>.veacom-study.json`, for a centre that wants to read what leaves or to send it
+  its own way.
+- **Share results** (desktop, and only once the study service's address is built in) sends the rebuilt plans from
+  the main process, one request each, to the study intake. The page gives main only the folder and the code. A plan
+  that did not go is counted and shown; nothing is retried by itself.
+- The plans are still derived from patients' films. Whether they may leave a hospital is for that hospital's
+  approvals; the study file exists so that the answer can be "by our own channel".
 
 ## Coordinates
 

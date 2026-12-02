@@ -15,6 +15,7 @@ import { lateralOnImage, type Landmarks } from '../src/imaging/deformity/measure
 import { LANDMARKS } from '../src/imaging/deformity/landmarks';
 import { UNCHECKED } from '../src/imaging/deformity/suggest';
 import { parsePlanFile, planFile, PLAN_SCHEMA } from '../src/ui/deformityFile';
+import { sharedPlan } from '../electron/study-share.mjs';
 import { reportHeader, reportTableScale, type ReportSection } from '../src/ui/deformityReport';
 import { composeRigid, type Point } from '../src/imaging/deformity/plane';
 import { fragmentFor, moved, type Osteotomy } from '../src/imaging/deformity/osteotomy';
@@ -194,6 +195,42 @@ describe('the plan file', () => {
     assert.deepEqual(knee, { name: 'kneeCentre', points: [[200, 500]], confidence: 'manual', provenance: ['placed'], spacing: 'detector', side: 'R', software: 'unknown', suggestionShown: false });
     assert.doesNotMatch(JSON.stringify(file), /2\.25\.1|SYNTHETIC|Synthetic/);
     assertClose(file.plans[0].values.tibiaLength.value, Math.hypot(5, 400) * 0.33, 9);
+  });
+
+  it('is rebuilt for a study from named fields only: no plan name, no stray field, the film under a study key', async () => {
+    const current = planned(), named = { ...current, plans: current.plans.map(plan => ({ ...plan, name: 'Bay Yilmaz sol diz' })) };
+    const file = await planFile(named, frame, new Date('2026-01-01T00:00:00Z'), { openedAt: '2026-01-01T00:00:00.000Z', activeSeconds: 61.5 });
+    const key = 'a'.repeat(64), saved = JSON.parse(JSON.stringify(file));
+    const shared = sharedPlan(saved, key)!;
+    // Everything the writer emits survives, except the plan's name and the film's own hash.
+    assert.deepEqual(shared, { ...saved, film: { ...saved.film, sopInstanceSha256: key }, plans: saved.plans.map((plan: object) => ({ ...plan, name: '' })) });
+    assert.doesNotMatch(JSON.stringify(shared), /Yilmaz/);
+    assert.equal(JSON.stringify(shared).includes(file.film.sopInstanceSha256), false);
+    // With the file's own hash put back, the app still opens it: the rebuilt plan is a plan file.
+    const opened = await parsePlanFile(JSON.stringify(sharedPlan(saved, file.film.sopInstanceSha256)), current, frame);
+    assert.ok('plans' in opened, JSON.stringify(opened));
+    // A field the whitelist does not name stays behind, at every depth.
+    const stray = JSON.parse(JSON.stringify(file));
+    Object.assign(stray, { note: 'call the patient', fileName: 'ahmet-yilmaz.dcm' });
+    Object.assign(stray.film, { path: '/Users/x/ahmet.dcm', patientName: 'YILMAZ^AHMET' });
+    Object.assign(stray.plans[0], { comment: 'left knee, private' });
+    Object.assign(stray.plans[0].landmarks[0], { label: 'drawn by Dr A' });
+    assert.deepEqual(sharedPlan(stray, key), shared);
+    // Every string that leaves is one of a fixed list or fits a tight pattern.
+    const strings: string[] = [];
+    (function walk(value: unknown) {
+      if (typeof value === 'string') strings.push(value);
+      else if (Array.isArray(value)) value.forEach(walk);
+      else if (value && typeof value === 'object') Object.entries(value).forEach(([name, inner]) => { strings.push(name); walk(inner); });
+    })(shared);
+    const allowed = /^(?:[A-Za-z][A-Za-z0-9_%]{0,31}|[0-9a-f]{64}|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z|veacom\.deformity-plan|dicom-image-relative|veacom-landmarks-r\d+|\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?|°|%|)$/;
+    assert.deepEqual(strings.filter(text => !allowed.test(text)), []);
+    // A plan it cannot rebuild whole is refused, not sent in part.
+    const broken = JSON.parse(JSON.stringify(file));
+    broken.plans[0].landmarks[0].points = [[1, 'x']];
+    assert.equal(sharedPlan(broken, key), null);
+    assert.equal(sharedPlan({ ...saved, schema: 'something-else' }, key), null);
+    assert.equal(sharedPlan(saved, 'not-a-key'), null);
   });
 
   it('restores the applied scale and its source independently of later marker edits and display units', async () => {
@@ -591,6 +628,36 @@ describe('multi-level osteotomies, backward-compatible files and direct canvas g
     const base = film();
     return withPlan(base, { ...base.plans[0], points: fullLandmarks() });
   };
+
+  it('rebuilds for a study every kind of plan the queue saves, unchanged but for the name and the film key', async () => {
+    const base = plannedLeg(), leg = planView(base, frame).leg, key = 'b'.repeat(64);
+    const htoCut: [Point, Point] = [[185, 590], [135, 590]], dfoCut: [Point, Point] = [[180, 380], [130, 380]];
+    const hto: Osteotomy = { bone: 'tibia', cut: htoCut, hinge: htoCut[1], wedge: 'opening', degrees: 8.2, direction: 'valgus', shiftLateral: 0, shiftDistal: 1.5, lengthen: 3,
+      fragment: fragmentFor(htoCut, 'tibia', leg, [0.33, 0.33])!, wedgeApproximate: true, provenance: 'moved' };
+    const dfo: Osteotomy = { bone: 'femur', cut: dfoCut, hinge: dfoCut[1], wedge: 'closing', degrees: 5.5, direction: 'varus', shiftLateral: 2, shiftDistal: -1, lengthen: 0,
+      fragment: fragmentFor(dfoCut, 'femur', leg, [0.33, 0.33])!, provenance: 'accepted' };
+    const cortices = { medial: [186, 590] as Point, lateral: [134, 590] as Point, snappedMedial: true, snappedLateral: false };
+    const ruler = { method: 'ruler' as const, knownMm: 30, points: [[0, 0], [0, 100]] as Point[], depthConfirmed: true };
+    const model = acceptSuggestions(withSuggestions(film(), { femoralHeadContour: [[120, 120], [150, 90], [180, 120]], kneeCentre: [[200, 500]], ankleCentre: [[205, 900]] },
+      MODEL, UNCHECKED, { kneeCentre: [1.1, 1.4], ankleCentre: [0.8, 0.9] }));
+    const films = [
+      { ...withPlan(base, { ...base.plans[0], osteotomies: [hto], tibialCortices: cortices, kneeCentreConvention: 'plateau_midpoint' as const, autoPlanShown: true }), marker: ruler, patientRight: 'left' as const },
+      withPlan(base, { ...base.plans[0], osteotomies: [dfo, hto] }),
+      model,
+    ];
+    for (const current of films) {
+      const saved = JSON.parse(JSON.stringify(await planFile(current, frame, new Date('2026-01-01T00:00:00Z'), { openedAt: '2026-01-01T00:00:00.000Z', activeSeconds: 12.5 })));
+      assert.deepEqual(sharedPlan(saved, key), { ...saved, film: { ...saved.film, sopInstanceSha256: key }, plans: saved.plans.map((plan: object) => ({ ...plan, name: '' })) });
+    }
+    // A cut saved before the queue recorded how it was made carries no such record, and none is made up for it.
+    const old = JSON.parse(JSON.stringify(await planFile(withPlan(base, { ...base.plans[0], osteotomies: [hto] }), frame)));
+    delete old.plans[0].osteotomy.provenance; delete old.plans[0].osteotomy.autoPlanShown;
+    const shared = sharedPlan(old, key);
+    assert.ok(shared);
+    const [firstPlan] = shared.plans as Array<{ osteotomy: Record<string, unknown> }>;
+    assert.equal('provenance' in firstPlan.osteotomy, false); assert.equal('autoPlanShown' in firstPlan.osteotomy, false);
+    assert.equal(firstPlan.osteotomy.degrees, 8.2);
+  });
 
   it('deserialises legacy single-osteotomy JSON and round-trips multi-level osteotomy files', async () => {
     const base = plannedLeg(), leg = planView(base, frame).leg;

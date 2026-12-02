@@ -7,6 +7,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
+const { filmKeyInput, parseStudyCode, sharedPlan } = require('./study-share.mjs');
 
 const PLAN_SUFFIX = '.veacom-plan.json';
 /** A plan file's limit, as the page's own (src/ui/deformityFile.ts). */
@@ -14,6 +15,20 @@ const MAX_PLAN_BYTES = 2_000_000;
 const MAX_FILMS = 5000;
 
 const sha256 = text => createHash('sha256').update(text).digest('hex');
+
+/** Where plans shared with a study go (telemetry/study-intake). Empty until that service is deployed: a packaged
+ * viewer then offers no Share button, only Save study file. */
+const STUDY_ENDPOINT = '';
+function studyEndpoint(packaged, env) {
+  if (STUDY_ENDPOINT && (packaged || env.VEACOM_STUDY_ENDPOINT === STUDY_ENDPOINT)) return STUDY_ENDPOINT;
+  if (packaged) return null;
+  try {
+    const url = new URL(env.VEACOM_STUDY_ENDPOINT);
+    if (url.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(url.hostname) &&
+        url.pathname === '/v1/study/plans' && !url.username && !url.password && !url.search && !url.hash) return url.href;
+  } catch { /* Source builds send only when a test supplies an endpoint. */ }
+  return null;
+}
 
 /** A DICOM file by its Part 10 preamble ("DICM" at byte 128, PS3.10 7.1), or by a .dcm name for files without one. */
 async function isDicom(file) {
@@ -66,8 +81,9 @@ function isPlan(text) {
 /** The state of a plan file as the page was told it: `none`, or the hash of the text it was given. */
 const known = plan => plan === null ? 'none' : plan.text === undefined ? 'unreadable' : sha256(plan.text);
 
-function createLabelFolder({ dialog, getWindow, authorize, t }) {
+function createLabelFolder({ dialog, getWindow, authorize, t, endpoint = null, fetchImpl = fetch }) {
   const folders = new Map();
+  let sharing = false;
 
   function filmOf(token, index) {
     const folder = typeof token === 'string' ? folders.get(token) : undefined;
@@ -81,7 +97,7 @@ function createLabelFolder({ dialog, getWindow, authorize, t }) {
       if (selected.canceled || !selected.filePaths.length) return null;
       const root = selected.filePaths[0], films = await listFilms(root), token = `label:${randomUUID()}`;
       folders.set(token, { root, films: films.map(film => ({ name: film.name, path: film.path, known: known(film.plan) })) });
-      return { token, folder: path.basename(root), writes: 'beside',
+      return { token, folder: path.basename(root), writes: 'beside', ...(endpoint ? { shares: true } : {}),
         films: films.map(film => ({ name: film.name, plan: film.plan?.text ?? null, ...(film.plan?.unreadable ? { unreadable: true } : {}) })) };
     },
     /** An import capability for one film of the folder. */
@@ -109,15 +125,59 @@ function createLabelFolder({ dialog, getWindow, authorize, t }) {
       film.known = sha256(text);
       return path.basename(target);
     },
+    /**
+     * Sends the folder's saved plans to the study the code names, one request each, and counts what happened. The
+     * page gives only the folder's token and the code: main reads the plan files beside the films as they are on disk
+     * now, rebuilds each from the fields study-share.mjs names, and sends that. Nothing is sent again by itself: a
+     * plan that did not go is counted, and the reader presses again or saves the study file.
+     */
+    async share(token, codeText) {
+      const folder = typeof token === 'string' ? folders.get(token) : undefined;
+      if (!folder || !endpoint) throw new Error(t('label.expired'));
+      if (sharing) throw new Error(t('label.studySharing'));
+      const code = parseStudyCode(codeText), result = { stored: 0, already: 0, refused: 0, failed: 0 };
+      if (!code) return { ...result, rejected: true };
+      sharing = true;
+      try {
+        let failedInARow = 0;
+        for (const film of folder.films) {
+          const plan = await readPlan(`${film.path}${PLAN_SUFFIX}`);
+          if (plan === null) continue;
+          let file = null;
+          try { file = plan.text === undefined ? null : JSON.parse(plan.text); } catch { /* not JSON: counted as refused below */ }
+          const own = file?.film?.sopInstanceSha256;
+          const shared = typeof own === 'string' ? sharedPlan(file, sha256(filmKeyInput(code.study, code.site, own))) : null;
+          if (!shared) { result.refused++; continue; }
+          // Three failures in a row: the service or the connection is down. The plans left are counted, not tried.
+          if (failedInARow >= 3) { result.failed++; continue; }
+          let status = 0;
+          try {
+            const response = await fetchImpl(endpoint, { method: 'POST', redirect: 'error', credentials: 'omit',
+              headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + code.code }, body: JSON.stringify(shared), signal: AbortSignal.timeout(15_000) });
+            status = response.status;
+            await response.body?.cancel();
+          } catch { /* offline or timed out: counted as failed below */ }
+          if (status === 401) return { ...result, rejected: true };
+          // 400 and 413: the service's own whitelist refused this plan (it may be older than this viewer). Pressing
+          // again cannot help, so it is counted with the plans that could not be included.
+          if (status === 201) result.stored++; else if (status === 200) result.already++; else if (status === 400 || status === 413) result.refused++; else result.failed++;
+          failedInARow = [200, 201, 400, 413].includes(status) ? 0 : failedInARow + 1;
+        }
+        return result;
+      } finally {
+        sharing = false;
+      }
+    },
   };
 }
 
-function registerLabelFolder({ handle, dialog, getWindow, authorize, t }) {
-  const folder = createLabelFolder({ dialog, getWindow, authorize, t });
+function registerLabelFolder({ handle, dialog, getWindow, authorize, t, endpoint }) {
+  const folder = createLabelFolder({ dialog, getWindow, authorize, t, endpoint });
   handle('label:open', () => folder.open());
   handle('label:film', (token, index) => folder.film(token, index));
   handle('label:write', (token, index, text) => folder.write(token, index, text));
+  handle('label:share', (token, code) => folder.share(token, code));
   return folder;
 }
 
-module.exports = { createLabelFolder, registerLabelFolder, listFilms, PLAN_SUFFIX };
+module.exports = { createLabelFolder, registerLabelFolder, listFilms, studyEndpoint, PLAN_SUFFIX };
