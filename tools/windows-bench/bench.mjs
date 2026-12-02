@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs as parseNodeArgs } from 'node:util';
 import { makeStudy, STUDIES, studyFolder } from '../browser-bench/make-study.mjs';
 import { openMetrics, pagingMetrics, perNotch, windowLevelMetrics } from '../browser-bench/lib/metrics.mjs';
 import { compare, summarize } from '../browser-bench/lib/stats.mjs';
@@ -21,24 +22,51 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 export const VIEWERS_LOCK = JSON.parse(fs.readFileSync(path.join(HERE, 'viewers.json'), 'utf8'));
 const MAIN_MIN_SHARE = 0.0035;
 
-function parseArgs(argv) {
-  const flags = {}, rest = [];
-  for (let i = 0; i < argv.length; i++) {
-    const token = argv[i];
-    if (token.startsWith('--')) {
-      const eq = token.indexOf('=');
-      if (eq > 0) {
-        flags[token.slice(2, eq)] = token.slice(eq + 1);
-      } else if (i + 1 < argv.length && !argv[i + 1].startsWith('--')) {
-        flags[token.slice(2)] = argv[++i];
-      } else {
-        flags[token.slice(2)] = true;
-      }
-    } else {
-      rest.push(token);
-    }
-  }
-  return { flags, rest };
+const COMMAND_OPTIONS = {
+  fetch: {
+    allowPositionals: false,
+    options: {
+      install: { type: 'boolean', default: false },
+      cache: { type: 'string' },
+    },
+  },
+  run: {
+    allowPositionals: false,
+    options: {
+      veacom: { type: 'string' },
+      base: { type: 'string' },
+      weasis: { type: 'string' },
+      viewers: { type: 'string', default: 'veacom,weasis' },
+      aa: { type: 'boolean', default: false },
+      studies: { type: 'string', default: 'ct-300' },
+      rounds: { type: 'string', default: '5' },
+      warmup: { type: 'string', default: '1' },
+      rates: { type: 'string', default: '30,60,120' },
+      scenarios: { type: 'string', default: 'open,paging,wl' },
+      seed: { type: 'string' },
+      out: { type: 'string' },
+    },
+  },
+  report: {
+    allowPositionals: true,
+    options: {
+      out: { type: 'string' },
+      'require-every-viewer': { type: 'boolean', default: false },
+    },
+  },
+};
+
+export function parseCli(argv) {
+  const [command, ...restArgs] = argv;
+  const spec = COMMAND_OPTIONS[command];
+  if (!spec) return { command: command ?? null, flags: {}, rest: restArgs };
+  const { values, positionals } = parseNodeArgs({
+    args: restArgs,
+    options: spec.options,
+    strict: true,
+    allowPositionals: spec.allowPositionals,
+  });
+  return { command, flags: values, rest: positionals };
 }
 
 function mulberry32(seed) {
@@ -133,32 +161,54 @@ export function scoreTrial(raw, { rates = [30, 60, 120], runPaging = true, runWl
   const result = {
     window: raw.window,
     screen: raw.screen,
-    firstImageMs: firstImageMs !== null ? Math.round(firstImageMs) : null,
+    firstImageMs: Number.isFinite(firstImageMs) ? Math.round(firstImageMs) : null,
     firstSlice: open.firstSlice,
-    doneMs: raw.doneMs !== null ? Math.round(raw.doneMs) : null,
-    cpuSeconds: Number((raw.cpuSeconds ?? 0).toFixed(2)),
+    doneMs: Number.isFinite(raw.doneMs) ? Math.round(raw.doneMs) : null,
+    cpuSeconds: Number.isFinite(raw.cpuSeconds) ? Number(raw.cpuSeconds.toFixed(2)) : null,
     peakMB: raw.peakMB ?? null,
     loadedMB: raw.loadedMB ?? null,
     peakWorkingSetMB: raw.peakWorkingSetMB ?? null,
     loadedWorkingSetMB: raw.loadedWorkingSetMB ?? null,
+    ...(Number.isFinite(raw.captureHz) ? { captureHz: Number(raw.captureHz.toFixed(1)) } : {}),
   };
 
+  let error = result.firstImageMs === null ? 'No slice marker was read on screen.' : null;
+
   if (runPaging) {
-    const step = perNotch(marks, frames, MAIN_MIN_SHARE, 5) ?? 1;
-    const rateResults = {};
-    for (const rate of rates) {
-      const count = rate <= 30 ? 45 : (rate <= 60 ? 90 : 120);
-      const tag = `page${rate}`;
-      if (marks[`bench:${tag}:start`] !== undefined) {
-        rateResults[String(rate)] = pagingMetrics(marks, frames, MAIN_MIN_SHARE, tag, count, step);
+    const step = perNotch(marks, frames, MAIN_MIN_SHARE, 5);
+    if (!step || step <= 0) {
+      result.paging = { perNotch: step, rates: {} };
+      error ??= 'The wheel did not page this viewer.';
+    } else {
+      const rateResults = {};
+      for (const rate of rates) {
+        const count = rate <= 30 ? 45 : (rate <= 60 ? 90 : 120);
+        const tag = `page${rate}`;
+        if (marks[`bench:${tag}:start`] === undefined) {
+          rateResults[String(rate)] = { error: `Missing paging marks for ${rate}/s.` };
+          error ??= `Missing paging marks for ${rate}/s.`;
+        } else {
+          const metrics = pagingMetrics(marks, frames, MAIN_MIN_SHARE, tag, count, step);
+          rateResults[String(rate)] = metrics;
+          if (metrics.error) error ??= `Paging ${rate}/s: ${metrics.error}`;
+        }
       }
+      result.paging = { perNotch: step, rates: rateResults };
     }
-    result.paging = { perNotch: step, rates: rateResults };
   }
 
-  if (runWl && marks['bench:wl:start'] !== undefined) {
-    result.wl = windowLevelMetrics(marks, frames, MAIN_MIN_SHARE);
+  if (runWl) {
+    if (marks['bench:wl:start'] === undefined) {
+      error ??= 'Missing window/level drag marks.';
+    } else {
+      result.wl = windowLevelMetrics(marks, frames, MAIN_MIN_SHARE);
+      if (!result.wl.changed) {
+        error ??= 'Window/level drag did not change the displayed image.';
+      }
+    }
   }
+
+  if (error) result.error = error;
   return result;
 }
 
@@ -263,6 +313,7 @@ function pct(value) {
 }
 
 export function buildReport(folders, { requireEvery = false } = {}) {
+  if (!folders.length) throw new Error('At least one results folder is required.');
   const runs = folders.map(folder => JSON.parse(fs.readFileSync(path.join(folder, 'run.json'), 'utf8')));
   const lines = folders.flatMap((folder, idx) => fs.readFileSync(path.join(folder, 'results.jsonl'), 'utf8')
     .split('\n').filter(Boolean).map(line => ({ ...JSON.parse(line), runner: idx + 1 })));
@@ -271,7 +322,7 @@ export function buildReport(folders, { requireEvery = false } = {}) {
   const failed = lines.filter(line => line.error);
   const viewers = [...new Set(runs.flatMap(r => r.viewers))];
   const studies = [...new Set(runs.flatMap(r => r.studies))];
-  const rates = String(runs[0].options.rates ?? '30,60,120').split(',').map(s => s.trim()).filter(Boolean);
+  const rates = [...new Set(runs.flatMap(r => String(r.options?.rates ?? '30,60,120').split(',').map(s => s.trim()).filter(Boolean)))];
 
   const metrics = [
     ['firstImageMs', 'Launch to first image', 'ms', l => l.firstImageMs, true],
@@ -293,6 +344,7 @@ export function buildReport(folders, { requireEvery = false } = {}) {
   const values = (viewer, study, read) => counted.filter(l => l.viewer === viewer && l.study === study).map(read).filter(Number.isFinite);
   const reference = viewers.includes('veacom') ? 'veacom' : viewers[0];
   const rounds = Math.max(0, ...runs.map((_, i) => new Set(counted.filter(l => l.runner === i + 1).map(l => l.round)).size));
+  const captureSummary = summarize(counted.map(l => l.captureHz).filter(Number.isFinite));
 
   const fmtNum = (val, unit) => {
     if (val === null || val === undefined || !Number.isFinite(val)) return '-';
@@ -300,6 +352,7 @@ export function buildReport(folders, { requireEvery = false } = {}) {
     if (unit === '/s') return val.toFixed(1);
     return String(Math.round(val));
   };
+  const sanitizeMd = text => String(text).replace(/\r?\n/g, ' ').replace(/\|/g, '/');
 
   const tables = studies.map(study => {
     const rows = metrics.map(([key, label, unit, read, lower]) => {
@@ -329,9 +382,9 @@ export function buildReport(folders, { requireEvery = false } = {}) {
   const md = [
     '## Windows desktop viewer benchmark',
     '',
-    `${runs[0].started} · ${runs[0].machine?.cpu ?? '?'} (${runs[0].machine?.cores ?? '?'} cores, ${runs[0].machine?.ramGB ?? '?'} GB) · ${runs[0].machine?.os ?? 'win32'} · commit ${runs[0].commit ?? '?'}`,
-    runs.length > 1 ? runs.map((r, i) => `runner ${i + 1}: ${r.machine?.cpu ?? '?'} (${r.machine?.cores ?? '?'} cores)`).join(' · ') : null,
-    `Median over ${rounds} counted round(s)${runs.length > 1 ? ` on each of ${runs.length} runners` : ''}, with bootstrap 95% interval. Measured externally via Win32 screen capture, CRC-4 slice markers, and Job Object process-tree accounting (all child processes included).`,
+    `${runs[0].started} · ${sanitizeMd(runs[0].machine?.cpu ?? '?')} (${runs[0].machine?.cores ?? '?'} cores, ${runs[0].machine?.ramGB ?? '?'} GB) · ${runs[0].machine?.os ?? 'win32'} · commit ${runs[0].commit ?? '?'}`,
+    runs.length > 1 ? runs.map((r, i) => `runner ${i + 1}: ${sanitizeMd(r.machine?.cpu ?? '?')} (${r.machine?.cores ?? '?'} cores)`).join(' · ') : null,
+    `Median over ${rounds} counted round(s)${runs.length > 1 ? ` on each of ${runs.length} runners` : ''}, with bootstrap 95% interval. Measured externally via Win32 screen capture, CRC-4 slice markers, and Job Object process-tree accounting (all child processes included).${captureSummary.median !== null ? ` Observed screen capture rate: ${captureSummary.median.toFixed(1)} Hz.` : ''}`,
     '',
   ].filter(line => line !== null);
 
@@ -356,7 +409,7 @@ export function buildReport(folders, { requireEvery = false } = {}) {
       md.push(`| Runner | ${viewers.join(' | ')} |`);
       md.push(`|---|${viewers.map(() => '---:').join('|')}|`);
       for (const row of group.rows) {
-        md.push(`| ${row.runner}: ${row.cpu} | ${row.values.map(v => fmtNum(v, 'ms')).join(' | ')} |`);
+        md.push(`| ${row.runner}: ${sanitizeMd(row.cpu)} | ${row.values.map(v => fmtNum(v, 'ms')).join(' | ')} |`);
       }
       md.push('');
     }
@@ -365,7 +418,7 @@ export function buildReport(folders, { requireEvery = false } = {}) {
   if (failed.length) {
     md.push('#### Failed trials', '');
     for (const item of failed) {
-      md.push(`- runner ${item.runner}, ${item.viewer}, ${item.study}, round ${item.round}${item.warmup ? ' (warmup)' : ''}: ${item.error}`);
+      md.push(`- runner ${item.runner}, ${item.viewer}, ${item.study}, round ${item.round}${item.warmup ? ' (warmup)' : ''}: ${sanitizeMd(item.error)}`);
     }
     md.push('');
   }
@@ -378,7 +431,12 @@ export function buildReport(folders, { requireEvery = false } = {}) {
       }
     }
   }
-  return { markdown: md.join('\n'), data: { runs, viewers, studies, tables, perRunner, failed }, missing };
+  if (missing.length) {
+    md.push('#### Missing viewers', '');
+    for (const item of missing) md.push(`- ${item}`);
+    md.push('');
+  }
+  return { markdown: md.join('\n'), data: { runs, viewers, studies, tables, perRunner, failed, missing }, missing };
 }
 
 async function cmdFetch(flags) {
@@ -393,6 +451,9 @@ async function cmdRun(flags) {
   if (process.platform !== 'win32') throw new Error('The run subcommand runs on Windows.');
   if (!flags.out) throw new Error('--out <dir> is required.');
   const outDir = path.resolve(flags.out);
+  if (fs.existsSync(path.join(outDir, 'run.json')) || fs.existsSync(path.join(outDir, 'results.jsonl'))) {
+    throw new Error(`${outDir} already holds a run; choose a new --out folder.`);
+  }
   fs.mkdirSync(outDir, { recursive: true });
 
   const requestedViewers = String(flags.viewers || 'veacom,weasis').split(',').map(s => s.trim()).filter(Boolean);
@@ -403,9 +464,13 @@ async function cmdRun(flags) {
   const studies = String(flags.studies || 'ct-300').split(',').map(s => s.trim()).filter(Boolean);
   const rounds = Number(flags.rounds ?? 5);
   const warmup = Number(flags.warmup ?? 1);
+  if (!Number.isInteger(rounds) || rounds < 1) throw new Error(`Invalid --rounds value: ${flags.rounds}`);
+  if (!Number.isInteger(warmup) || warmup < 0) throw new Error(`Invalid --warmup value: ${flags.warmup}`);
   const rates = String(flags.rates || '30,60,120').split(',').map(s => Number(s.trim())).filter(n => Number.isFinite(n) && n > 0);
   const scenarios = new Set(String(flags.scenarios || 'open,paging,wl').split(',').map(s => s.trim()).filter(Boolean));
-  const seed = Number(flags.seed ?? Date.now());
+  if (scenarios.has('paging') && !rates.length) throw new Error('Paging requires at least one positive rate in --rates.');
+  const seed = flags.seed !== undefined ? Number(flags.seed) : Date.now();
+  if (!Number.isFinite(seed)) throw new Error(`Invalid --seed value: ${flags.seed}`);
   const rand = mulberry32(seed);
 
   const weasisSpec = VIEWERS_LOCK.viewers.find(v => v.name === 'weasis');
@@ -483,7 +548,7 @@ async function cmdRun(flags) {
         if (record.error) {
           console.error(`  FAILED: ${record.error}`);
         } else {
-          console.log(`  first=${record.firstImageMs}ms done=${record.doneMs}ms cpu=${record.cpuSeconds}s mem=${record.loadedMB}MB`);
+          console.log(`  first=${record.firstImageMs}ms done=${record.doneMs}ms cpu=${record.cpuSeconds}s mem=${record.loadedMB}MB${record.captureHz ? ` cap=${record.captureHz}Hz` : ''}`);
         }
       }
     }
@@ -508,8 +573,7 @@ function cmdReport(flags, rest) {
 }
 
 async function main() {
-  const [command, ...restArgs] = process.argv.slice(2);
-  const { flags, rest } = parseArgs(restArgs);
+  const { command, flags, rest } = parseCli(process.argv.slice(2));
   if (command === 'fetch') await cmdFetch(flags);
   else if (command === 'run') await cmdRun(flags);
   else if (command === 'report') cmdReport(flags, rest);

@@ -8,7 +8,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$Spec = ConvertFrom-Json ([IO.File]::ReadAllText($SpecFile))
+$ResolvedSpec = (Resolve-Path -LiteralPath $SpecFile).ProviderPath
+$Spec = ConvertFrom-Json ([IO.File]::ReadAllText($ResolvedSpec))
 $Source = Join-Path $PSScriptRoot 'WinBench.cs'
 if (!('Veacom.WinBench' -as [type])) {
     Add-Type -Path $Source

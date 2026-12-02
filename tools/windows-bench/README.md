@@ -13,7 +13,8 @@ Compares packaged **VEAcom Electron** against pinned **Weasis** on Windows using
 ## Running locally on Windows
 
 ```powershell
-# 1. Build packaged VEAcom Electron (or point --veacom at an installed VEAcom Electron.exe)
+# 1. Build packaged VEAcom Electron (writes release\win-unpacked\VEAcom.exe;
+#    electron-builder.smoke.cjs writes release-electron\win-unpacked\VEAcom Electron.exe)
 pnpm run package
 
 # 2. Download, SHA-256 verify, and install pinned Weasis
@@ -21,7 +22,7 @@ node tools/windows-bench/bench.mjs fetch --install
 
 # 3. Run paired rounds
 node tools/windows-bench/bench.mjs run `
-  --veacom "release-electron\win-unpacked\VEAcom Electron.exe" `
+  --veacom "release\win-unpacked\VEAcom.exe" `
   --viewers veacom,weasis --aa --studies ct-300 --rounds 5 --warmup 1 `
   --out bench-results
 

@@ -251,16 +251,16 @@ namespace Veacom
         [DllImport("user32.dll")]
         private static extern bool AllowSetForegroundWindow(uint dwProcessId);
 
-        [DllImport("user32.dll")]
+        [DllImport("user32.dll", SetLastError = true)]
         private static extern IntPtr GetDC(IntPtr hWnd);
 
         [DllImport("user32.dll")]
         private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
 
-        [DllImport("user32.dll")]
+        [DllImport("user32.dll", SetLastError = true)]
         private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
 
-        [DllImport("gdi32.dll")]
+        [DllImport("gdi32.dll", SetLastError = true)]
         private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
 
         [DllImport("gdi32.dll")]
@@ -272,10 +272,10 @@ namespace Veacom
         [DllImport("gdi32.dll")]
         private static extern bool DeleteObject(IntPtr ho);
 
-        [DllImport("gdi32.dll")]
+        [DllImport("gdi32.dll", SetLastError = true)]
         private static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
 
-        [DllImport("gdi32.dll")]
+        [DllImport("gdi32.dll", SetLastError = true)]
         private static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int width, int height, IntPtr hdcSrc, int xSrc, int ySrc, int rop);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -293,10 +293,13 @@ namespace Veacom
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool TerminateJobObject(IntPtr hJob, uint uExitCode);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool CreateProcessW(
             string lpApplicationName,
-            string lpCommandLine,
+            StringBuilder lpCommandLine,
             IntPtr lpProcessAttributes,
             IntPtr lpThreadAttributes,
             bool bInheritHandles,
@@ -331,6 +334,7 @@ namespace Veacom
             public double X;
             public int Y;
             public int Bottom;
+            public int Rows;
             public double BandWidth;
             public bool Mirrored;
             public double Grey;
@@ -455,6 +459,7 @@ namespace Veacom
                     hit.X = from;
                     hit.Y = y;
                     hit.Bottom = y;
+                    hit.Rows = 1;
                     hit.BandWidth = to - from;
                     hit.Mirrored = mirrored;
                     return hit;
@@ -498,11 +503,15 @@ namespace Veacom
                         if (hit == null) continue;
                         if (hit.Index < 0 || (maxSlices > 0 && hit.Index >= maxSlices)) continue;
 
+                        // Require vertical contiguity (tolerating a thin horizontal crosshair line)
+                        // so an unrelated single-row toolbar hit cannot merge with the DICOM marker.
+                        int maxGap = Math.Max(step * 2, (int)Math.Ceiling(hit.Unit * 0.5));
                         MarkerHit existing = null;
                         for (int bi = 0; bi < bands.Count; bi++)
                         {
                             MarkerHit b = bands[bi];
                             if (b.Index == hit.Index
+                                && hit.Y - b.Bottom <= maxGap
                                 && Math.Abs(b.X - hit.X) < hit.Unit
                                 && Math.Abs(b.Unit - hit.Unit) < Math.Max(1.0, hit.Unit * 0.1))
                             {
@@ -513,6 +522,7 @@ namespace Veacom
                         if (existing != null)
                         {
                             if (hit.Y > existing.Bottom) existing.Bottom = hit.Y;
+                            existing.Rows++;
                         }
                         else
                         {
@@ -526,7 +536,7 @@ namespace Veacom
             for (int i = 0; i < bands.Count; i++)
             {
                 MarkerHit b = bands[i];
-                if (b.Bottom - b.Y + step < 1.5 * b.Unit) continue;
+                if (b.Bottom - b.Y + step < 1.5 * b.Unit || b.Rows * step < b.Unit) continue;
                 if (best == null || b.Unit > best.Unit || (b.Unit == best.Unit && b.Y < best.Y))
                 {
                     best = b;
@@ -557,6 +567,17 @@ namespace Veacom
                 best.HasGrey = true;
             }
             return best;
+        }
+
+        private static void CaptureStrip(IntPtr memDc, IntPtr screenDc, IntPtr dibBits, byte[] pixels, int targetW, int y0, int height)
+        {
+            if (!BitBlt(memDc, 0, y0, targetW, height, screenDc, 0, y0, SRCCOPY))
+            {
+                throw new InvalidOperationException("BitBlt failed: " + Marshal.GetLastWin32Error());
+            }
+            int byteOffset = y0 * targetW * 4;
+            int byteCount = height * targetW * 4;
+            Marshal.Copy(IntPtr.Add(dibBits, byteOffset), pixels, byteOffset, byteCount);
         }
 
         private static HashSet<uint> GetJobPids(IntPtr hJob)
@@ -887,7 +908,10 @@ namespace Veacom
                 try
                 {
                     Marshal.StructureToPtr(ext, extPtr, false);
-                    SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, extPtr, (uint)extSize);
+                    if (!SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, extPtr, (uint)extSize))
+                    {
+                        throw new InvalidOperationException("SetInformationJobObject failed: " + Marshal.GetLastWin32Error());
+                    }
                 }
                 finally
                 {
@@ -907,7 +931,9 @@ namespace Veacom
                 envBlock = BuildEnvironmentBlock(envOverrides);
 
                 screenDc = GetDC(IntPtr.Zero);
+                if (screenDc == IntPtr.Zero) throw new InvalidOperationException("GetDC failed: " + Marshal.GetLastWin32Error());
                 memDc = CreateCompatibleDC(screenDc);
+                if (memDc == IntPtr.Zero) throw new InvalidOperationException("CreateCompatibleDC failed: " + Marshal.GetLastWin32Error());
                 BITMAPINFO bmi = new BITMAPINFO();
                 bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER));
                 bmi.bmiHeader.biWidth = targetW;
@@ -916,15 +942,18 @@ namespace Veacom
                 bmi.bmiHeader.biBitCount = 32;
                 bmi.bmiHeader.biCompression = 0;
                 hBitmap = CreateDIBSection(screenDc, ref bmi, DIB_RGB_COLORS, out dibBits, IntPtr.Zero, 0);
-                if (hBitmap == IntPtr.Zero) throw new InvalidOperationException("CreateDIBSection failed.");
+                if (hBitmap == IntPtr.Zero) throw new InvalidOperationException("CreateDIBSection failed: " + Marshal.GetLastWin32Error());
                 oldObj = SelectObject(memDc, hBitmap);
+                if (oldObj == IntPtr.Zero) throw new InvalidOperationException("SelectObject failed.");
 
                 byte[] pixels = new byte[targetW * targetH * 4];
                 byte[] rowBuf = new byte[targetW];
                 List<int> rises = new List<int>(64);
                 List<int> falls = new List<int>(64);
 
-                string cmdLine = "\"" + executable + "\"" + (string.IsNullOrEmpty(arguments) ? "" : " " + arguments);
+                string cmdLineText = "\"" + executable + "\"" + (string.IsNullOrEmpty(arguments) ? "" : " " + arguments);
+                // CreateProcessW may modify lpCommandLine in place; pass a mutable StringBuilder.
+                StringBuilder cmdLine = new StringBuilder(cmdLineText);
                 STARTUPINFO si = new STARTUPINFO();
                 si.cb = (uint)Marshal.SizeOf(typeof(STARTUPINFO));
 
@@ -935,7 +964,7 @@ namespace Veacom
 
                 marks["bench:drop"] = 0.0;
                 bool created = CreateProcessW(
-                    null,
+                    executable,
                     cmdLine,
                     IntPtr.Zero,
                     IntPtr.Zero,
@@ -947,11 +976,21 @@ namespace Veacom
                     out procInfo);
                 if (!created)
                 {
-                    throw new InvalidOperationException("CreateProcessW failed (" + Marshal.GetLastWin32Error() + ") for: " + cmdLine);
+                    throw new InvalidOperationException("CreateProcessW failed (" + Marshal.GetLastWin32Error() + ") for: " + cmdLineText);
                 }
 
-                AssignProcessToJobObject(hJob, procInfo.hProcess);
-                ResumeThread(procInfo.hThread);
+                if (!AssignProcessToJobObject(hJob, procInfo.hProcess))
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    TerminateProcess(procInfo.hProcess, 1);
+                    throw new InvalidOperationException("AssignProcessToJobObject failed: " + err);
+                }
+                if (ResumeThread(procInfo.hThread) == unchecked((uint)-1))
+                {
+                    int err = Marshal.GetLastWin32Error();
+                    TerminateProcess(procInfo.hProcess, 1);
+                    throw new InvalidOperationException("ResumeThread failed: " + err);
+                }
                 CloseHandle(procInfo.hThread);
                 procInfo.hThread = IntPtr.Zero;
 
@@ -971,6 +1010,8 @@ namespace Veacom
                 double lastStatAt = 0;
                 double lastStatCpuMs = 0;
                 double lastSampleTs = -100;
+                int activeCaptures = 0;
+                double activeCaptureMs = 0.0;
                 string errorMessage = null;
 
                 // 1. Open and wait for first slice + CPU quiet (2000 ms below 20% of one core).
@@ -998,8 +1039,7 @@ namespace Veacom
 
                     if (positionedHwnd != IntPtr.Zero)
                     {
-                        BitBlt(memDc, 0, 0, targetW, targetH, screenDc, 0, 0, SRCCOPY);
-                        Marshal.Copy(dibBits, pixels, 0, pixels.Length);
+                        CaptureStrip(memDc, screenDc, dibBits, pixels, targetW, 0, targetH);
                         double captureTs = clock.Elapsed.TotalMilliseconds;
 
                         MarkerHit hit = FindMainMarker(pixels, targetW, targetH, 2, 0, targetH, totalSlices, rowBuf, rises, falls);
@@ -1079,8 +1119,7 @@ namespace Veacom
 
                 if (!foundFirst)
                 {
-                    BitBlt(memDc, 0, 0, targetW, targetH, screenDc, 0, 0, SRCCOPY);
-                    Marshal.Copy(dibBits, pixels, 0, pixels.Length);
+                    CaptureStrip(memDc, screenDc, dibBits, pixels, targetW, 0, targetH);
                     SavePng(errorShotPath, pixels, targetW, targetH);
                     if (errorMessage == null) errorMessage = "No slice marker appeared on screen within " + openLimitMs + " ms.";
                 }
@@ -1096,8 +1135,7 @@ namespace Veacom
                         if (st.PrivateBytes > peakPrivateBytes) peakPrivateBytes = st.PrivateBytes;
                         if (st.WorkingSetBytes > peakWorkingSetBytes) peakWorkingSetBytes = st.WorkingSetBytes;
                     }
-                    BitBlt(memDc, 0, 0, targetW, targetH, screenDc, 0, 0, SRCCOPY);
-                    Marshal.Copy(dibBits, pixels, 0, pixels.Length);
+                    CaptureStrip(memDc, screenDc, dibBits, pixels, targetW, 0, targetH);
                     SavePng(openShotPath, pixels, targetW, targetH);
                     MarkerHit fresh = FindMainMarker(pixels, targetW, targetH, 2, 0, targetH, totalSlices, rowBuf, rises, falls);
                     if (fresh != null && fresh.Unit >= MAIN_MIN_SHARE * targetW) lastMarker = fresh;
@@ -1111,30 +1149,50 @@ namespace Veacom
                     if (mx < 20) mx = 20; if (mx > targetW - 20) mx = targetW - 20;
                     if (my < 20) my = 20; if (my > targetH - 20) my = targetH - 20;
 
+                    string focusTitle;
+                    IntPtr focusHwnd = FindMainWindow(hJob, out focusTitle);
+                    if (focusHwnd != IntPtr.Zero)
+                    {
+                        positionedHwnd = focusHwnd;
+                        windowTitle = focusTitle;
+                    }
                     if (positionedHwnd != IntPtr.Zero)
                     {
+                        ShowWindow(positionedHwnd, SW_RESTORE);
                         SetWindowPos(positionedHwnd, HWND_TOPMOST, 0, 0, targetW, targetH, SWP_SHOWWINDOW);
                         SetForegroundWindow(positionedHwnd);
                     }
                     SendMouseMove(mx, my, screenW, screenH);
                     Thread.Sleep(40);
                     SendMouseButton(true);
-                    Thread.Sleep(25);
-                    SendMouseButton(false);
+                    try
+                    {
+                        Thread.Sleep(25);
+                    }
+                    finally
+                    {
+                        SendMouseButton(false);
+                    }
                     Thread.Sleep(200);
 
-                    // Helper closure for sampling a fast band-focused capture.
+                    // Helper closure for sampling only the marker and tissue strip, falling back to full screen if needed.
                     int bandY0 = Math.Max(0, (int)Math.Floor(lastMarker.Y - 8.0 * lastMarker.Unit));
                     int bandY1 = Math.Min(targetH, (int)Math.Ceiling(lastMarker.Bottom + 4.0 * lastMarker.Unit));
 
                     Func<FrameRecord> captureNow = delegate()
                     {
-                        BitBlt(memDc, 0, 0, targetW, targetH, screenDc, 0, 0, SRCCOPY);
-                        Marshal.Copy(dibBits, pixels, 0, pixels.Length);
+                        int stripY0 = (Math.Max(0, bandY0) / 2) * 2;
+                        int stripY1 = Math.Min(targetH, Math.Max(stripY0 + 2, bandY1));
+                        CaptureStrip(memDc, screenDc, dibBits, pixels, targetW, stripY0, stripY1 - stripY0);
                         double ts = clock.Elapsed.TotalMilliseconds;
-                        MarkerHit h = FindMainMarker(pixels, targetW, targetH, 2, bandY0, bandY1, totalSlices, rowBuf, rises, falls);
-                        if (h == null || h.Unit < MAIN_MIN_SHARE * targetW)
+                        MarkerHit h = FindMainMarker(pixels, targetW, targetH, 2, stripY0, stripY1, totalSlices, rowBuf, rises, falls);
+                        bool needFull = h == null
+                            || h.Unit < MAIN_MIN_SHARE * targetW
+                            || Math.Max(0, (int)Math.Round(h.Y - 6.0 * h.Unit)) < stripY0;
+                        if (needFull)
                         {
+                            CaptureStrip(memDc, screenDc, dibBits, pixels, targetW, 0, targetH);
+                            ts = clock.Elapsed.TotalMilliseconds;
                             h = FindMainMarker(pixels, targetW, targetH, 2, 0, targetH, totalSlices, rowBuf, rises, falls);
                         }
                         FrameRecord r = new FrameRecord();
@@ -1236,39 +1294,55 @@ namespace Veacom
                             marks["bench:" + tag + ":start"] = burstStart;
 
                             double burstEnd = burstStart;
-                            ManualResetEvent doneSending = new ManualResetEvent(false);
-                            Thread sender = new Thread(delegate()
+                            using (ManualResetEvent doneSending = new ManualResetEvent(false))
                             {
-                                for (int i = 0; i < count; i++)
+                                Thread sender = new Thread(delegate()
                                 {
-                                    double due = burstStart + (i * 1000.0) / rate;
-                                    while (clock.Elapsed.TotalMilliseconds < due)
+                                    try
                                     {
-                                        double rem = due - clock.Elapsed.TotalMilliseconds;
-                                        if (rem > 2.0) Thread.Sleep(1);
-                                        else Thread.SpinWait(50);
+                                        for (int i = 0; i < count; i++)
+                                        {
+                                            double due = burstStart + (i * 1000.0) / rate;
+                                            while (clock.Elapsed.TotalMilliseconds < due)
+                                            {
+                                                double rem = due - clock.Elapsed.TotalMilliseconds;
+                                                if (rem > 2.0) Thread.Sleep(1);
+                                                else Thread.SpinWait(50);
+                                            }
+                                            SendMouseWheel(burstDir);
+                                        }
                                     }
-                                    SendMouseWheel(burstDir);
+                                    finally
+                                    {
+                                        burstEnd = clock.Elapsed.TotalMilliseconds;
+                                        doneSending.Set();
+                                    }
+                                });
+                                sender.Priority = ThreadPriority.AboveNormal;
+                                sender.Start();
+                                try
+                                {
+                                    double capStart = clock.Elapsed.TotalMilliseconds;
+                                    while (!doneSending.WaitOne(0))
+                                    {
+                                        captureNow();
+                                        activeCaptures++;
+                                        Thread.Sleep(1);
+                                    }
+                                    activeCaptureMs += clock.Elapsed.TotalMilliseconds - capStart;
                                 }
-                                burstEnd = clock.Elapsed.TotalMilliseconds;
-                                doneSending.Set();
-                            });
-                            sender.Priority = ThreadPriority.AboveNormal;
-                            sender.Start();
-
-                            while (!doneSending.WaitOne(0))
-                            {
-                                captureNow();
-                                Thread.Sleep(4);
+                                finally
+                                {
+                                    sender.Join();
+                                }
                             }
-                            sender.Join();
                             marks["bench:" + tag + ":end"] = burstEnd;
 
                             double settleUntil = burstEnd + 1500.0;
                             while (clock.Elapsed.TotalMilliseconds < settleUntil)
                             {
                                 captureNow();
-                                Thread.Sleep(6);
+                                Thread.Sleep(4);
                             }
                             marks["bench:" + tag + ":settled"] = clock.Elapsed.TotalMilliseconds;
                         }
@@ -1283,49 +1357,78 @@ namespace Veacom
                         captureNow();
                         double wlStart = clock.Elapsed.TotalMilliseconds;
                         marks["bench:wl:start"] = wlStart;
-                        SendMouseButton(true);
 
                         int steps = 60;
                         double wlEnd = wlStart;
-                        ManualResetEvent doneDrag = new ManualResetEvent(false);
-                        Thread dragger = new Thread(delegate()
+                        int buttonReleased = 0;
+                        SendMouseButton(true);
+                        try
                         {
-                            for (int i = 1; i <= steps; i++)
+                            using (ManualResetEvent doneDrag = new ManualResetEvent(false))
                             {
-                                double due = wlStart + (i * 1000.0) / 60.0;
-                                while (clock.Elapsed.TotalMilliseconds < due)
+                                Thread dragger = new Thread(delegate()
                                 {
-                                    double rem = due - clock.Elapsed.TotalMilliseconds;
-                                    if (rem > 2.0) Thread.Sleep(1);
-                                    else Thread.SpinWait(50);
+                                    try
+                                    {
+                                        for (int i = 1; i <= steps; i++)
+                                        {
+                                            double due = wlStart + (i * 1000.0) / 60.0;
+                                            while (clock.Elapsed.TotalMilliseconds < due)
+                                            {
+                                                double rem = due - clock.Elapsed.TotalMilliseconds;
+                                                if (rem > 2.0) Thread.Sleep(1);
+                                                else Thread.SpinWait(50);
+                                            }
+                                            SendMouseMove(x0 + i * 2, y0 + i, screenW, screenH);
+                                        }
+                                    }
+                                    finally
+                                    {
+                                        if (Interlocked.Exchange(ref buttonReleased, 1) == 0)
+                                        {
+                                            SendMouseButton(false);
+                                        }
+                                        wlEnd = clock.Elapsed.TotalMilliseconds;
+                                        doneDrag.Set();
+                                    }
+                                });
+                                dragger.Priority = ThreadPriority.AboveNormal;
+                                dragger.Start();
+                                try
+                                {
+                                    double capStart = clock.Elapsed.TotalMilliseconds;
+                                    while (!doneDrag.WaitOne(0))
+                                    {
+                                        captureNow();
+                                        activeCaptures++;
+                                        Thread.Sleep(1);
+                                    }
+                                    activeCaptureMs += clock.Elapsed.TotalMilliseconds - capStart;
                                 }
-                                SendMouseMove(x0 + i * 2, y0 + i, screenW, screenH);
+                                finally
+                                {
+                                    dragger.Join();
+                                }
                             }
-                            SendMouseButton(false);
-                            wlEnd = clock.Elapsed.TotalMilliseconds;
-                            doneDrag.Set();
-                        });
-                        dragger.Priority = ThreadPriority.AboveNormal;
-                        dragger.Start();
-
-                        while (!doneDrag.WaitOne(0))
-                        {
-                            captureNow();
-                            Thread.Sleep(4);
                         }
-                        dragger.Join();
+                        finally
+                        {
+                            if (Interlocked.Exchange(ref buttonReleased, 1) == 0)
+                            {
+                                SendMouseButton(false);
+                            }
+                        }
                         marks["bench:wl:end"] = wlEnd;
 
                         double wlSettleUntil = wlEnd + 1000.0;
                         while (clock.Elapsed.TotalMilliseconds < wlSettleUntil)
                         {
                             captureNow();
-                            Thread.Sleep(6);
+                            Thread.Sleep(4);
                         }
                         marks["bench:wl:settled"] = clock.Elapsed.TotalMilliseconds;
 
-                        BitBlt(memDc, 0, 0, targetW, targetH, screenDc, 0, 0, SRCCOPY);
-                        Marshal.Copy(dibBits, pixels, 0, pixels.Length);
+                        CaptureStrip(memDc, screenDc, dibBits, pixels, targetW, 0, targetH);
                         SavePng(wlShotPath, pixels, targetW, targetH);
                     }
                 }
@@ -1342,6 +1445,7 @@ namespace Veacom
                 json.Append("\"loadedMB\":").Append((long)Math.Round(loadedPrivateBytes / (1024.0 * 1024.0))).Append(',');
                 json.Append("\"peakWorkingSetMB\":").Append((long)Math.Round(peakWorkingSetBytes / (1024.0 * 1024.0))).Append(',');
                 json.Append("\"loadedWorkingSetMB\":").Append((long)Math.Round(loadedWorkingSetBytes / (1024.0 * 1024.0))).Append(',');
+                json.Append("\"captureHz\":").Append(activeCaptureMs > 0 ? Fmt(activeCaptures * 1000.0 / activeCaptureMs) : "null").Append(',');
                 json.Append("\"marks\":{");
                 bool firstMark = true;
                 foreach (KeyValuePair<string, double> kv in marks)
