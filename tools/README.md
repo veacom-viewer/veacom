@@ -231,6 +231,8 @@ itself. The check:
 - measures A and B from the checklist by clicking the manifest's points, and compares the readout with the manifest;
 - finds the readout's Right and Left columns named for a screen reader, in a header row that takes no room;
 - drags a point of a measured line onto its other point: the side's cell says Unavailable and no longer counts;
+- copies for the report, then changes the language and unticks the switch: "Copied" goes each time, because Copy now
+  gives another text;
 - takes screenshots in English and Turkish, the switch's among them.
 
 CI's desktop job (screens shard) and `tools/verify.sh` run it.

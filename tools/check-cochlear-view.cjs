@@ -6,6 +6,7 @@
 // 1 mm MinIP; A and B are measured from the checklist by clicking the outer wall where the fixture's manifest puts it;
 // and the readout under them gives the estimates the manifest computed independently. Screenshots in English and Turkish.
 // Last: a line whose two points are moved onto each other says Unavailable in its cell and does not count as measured.
+// "Copied" holds only while Copy would give the copied text, so it goes with the language and with the switch.
 // usage: node tools/check-cochlear-view.cjs TEMPORAL_STUDY [OUTPUT_DIR]
 const { _electron: electron } = require('playwright');
 const fs = require('node:fs/promises');
@@ -43,6 +44,12 @@ async function main() {
       env: { ...process.env, VEACOM_USER_DATA: userData, VEACOM_LOCALE: 'en', VEACOM_TELEMETRY_CONSENT: 'denied', VEACOM_USAGE_CHECK_LOCAL: '1', VEACOM_TEST_MODE: '1' } });
     page = await desktop.firstWindow();
     await ignoreOutsideInput(desktop);
+    // The copy goes to a clipboard in memory, so the check neither reads nor changes the machine's own.
+    await desktop.evaluate(({ clipboard }) => {
+      const memory = { text: '' };
+      clipboard.writeText = text => { memory.text = String(text); };
+      clipboard.readText = () => memory.text;
+    });
     await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1680, 1000));
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
@@ -358,6 +365,37 @@ async function main() {
     await page.getByTestId('language-en').press('Enter');
     await checklist().getByText('Pre-operative check').waitFor();
     check('A line whose points are moved onto each other says Unavailable in its cell and does not count as measured');
+
+    // "Copied" holds only while Copy would give the copied text: another language gives another text, and the switch
+    // takes the cochlea rows out of the copy.
+    const copyButton = checklist().locator('[data-action="checklist-copy"]');
+    const copyLabel = async () => (await copyButton.textContent()).trim();
+    const clipboardText = () => desktop.evaluate(({ clipboard }) => clipboard.readText());
+    await copyButton.click();
+    await copyButton.filter({ hasText: 'Copied' }).waitFor();
+    assert.match(await clipboardText(), /Cochlea A: Right \d+\.\d\d mm \(.+\), Left Unavailable: both points are the same \(.+\)/, 'The copy says why a side has no value.');
+    await page.getByTestId('tool-language').press('Enter');
+    await page.getByTestId('language-tr').press('Enter');
+    await checklist().getByText('Ameliyat öncesi kontrol').waitFor();
+    assert.equal(await copyLabel(), 'Rapor için kopyala', 'In Turkish, Copy would give a Turkish text, which was not copied.');
+    await page.getByTestId('tool-language').press('Enter');
+    await page.getByTestId('language-en').press('Enter');
+    await checklist().getByText('Pre-operative check').waitFor();
+    assert.equal(await copyLabel(), 'Copied', 'In English again, Copy gives what was copied.');
+    await displayPanel();
+    const lateSwitch = researchSwitch('Cochlea measurement');
+    await lateSwitch.uncheck();
+    await cochleaRows().first().waitFor({ state: 'detached' });
+    assert.equal(await copyLabel(), 'Copy for the report', 'With the cochlea rows gone, what was copied is no longer what Copy gives.');
+    await copyButton.click();
+    await copyButton.filter({ hasText: 'Copied' }).waitFor();
+    assert.ok(!(await clipboardText()).includes('Cochlea'), 'Off, the cochlea rows are not copied.');
+    await lateSwitch.check();
+    await cochleaRows().first().waitFor();
+    assert.equal(await copyLabel(), 'Copy for the report', 'With the rows back, neither.');
+    await page.getByTestId('notice-dismiss').click();
+    await page.getByTestId('tool-inspector').click();
+    check('"Copied" goes when the language or the switch changes what Copy gives');
 
     assert.deepEqual(errors, [], 'No page errors.');
     await fs.writeFile(path.join(output, 'cochlear-view-checks.json'), JSON.stringify({ checks, errors }, null, 2));

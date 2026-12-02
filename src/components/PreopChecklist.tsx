@@ -50,9 +50,11 @@ export function PreopChecklist({ series, research, hidePatient, onClose, onNote,
   // Kept per study while the viewer is open (closing the panel keeps it); a caliper on the image records into it too.
   const saved = useSyncExternalStore(subscribeChecklists, () => keptChecklist(key));
   const state: ChecklistState = saved ? { ...saved, kind: detected ?? saved.kind } : { kind: detected ?? 'pns', answers: {}, notes: {} };
-  // "Copied" holds while the checklist is as it was copied.
-  const [copiedFrom, setCopiedFrom] = useState<{ state: ChecklistState | undefined } | null>(null);
-  const copied = copiedFrom !== null && copiedFrom.state === saved;
+  // "Copied" holds while Copy would give the text that was copied. An answer or a measurement changes that text, and so
+  // do the list, the language and the research switch, which takes its rows out of the copy or puts them in.
+  const report = checklistSummary(state.kind, state.answers, state.notes, locale, research);
+  const [copiedText, setCopiedText] = useState<string | null>(null);
+  const copied = copiedText === report;
   // The panel's state lives in a store, so the usage timings are told that an answer changed something.
   const update = (next: ChecklistState) => { keepChecklist(key, next); usage.touch('panel'); };
   const body = useRef<HTMLDivElement>(null);
@@ -131,8 +133,7 @@ export function PreopChecklist({ series, research, hidePatient, onClose, onNote,
     requestAnimationFrame(() => clearButton?.focus());
   };
   const copy = async () => {
-    const text = checklistSummary(state.kind, state.answers, state.notes, locale, research);
-    try { await copyText(text); setCopiedFrom({ state: saved }); } catch { setCopiedFrom(null); }
+    try { await copyText(report); setCopiedText(report); } catch { setCopiedText(null); }
   };
   const mac = modifierKey(navigator.platform) === '⌘';
   // Alt chords, not single keys: the setting that turns single-key shortcuts off (WCAG 2.1.4) leaves them on.
