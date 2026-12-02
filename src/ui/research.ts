@@ -5,7 +5,7 @@
 
 /** `cochlea`: the cochlear view's A and B in the temporal-bone checklist, the lengths and insertion angles estimated from
  * them, and a 1 mm slab (docs/cochlear-view.md). */
-export const RESEARCH_FEATURES = ['cochlea'] as const;
+const RESEARCH_FEATURES = ['cochlea'] as const;
 export type ResearchFeature = typeof RESEARCH_FEATURES[number];
 
 /** The research features a stored setting turns on: known names only, each once. Anything else turns on nothing. */

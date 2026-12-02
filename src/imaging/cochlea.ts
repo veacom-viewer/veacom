@@ -53,8 +53,9 @@ export type Reach = { degrees: number; beyond: boolean } | { unavailable: 'befor
 /** Equation 6 solved for the angle: where an array inserted `length` mm along a path whose basal turn is `btlI` mm
  * long ends (Schurzig give no closed form; the paper looks the angle up). Bisection: the polynomial rises steadily. */
 export function angleAtLength(btlI: number, length: number): Reach {
+  if (!Number.isFinite(btlI) || !(btlI > 0) || !Number.isFinite(length)) return { unavailable: 'beforeStart' };
   const target = 100 * length / btlI;
-  if (!(target >= percentOfBasalTurn(0))) return { unavailable: 'beforeStart' };
+  if (!Number.isFinite(target) || target < percentOfBasalTurn(0)) return { unavailable: 'beforeStart' };
   let low = 0, high = FIT_MAX_DEGREES;
   while (percentOfBasalTurn(high) < target) high *= 2;
   for (let step = 0; step < 100 && high - low > 1e-9; step++) {
@@ -107,7 +108,7 @@ const SQUARE_DEGREES = 10;
 const CROSS_MM = 0.25;
 
 /** A drawn line: its two points (patient mm) and the normal of the plane it was drawn on. */
-interface CochleaLine { points: readonly Vec3[]; normal: Vec3 }
+interface CochleaLine { points: readonly [Vec3, Vec3]; normal: Vec3 }
 export type CochleaCaution = 'square' | 'cross';
 /** A and B as a pair: the angle between them (0° to 90°) and what limits the estimate, or why they are no pair. */
 type CochleaPair = { angle: number; cautions: CochleaCaution[] } | { unavailable: 'plane' };

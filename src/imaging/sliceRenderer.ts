@@ -10,6 +10,7 @@ import { needsBricking, planSliceBricks, type VolumeBrick } from './volumeBricks
 import { residencyManager } from '../domain/residencyManager';
 import { LocalizedError, t } from '../i18n';
 import { isSoftwareRenderer } from './rendererInfo';
+import { createSoftwareSliceScratch, createSoftwareSliceState, rasterizeSoftwareSlice2D, type SoftwareSliceScratch, type SoftwareSliceState } from './softwareSlice2D';
 
 type TextureKind = 'float32' | 'int16' | 'uint16' | 'uint8' | 'rgb8';
 type TextureDimension = '2d' | '3d';
@@ -413,6 +414,8 @@ class SharedSliceRenderer {
   info: RendererInfo;
   /** A smaller 2D texture limit than the GPU's, for checks that exercise tiling on any GPU (frameTiles). */
   private forcedTextureLimit: number | null = null;
+  /** Overrides browser software 2D detection in renderer checks without mutating Electron's read-only window.veacom. */
+  private forcedBrowserSoftware: boolean | null = null;
   private programs = new Map<string, Program>();
   private current: Program | null = null;
   private textures = new Map<string, CachedTexture>();
@@ -428,6 +431,8 @@ class SharedSliceRenderer {
   private sampleSupport: boolean | undefined;
   private sampleTarget: WebGLFramebuffer | null = null;
   private sampleViews = new WeakMap<HTMLCanvasElement, WindowSamples>();
+  private softwareTargets = new WeakMap<HTMLCanvasElement, { imageData: ImageData; state: SoftwareSliceState }>();
+  private softwareScratch: SoftwareSliceScratch = createSoftwareSliceScratch();
   constructor() {
     this.canvas.width = 1;
     this.canvas.height = 1;
@@ -438,7 +443,7 @@ class SharedSliceRenderer {
     this.parallel = gl.getExtension('KHR_parallel_shader_compile');
     this.canvas.addEventListener('webglcontextlost', event => { event.preventDefault(); this.lost = true; });
     this.canvas.addEventListener('webglcontextrestored', () => {
-      this.sampleTarget = null; this.sampleSupport = undefined; this.sampleViews = new WeakMap();
+      this.sampleTarget = null; this.sampleSupport = undefined; this.sampleViews = new WeakMap(); this.softwareTargets = new WeakMap();
       this.textures.clear(); this.slotRing.clear(); this.programs.clear(); this.voiTextures.clear(); this.current = null; this.emptyPadding = null; this.lost = false;
       this.parallel = gl.getExtension('KHR_parallel_shader_compile');
       this.floatLinear = !!gl.getExtension('OES_texture_float_linear');
@@ -494,11 +499,34 @@ class SharedSliceRenderer {
       compiled.shaders = null;
     }
   }
+  private isBrowserSoftware(): boolean {
+    if (this.forcedBrowserSoftware !== null) return this.forcedBrowserSoftware && this.info.software;
+    return typeof window !== 'undefined' && Boolean(window.veacom?.web) && this.info.software;
+  }
+  private canUseSoftware2DForSeries(series: Series, kind: TextureKind): boolean {
+    return (kind === 'int16' || kind === 'uint16' || kind === 'uint8')
+      && !series.paddingRange && !series.voiFunction && !series.voiLuts?.length
+      && series.dimensions[0] <= this.textureLimit && series.dimensions[1] <= this.textureLimit;
+  }
+  prewarmSourcePrograms(): void {
+    if (this.lost || this.gl.isContextLost()) return;
+    if (this.info.software) {
+      // Prime Chromium's 2D canvas raster command buffer while idle so first-slice paint skips CreateViewCommandBuffer.
+      const probe = document.createElement('canvas');
+      probe.width = 1; probe.height = 1;
+      probe.getContext('2d', { alpha: false })?.fillRect(0, 0, 1, 1);
+      return;
+    }
+    this.startProgram('int16', '2d');
+    this.startProgram('uint16', '2d');
+  }
   prepareSource(source: Volume | Series): Promise<void> {
     if (this.lost || this.gl.isContextLost()) return Promise.resolve();
     const kind = 'data' in source ? textureKind(source) : source.components === 3 ? 'rgb8'
       : source.pixelType === 'float64' ? 'float32' : source.pixelType;
     if (!kind) return Promise.resolve();
+    const series = 'data' in source ? source.series : source;
+    if (this.isBrowserSoftware() && this.canUseSoftware2DForSeries(series, kind)) return Promise.resolve();
     const compiled = this.startProgram(kind, '2d');
     if (!compiled.shaders || !this.parallel) return Promise.resolve();
     if (compiled.preparation) return compiled.preparation;
@@ -528,6 +556,8 @@ class SharedSliceRenderer {
   }
   /** Draws source frames as if the GPU's 2D textures held at most `limit` pixels a side (null: the GPU's own limit). */
   limitTexturesForTesting(limit: number | null): void { this.forcedTextureLimit = limit; }
+  /** Forces browser software 2D mode on or off during renderer verification (null: detect from window.veacom.web). */
+  forceBrowserSoftwareForTesting(enabled: boolean | null): void { this.forcedBrowserSoftware = enabled; }
   private get textureLimit(): number { return Math.min(this.info.maxTextureSize, this.forcedTextureLimit ?? Infinity); }
   private textureKey(volume: Volume, kind: TextureKind, sourceFrame?: number): string {
     const series = volume.series;
@@ -575,10 +605,9 @@ class SharedSliceRenderer {
     const data = new Uint16Array(width * height); if (lut) data.set(lut.data);
     gl.activeTexture(gl.TEXTURE0 + VOI_UNIT); gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
-    const alignment = gl.getParameter(gl.UNPACK_ALIGNMENT) as number;
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16UI, width, height, 0, gl.RED_INTEGER, gl.UNSIGNED_SHORT, data);
-    gl.pixelStorei(gl.UNPACK_ALIGNMENT, alignment);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
     this.voiTextures.set(lut, texture);
     for (const [key, old] of this.voiTextures) {
       if (this.voiTextures.size <= 16) break;
@@ -606,6 +635,7 @@ class SharedSliceRenderer {
       for (const [key, cached] of this.textures) this.dropTexture(key, cached);
       this.slotRing.clear();
       this.sampleViews = new WeakMap();
+      this.softwareTargets = new WeakMap();
       if (this.sampleTarget) { this.gl.deleteFramebuffer(this.sampleTarget); this.sampleTarget = null; }
       if (this.canvas.width !== 1) this.canvas.width = 1;
       if (this.canvas.height !== 1) this.canvas.height = 1;
@@ -616,6 +646,11 @@ class SharedSliceRenderer {
       if (fusion) this.visible.add(this.textureKey(fusion.volume, textureKind(fusion.volume)));
       // Start linking while the panes lay out and resize; validate before the first draw.
       const { mainKind, sourceFrame, petKind } = this.configuration(volume, view, fusion);
+      if (this.isBrowserSoftware() && sourceFrame !== undefined && !petKind
+        && view.voiLut === undefined && !view.voiFunction && (!view.palette || view.palette === 'gray')
+        && this.canUseSoftware2DForSeries(sourceFrameSeries(volume.series, sourceFrame), mainKind)) {
+        continue;
+      }
       this.startProgram(mainKind, sourceFrame === undefined ? '3d' : '2d', petKind, sourceFrame === undefined && isProjection(volume.series, view));
     }
   }
@@ -630,6 +665,7 @@ class SharedSliceRenderer {
       this.slotRing.delete(`${id}:reduced`);
     }
     this.sampleViews.delete(target);
+    this.softwareTargets.delete(target);
   }
   private touchSlot(slotId: string, key: string, limit: number): void {
     let ring = this.slotRing.get(slotId);
@@ -962,6 +998,58 @@ class SharedSliceRenderer {
     if (petKind === 'rgb8') throw new Error(t('gpu.scalarPet'));
     return { sourceFrame, mainKind, petKind };
   }
+  /** CPU 2D renderer for standard integer monochrome source frames on software WebGL renderers. */
+  private renderSoftware2D(
+    target: HTMLCanvasElement,
+    volume: Volume,
+    mainKind: 'int16' | 'uint16' | 'uint8',
+    sourceFrame: number,
+    view: ViewState,
+    topLeftIndex: Vec3,
+    indexRight: Vec3,
+    indexDown: Vec3,
+    storedPixels: boolean,
+    start: number,
+  ): number {
+    const w = target.width, h = target.height;
+    const [nx, ny] = volume.series.dimensions;
+    const pixels = texturePixels(volume, mainKind, sourceFrame) as Int16Array | Uint16Array | Uint8Array;
+    const context = target.getContext('2d', { alpha: false });
+    if (!context) throw new Error(t('gpu.compositorFailed'));
+
+    let entry = this.softwareTargets.get(target);
+    let newBuffer = false;
+    if (!entry || entry.state.w !== w || entry.state.h !== h) {
+      const imageData = context.createImageData(w, h);
+      const state = createSoftwareSliceState(w, h, new Uint32Array(imageData.data.buffer));
+      entry = { imageData, state };
+      this.softwareTargets.set(target, entry);
+      newBuffer = true;
+    }
+    const dirty = rasterizeSoftwareSlice2D(entry.state, this.softwareScratch, {
+      pixels, nx, ny,
+      sourceKey: this.textureKey(volume, mainKind, sourceFrame),
+      windowCenter: view.windowCenter,
+      windowWidth: view.windowWidth,
+      invert: view.inverted !== (volume.series.photometricInterpretation.toUpperCase() === 'MONOCHROME1'),
+      topLeftIndex, indexRight, indexDown, storedPixels,
+      sampleBudget: SAMPLE_BUDGET,
+    }, newBuffer);
+    if (context.getContextAttributes().alpha !== false) {
+      // Alpha canvases (such as deformity plan layers) mask pixels in place with destination-in/out, so
+      // repaint the full opaque frame instead of assuming prior pixels outside the dirty rect survived.
+      context.putImageData(entry.imageData, 0, 0);
+    } else if (dirty) {
+      context.putImageData(entry.imageData, 0, 0, dirty.x, dirty.y, dirty.width, dirty.height);
+    }
+
+    if (target.dataset.textureTarget !== 'TEXTURE_2D') target.dataset.textureTarget = 'TEXTURE_2D';
+    if (target.dataset.bricked !== undefined) delete target.dataset.bricked;
+    const frameText = String(sourceFrame);
+    if (target.dataset.sourceFrame !== frameText) target.dataset.sourceFrame = frameText;
+    return performance.now() - start;
+  }
+
   render(target: HTMLCanvasElement, volume: Volume, view: ViewState, fusion?: FusionSettings | null,
     pane?: { width: number; height: number; x: number; y: number; ratio: number }): number {
     const { sourceFrame, mainKind, petKind } = this.configuration(volume, view, fusion);
@@ -1030,6 +1118,14 @@ class SharedSliceRenderer {
       }
     }
     const tiles = sourceFrame === undefined ? [] : frameTiles(nx, ny, limit);
+    if (this.isBrowserSoftware() && sourceFrame !== undefined && !reduced && tiles.length === 1 && !petKind
+      && (mainKind === 'int16' || mainKind === 'uint16' || mainKind === 'uint8')
+      && !imageSeries.paddingRange && view.voiLut === undefined && !view.voiFunction
+      && (!view.palette || view.palette === 'gray')) {
+      return this.renderSoftware2D(target, volume, mainKind, sourceFrame, view, topLeftIndex, indexRight, indexDown, storedPixels, start);
+    }
+    // Switching a canvas back to WebGL2 drops cached CPU ImageData bounds so a later CPU draw repaints the full frame.
+    this.softwareTargets.delete(target);
     const plain = this.info.software && tiles.length === 1 && reducedOnly && mainKind !== 'rgb8' && !petKind && view.voiLut === undefined
       && !view.voiFunction && (!view.palette || view.palette === 'gray');
     const footprint: [number, number] = [Math.min(grid[0], Math.max(1, footprintX * grid[0] / nx)), Math.min(grid[1], Math.max(1, footprintY * grid[1] / ny))];

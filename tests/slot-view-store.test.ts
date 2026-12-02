@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { isWindowOnlyChange, SlotViewStore } from '../src/ui/slotViewStore';
+import { isSliceOrWindowOnlyChange, isWindowOnlyChange, SlotViewStore } from '../src/ui/slotViewStore';
 import type { ViewState } from '../src/model';
 import type { Slot } from '../src/ui/workspaceHelpers';
 
@@ -27,7 +27,7 @@ function slot(id: string, v: ViewState): Slot {
 }
 
 describe('SlotViewStore', () => {
-  it('detects window-only view changes accurately', () => {
+  it('detects window-only and slice-or-window-only view changes accurately', () => {
     const base = view();
     assert.equal(isWindowOnlyChange(base, base), false);
     assert.equal(isWindowOnlyChange(base, { ...base, windowWidth: 1500, windowCenter: -600 }), true);
@@ -37,6 +37,13 @@ describe('SlotViewStore', () => {
     assert.equal(isWindowOnlyChange(base, { ...base, rotation: 90 }), false);
     assert.equal(isWindowOnlyChange(base, { ...base, plane: 'coronal' }), false);
     assert.equal(isWindowOnlyChange(base, { ...base, inverted: true }), false);
+
+    assert.equal(isSliceOrWindowOnlyChange(base, base), false);
+    assert.equal(isSliceOrWindowOnlyChange(base, { ...base, slice: 11 }), true);
+    assert.equal(isSliceOrWindowOnlyChange(base, { ...base, slice: 11, windowWidth: 1500, windowCenter: -600 }), true);
+    assert.equal(isSliceOrWindowOnlyChange(base, { ...base, slice: 11, zoom: 1.5 }), false);
+    assert.equal(isSliceOrWindowOnlyChange(base, { ...base, slice: 11, inverted: true }), false);
+    assert.equal(isSliceOrWindowOnlyChange(base, { ...base, slice: 11, mode: 'mpr' }), false);
   });
 
   it('notifies only changed slots and bumps referenceVersion only on geometry changes', () => {

@@ -237,9 +237,148 @@ export function verifySliceRenderer() {
   }
   const uploadCheck = { name: 'GPU uploads keep compact buffers, permit only intentional Float64 display conversion, and use exact texture formats',
     passed: uploads.length > 0 && uploads.every(u => (u.originalBuffer || u.sourceFrameView || u.convertedFloat64) && u.correctFormat), uploads };
-  results.push(uploadCheck, verifyPlaneTextures(renderer, series, view), verifySoftwareWindow(renderer, series, view), verifyBrickedVolumes(renderer, series, view, calibratedPet));
+  results.push(uploadCheck, verifyPlaneTextures(renderer, series, view), verifySoftwareWindow(renderer, series, view), verifySoftware2DFastPath(renderer, series, view), verifyBrickedVolumes(renderer, series, view, calibratedPet));
   return { passed: results.every(r => r.passed), renderer: renderer.info,
     checks: results.length, failures: results.filter(r => !r.passed), results };
+}
+
+/** Verify CPU 2D software fast path (browser software WebGL, unreduced integer scalar frames) matches WebGL2 pixel-for-pixel. */
+function verifySoftware2DFastPath(renderer, series, view) {
+  const gl = renderer.gl, software = renderer.info.software;
+  const refCanvas = document.createElement('canvas');
+  const swCanvas = document.createElement('canvas');
+  const width = 64, height = 64;
+  const data = new Int16Array(width * height * 2);
+  for (let z = 0, i = 0; z < 2; z++) for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    data[i++] = ((x * 23 + y * 41 + z * 313) % 1600) - 800;
+  }
+  const volume = { data, series: { ...series, id: 'software-2d-fast', pixelType: 'int16', dimensions: [width, height, 2] } };
+  const mono1 = { data, series: { ...volume.series, id: 'software-2d-mono1', photometricInterpretation: 'MONOCHROME1' } };
+  const exact1to1 = { data: new Uint16Array(128 * 128).map((_, i) => (i * 257) % 65536),
+    series: { ...series, id: 'software-2d-1to1', pixelType: 'uint16', dimensions: [128, 128, 1] } };
+  const tilt = (10 * Math.PI) / 180;
+  const cTilt = Math.cos(tilt), sTilt = Math.sin(tilt);
+  const oblique256 = {
+    data: new Int16Array(256 * 256).map((_, i) => (((i % 256) * 7 + Math.floor(i / 256) * 13) % 1600) - 800),
+    series: {
+      ...series,
+      id: 'software-2d-oblique-270',
+      pixelType: 'int16',
+      dimensions: [256, 256, 1],
+      spacing: [1.2182, 1.2182, 1.2182],
+      direction: [cTilt, 0, sTilt, 0, 1, 0, -sTilt, 0, cTilt],
+    },
+  };
+  const base = { ...view, mode: 'source', slice: 0, windowCenter: 0, windowWidth: 1600 };
+  const area = canvas => canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+  const swCtx = swCanvas.getContext('2d', { alpha: false });
+  const originalPutImageData = swCtx.putImageData;
+  const originalTex2D = gl.texImage2D;
+  let softwareUploads = 0, putImageDataCalls = 0, countingSoftware = false;
+  gl.texImage2D = function (...args) { if (countingSoftware) softwareUploads++; return originalTex2D.apply(this, args); };
+  swCtx.putImageData = function (...args) { if (countingSoftware) putImageDataCalls++; return originalPutImageData.apply(this, args); };
+  const cases = [];
+  const checkCase = (label, vol, changes, dims = [160, 128]) => {
+    if (refCanvas.width !== dims[0] || refCanvas.height !== dims[1]) {
+      refCanvas.width = dims[0]; refCanvas.height = dims[1];
+      swCanvas.width = dims[0]; swCanvas.height = dims[1];
+    }
+    const v = { ...base, ...changes };
+    countingSoftware = false;
+    renderer.forceBrowserSoftwareForTesting(false);
+    renderer.info.software = false;
+    renderer.render(refCanvas, vol, v);
+    const reference = area(refCanvas);
+    renderer.forceBrowserSoftwareForTesting(true);
+    renderer.info.software = true;
+    const uploadsBefore = softwareUploads;
+    const putsBefore = putImageDataCalls;
+    countingSoftware = true;
+    renderer.render(swCanvas, vol, v);
+    countingSoftware = false;
+    const result = area(swCanvas);
+    let maxDiff = 0;
+    for (let i = 0; i < result.length; i++) {
+      const diff = Math.abs(result[i] - reference[i]);
+      if (diff > maxDiff) maxDiff = diff;
+    }
+    cases.push({ label, maxDiff, uploads: softwareUploads - uploadsBefore, putImageData: putImageDataCalls - putsBefore, sourceFrame: swCanvas.dataset.sourceFrame, textureTarget: swCanvas.dataset.textureTarget });
+  };
+  const alphaCanvas = document.createElement('canvas');
+  alphaCanvas.width = 160; alphaCanvas.height = 128;
+  const alphaCtx = alphaCanvas.getContext('2d');
+  try {
+    checkCase('initial axis-aligned bilinear with letterbox', volume, {});
+    checkCase('window change populates sample cache', volume, { windowCenter: 120, windowWidth: 900 });
+    checkCase('window change hits sample cache', volume, { windowCenter: -180, windowWidth: 600 });
+    checkCase('threshold window width 1 from sample cache', volume, { windowCenter: 0, windowWidth: 1 });
+    checkCase('inverted MONOCHROME2', volume, { inverted: true, windowCenter: 40, windowWidth: 800 });
+    checkCase('MONOCHROME1 default inversion', mono1, { inverted: false, windowCenter: 40, windowWidth: 800 });
+    checkCase('inverted MONOCHROME1 double negation', mono1, { inverted: true, windowCenter: 40, windowWidth: 800 });
+    checkCase('pan and zoom with flip', volume, { zoom: 1.6, pan: [15.5, -12.25], flipX: true, flipY: true });
+    checkCase('zoom back out clears prior border pixels', volume, { zoom: 1, pan: [0, 0] });
+    checkCase('90 deg rotation', volume, { rotation: 90 });
+    checkCase('free rotation 33 deg', volume, { rotation: 33 });
+    checkCase('free rotation populates sample cache', volume, { rotation: 33, windowCenter: 100, windowWidth: 500 });
+    checkCase('free rotation hits sample cache', volume, { rotation: 33, windowCenter: -100, windowWidth: 700 });
+    checkCase('slice switch clears cache', volume, { slice: 1, windowCenter: 0, windowWidth: 1600 });
+    checkCase('1:1 storedPixels uint16', exact1to1, { windowCenter: 32768, windowWidth: 65536 }, [128, 128]);
+    checkCase('rotated 270 deg oblique 1:1 storedPixels', oblique256, { rotation: 270 }, [256, 693]);
+
+    // Alpha-canvas masking regression (DeformityOverlay): destination-in clears pixels outside a polygon,
+    // including border regions outside both old and new image boxes. A subsequent software 2D render must
+    // repaint the entire opaque buffer instead of leaving transparent holes outside the dirty rect.
+    refCanvas.width = 160; refCanvas.height = 128;
+    const maskedView1 = { ...base, zoom: 0.5, pan: [-20, 0] };
+    const maskedView2 = { ...base, zoom: 0.5, pan: [-10, 0] };
+    renderer.forceBrowserSoftwareForTesting(true);
+    renderer.info.software = true;
+    const uploadsBefore = softwareUploads;
+    countingSoftware = true;
+    renderer.render(alphaCanvas, volume, maskedView1);
+    countingSoftware = false;
+    alphaCtx.save();
+    alphaCtx.globalCompositeOperation = 'destination-in';
+    alphaCtx.fillRect(40, 40, 20, 20);
+    alphaCtx.restore();
+    countingSoftware = true;
+    renderer.render(alphaCanvas, volume, maskedView2);
+    countingSoftware = false;
+    const alphaResult = alphaCtx.getImageData(0, 0, alphaCanvas.width, alphaCanvas.height).data;
+    renderer.forceBrowserSoftwareForTesting(false);
+    renderer.info.software = false;
+    renderer.render(refCanvas, volume, maskedView2);
+    const alphaRef = area(refCanvas);
+    let alphaMaxDiff = 0;
+    for (let i = 0; i < alphaResult.length; i++) {
+      const diff = Math.abs(alphaResult[i] - alphaRef[i]);
+      if (diff > alphaMaxDiff) alphaMaxDiff = diff;
+    }
+    cases.push({
+      label: 'alpha canvas repaints full opaque buffer after destination-in mask',
+      maxDiff: alphaMaxDiff,
+      uploads: softwareUploads - uploadsBefore,
+      putImageData: 1,
+      sourceFrame: alphaCanvas.dataset.sourceFrame,
+      textureTarget: alphaCanvas.dataset.textureTarget,
+    });
+
+    return {
+      name: 'Software 2D fast path matches WebGL2 across bilinear, storedPixels, W/L cache, inversion, oblique rotation, and alpha masking with zero texture uploads',
+      passed: cases.every(c => c.maxDiff <= 1 && c.uploads === 0 && c.putImageData === 1 && c.textureTarget === 'TEXTURE_2D'),
+      cases,
+    };
+  } finally {
+    countingSoftware = false;
+    swCtx.putImageData = originalPutImageData;
+    gl.texImage2D = originalTex2D;
+    renderer.forceBrowserSoftwareForTesting(null);
+    renderer.info.software = software;
+    renderer.releaseTarget(refCanvas);
+    renderer.releaseTarget(swCanvas);
+    renderer.releaseTarget(alphaCanvas);
+    renderer.setVisibleViews([]);
+  }
 }
 
 /** Compare every output byte with a full-volume draw on the same GPU. An oblique view requests the full texture. */

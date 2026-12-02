@@ -1,5 +1,5 @@
 import { studyKey } from '../domain/patient';
-import { useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { ClipboardCheck, Copy, Crosshair, Eye, Printer, Ruler, X } from './icons';
 import type { CaliperKind, Plane, Series } from '../model';
@@ -8,7 +8,7 @@ import { useTranslation } from '../i18n/react';
 import { copyText } from '../ui/clipboard';
 import { printPage } from '../ui/print';
 import { TheatreCard } from './TheatreCard';
-import { CALIPERS, caliperName, caliperShort, ITEM_CALIPERS } from '../imaging/calipers';
+import { CALIPERS, caliperName, caliperReport, caliperShort, ITEM_CALIPERS } from '../imaging/calipers';
 import { keepChecklist, keptChecklist, subscribeChecklists } from '../ui/checklistStore';
 import { rememberView, rememberedView } from '../ui/checklistViews';
 import { modifierKey } from '../ui/presets';
@@ -19,7 +19,7 @@ import './PreopChecklist.css';
 
 /** The pre-operative checklist beside the images: each finding marked per side, one line an item, and under the list the
  * selected item with the slice each side was seen on, its caliper, and Show, which turns the pane to the item's plane. */
-export function PreopChecklist({ series, research, hidePatient, onClose, onNote, onGoTo, onMeasure, measuring, measureBlocked, paneShows, onShow, showBlocked, onRestored, headingRef }: {
+export function PreopChecklist({ series, research, hidePatient, onClose, onNote, onGoTo, onMeasure, measuring, onMeasureEnd, measureBlocked, paneShows, onShow, showBlocked, onRestored, headingRef }: {
   series: Series; onClose: () => void;
   /** The cochlea research feature is on (the display panel's Research section): the temporal-bone list shows A and B. */
   research: boolean;
@@ -32,6 +32,8 @@ export function PreopChecklist({ series, research, hidePatient, onClose, onNote,
   onMeasure: (item: string, side: Side, kind: CaliperKind) => void;
   /** The caliper under way in this study. */
   measuring: { item: string; side: Side } | null;
+  /** Ends the caliper under way. */
+  onMeasureEnd: () => void;
   /** Why a caliper cannot be used on the active pane now, or null. */
   measureBlocked: (kind: CaliperKind) => MessageKey | null;
   /** The plane the active pane shows (calipers.showsPlane), or null. */
@@ -69,16 +71,19 @@ export function PreopChecklist({ series, research, hidePatient, onClose, onNote,
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = items.find(item => item.id === selectedId) ?? items[0];
   const select = (id: string) => { if (id !== selected.id) setSelectedId(id); };
+  // A caliper under way belongs to a row. It ends once the list shown has no such row: the reader chose the other list,
+  // or the pane went to a series of the study whose descriptions name the other list.
+  const rowGone = measuring !== null && !items.some(item => item.id === measuring.item);
+  useEffect(() => { if (rowGone) onMeasureEnd(); }, [rowGone]);
   const sidesOf = (sided: boolean): Side[] => sided ? ['right', 'left'] : ['both'];
   const total = items.reduce((sum, item) => sum + (item.sided ? 2 : 1), 0);
   /** What a row its caliper measures alone shows on a side: – with nothing drawn; its measurement; or "Unavailable", in
-   * the caution colour, where the caliper could not measure (the drawing's label says why). Only a measurement counts
-   * as done. */
+   * the caution colour with the stored reason, where the caliper could not measure. Only a measurement counts as done. */
   const measuredOn = (item: ChecklistItem, side: Side) => {
     const result = item.measure ? state.notes[item.id]?.[side]?.caliper?.result : undefined;
-    if (!result) return { text: '–', tone: 'is-empty', measured: false };
+    if (!result) return { text: '–', tone: 'is-empty', measured: false, reason: undefined };
     const measured = 'reading' in result;
-    return { text: caliperShort(result, locale), tone: measured ? undefined : 'is-caution', measured };
+    return { text: caliperShort(result, locale), tone: measured ? undefined : 'is-caution', measured, reason: 'unavailable' in result ? t(result.unavailable) : undefined };
   };
   const done = items.reduce((sum, item) => sum + sidesOf(item.sided).filter(side => item.measure ? measuredOn(item, side).measured : state.answers[item.id]?.[side]).length, 0);
   /** `next` after `sides` of `item` were answered. With the pane on one of the item's planes, the slice on screen is
@@ -230,21 +235,24 @@ export function PreopChecklist({ series, research, hidePatient, onClose, onNote,
             {/* The name selects the row for the bar below; its hint is in the bar and on the name's tooltip. */}
             <button type="button" className="preop-name" data-action="checklist-select" aria-current={isSelected ? 'true' : undefined} data-tooltip={item.hint[locale]}
               onClick={() => select(item.id)}>{item.label[locale]}</button>
-            {sidesOf(item.sided).map(side => <div className="preop-side" key={side} data-side={side}>
-              {/* A row its caliper measures alone shows the measurement where others have answers; the keys still focus it. */}
-              {item.measure ? <div className="preop-choice preop-measured" role="group" tabIndex={-1} aria-label={named(side)}>
-                <span className={measuredOn(item, side).tone}>{measuredOn(item, side).text}</span></div>
-              /* The keys focus the whole side (tabIndex -1 keeps Tab on its buttons); each answer shows its keys. */
-              : <div className="preop-choice" role="radiogroup" tabIndex={-1} aria-label={named(side)}>
-                {options.map((option, index) => {
-                  const digit = index + 1;
-                  return <button key={option.value} type="button" role="radio" data-action="checklist-answer" aria-checked={state.answers[item.id]?.[side] === option.value}
-                    data-tooltip={option.value === 'unknown' ? t('checklist.unknown') : option[locale]} data-shortcut={answerKeys(digit)}
-                    data-tooltip-hint={item.sided ? t('checklist.bothKey', { keys: answerKeys(digit, true) }) : undefined} aria-keyshortcuts={`Alt+${digit}${item.sided ? ` Alt+Shift+${digit}` : ''}`}
-                    className={`preop-option is-${option.value}${state.answers[item.id]?.[side] === option.value ? ' is-on' : ''}`} onClick={() => answer(item, side, option.value)}>{option[locale]}</button>;
-                })}
-              </div>}
-            </div>)}
+            {sidesOf(item.sided).map(side => {
+              const cell = item.measure ? measuredOn(item, side) : null;
+              return <div className="preop-side" key={side} data-side={side}>
+                {/* A row its caliper measures alone shows the measurement where others have answers; the keys still focus it. */}
+                {cell ? <div className="preop-choice preop-measured" role="group" tabIndex={-1} aria-label={named(side)} aria-description={cell.reason}>
+                  <span className={cell.tone} data-tooltip={cell.reason}>{cell.text}</span></div>
+                /* The keys focus the whole side (tabIndex -1 keeps Tab on its buttons); each answer shows its keys. */
+                : <div className="preop-choice" role="radiogroup" tabIndex={-1} aria-label={named(side)}>
+                  {options.map((option, index) => {
+                    const digit = index + 1;
+                    return <button key={option.value} type="button" role="radio" data-action="checklist-answer" aria-checked={state.answers[item.id]?.[side] === option.value}
+                      data-tooltip={option.value === 'unknown' ? t('checklist.unknown') : option[locale]} data-shortcut={answerKeys(digit)}
+                      data-tooltip-hint={item.sided ? t('checklist.bothKey', { keys: answerKeys(digit, true) }) : undefined} aria-keyshortcuts={`Alt+${digit}${item.sided ? ` Alt+Shift+${digit}` : ''}`}
+                      className={`preop-option is-${option.value}${state.answers[item.id]?.[side] === option.value ? ' is-on' : ''}`} onClick={() => answer(item, side, option.value)}>{option[locale]}</button>;
+                  })}
+                </div>}
+              </div>;
+            })}
           </div>;
         })}
         {/* Under the cochlea's A and B: what they give on each side, in the same columns. */}
@@ -263,15 +271,20 @@ export function PreopChecklist({ series, research, hidePatient, onClose, onNote,
           const armed = measuring?.item === selected.id && measuring.side === side;
           const why = caliper && !armed ? measureBlocked(caliper) : null;
           const nearLimit = measured && 'reading' in measured && 'nearLimit' in measured.reading && measured.reading.nearLimit;
+          const unavailableReason = measured && 'unavailable' in measured ? t(measured.unavailable) : undefined;
           const named = (label: string) => side === 'both' ? label : `${label} · ${sideName(side)}`;
           return <div className="preop-detail-side" key={side} data-detail-side={side}>
             {side !== 'both' && <span className="preop-detail-name">{sideName(side)}</span>}
             {/* A side holds one note: the slice noted here (by the reader, or by itself on Var) or a caliper's measurement,
                 whichever came last. */}
             <span className="preop-detail-seen">
-              {seen && <button type="button" className="preop-seen" data-action="checklist-go" data-tooltip={measured ? t('checklist.measuredOn', { value: caliperShort(measured, locale), slice: seen.shown }) : t('checklist.seenOn', { slice: seen.shown })}
-                data-tooltip-hint={seen.auto ? t('checklist.autoNoted') : undefined} onClick={() => onGoTo(seen)}>{measured ? caliperShort(measured, locale) : t('checklist.seenOn', { slice: seen.shown })}</button>}
-              {nearLimit && <span className="preop-limit">{t('caliper.nearLimit')}</span>}</span>
+              {seen && <button type="button" className="preop-seen" data-action="checklist-go"
+                data-tooltip={measured ? t('checklist.measuredOn', { value: caliperReport(measured, locale), slice: seen.shown }) : t('checklist.seenOn', { slice: seen.shown })}
+                data-tooltip-hint={seen.auto ? t('checklist.autoNoted') : undefined}
+                aria-description={unavailableReason}
+                onClick={() => onGoTo(seen)}>{measured ? caliperShort(measured, locale) : t('checklist.seenOn', { slice: seen.shown })}</button>}
+              {nearLimit && <span className="preop-limit">{t('caliper.nearLimit')}</span>}
+              {unavailableReason && <span className="preop-limit">{unavailableReason}</span>}</span>
             <button type="button" className="secondary-button compact preop-tool" data-action="checklist-note" aria-label={named(t('checklist.note'))} data-tooltip={t('checklist.note')}
               onClick={() => note(selected.id, side, selected.label[locale])}><Crosshair size={14} aria-hidden="true" />{t('checklist.noteShort')}</button>
             {caliper && <button type="button" className="secondary-button compact preop-tool" data-action="checklist-caliper"

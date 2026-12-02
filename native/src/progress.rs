@@ -54,13 +54,16 @@ impl Progress {
         Ok(())
     }
     fn step(&self) -> Result<()> {
+        self.step_by(1)
+    }
+    fn step_by(&self, delta: usize) -> Result<()> {
         self.check()?;
-        if self.running.load(Ordering::Acquire) {
+        if self.running.load(Ordering::Acquire) && delta > 0 {
             let total = self.total.load(Ordering::Relaxed);
             let _ = self
                 .completed
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
-                    Some(n.saturating_add(1).min(total))
+                    Some(n.saturating_add(delta).min(total))
                 });
         }
         self.check()
@@ -112,6 +115,9 @@ pub fn set_stage(stage: &str, total: usize) {
 }
 pub fn step() -> Result<()> {
     CURRENT.step()
+}
+pub fn step_by(delta: usize) -> Result<()> {
+    CURRENT.step_by(delta)
 }
 pub fn check() -> Result<()> {
     CURRENT.check()

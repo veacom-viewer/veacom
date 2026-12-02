@@ -22,7 +22,42 @@ function captureDropsBeforeTheReader(): Plugin {
     },
     transformIndexHtml: {
       order: 'post',
-      handler: () => [{ tag: 'script', attrs: { src: './' + filename }, injectTo: 'head-prepend' }],
+      handler(html, ctx) {
+        const tags: { tag: string; attrs: Record<string, string | boolean>; injectTo: 'head' | 'head-prepend' }[] = [
+          { tag: 'script', attrs: { src: './' + filename }, injectTo: 'head-prepend' },
+        ];
+        const bundle = ctx.bundle;
+        if (bundle) {
+          const seen = new Set<string>();
+          for (const match of html.matchAll(/href="\.\/([^"]+)"/g)) seen.add(match[1]);
+          const mainChunk = Object.values(bundle).find(
+            item => item.type === 'chunk' && item.facadeModuleId?.replaceAll('\\', '/').endsWith('/src/main.tsx'),
+          );
+          if (mainChunk?.type === 'chunk') {
+            const queue = [mainChunk.fileName];
+            while (queue.length) {
+              const file = queue.shift()!;
+              if (seen.has(file)) continue;
+              seen.add(file);
+              tags.push({ tag: 'link', attrs: { rel: 'modulepreload', crossorigin: true, href: './' + file }, injectTo: 'head' });
+              const chunk = bundle[file];
+              if (chunk?.type === 'chunk') {
+                for (const imp of chunk.imports) queue.push(imp);
+                const cssFiles = (chunk as { viteMetadata?: { importedCss?: Set<string> } }).viteMetadata?.importedCss;
+                if (cssFiles) {
+                  for (const css of cssFiles) {
+                    if (!seen.has(css)) {
+                      seen.add(css);
+                      tags.push({ tag: 'link', attrs: { rel: 'stylesheet', crossorigin: true, href: './' + css }, injectTo: 'head' });
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+        return tags;
+      },
     },
   };
 }

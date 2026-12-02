@@ -37,7 +37,6 @@ import { isSoftwareWebglStatus } from './imaging/rendererInfo';
 import { patchView, renderedView, resolveView, usesSourceFrames } from './imaging/viewState';
 import { SourceFrameCache } from './sourceFrames';
 import { useEngineRecovery } from './useEngineRecovery';
-import { captureViewportCanvas, captureViewportPng } from './export-video';
 import { copyCanvas } from './ui/clipboard';
 import type { ExportDialogProps } from './components/ExportDialog';
 import { INACTIVE_VOLUME_BUDGET, trimInactiveVolumes, VolumeIndex } from './domain/volumeCache';
@@ -89,6 +88,54 @@ function dataIdentity(data: Volume['data']): number {
   if (id === undefined) { id = nextVolumeDataId++; volumeDataIds.set(data, id); }
   return id;
 }
+
+/** Pick the opening image series for an import, preferring non-reference stacks over single-frame reference images. */
+function selectOpeningSeries(imported: readonly Series[], session: readonly Series[]): {
+  firstImage: Series | undefined;
+  stackOf: Map<string, Series>;
+} {
+  const byId = new Map(session.map(item => [item.id, item]));
+  const stackOf = new Map([...referenceImages(session)].map(([stack, reference]) => [reference.id, byId.get(stack)!]));
+  const firstImage = imported.find(item => !item.segmentation && item.dimensions[2] > 0 && !stackOf.has(item.id))
+    ?? imported.map(item => stackOf.get(item.id)).find(stack => stack !== undefined)
+    ?? imported.find(item => !item.segmentation);
+  return { firstImage, stackOf };
+}
+
+/** Wait until `seriesId` dispatches its painted canvas frame and the compositor finishes presenting it. */
+function waitForSeriesPaint(seriesId: string): Promise<void> {
+  return new Promise<void>(resolve => {
+    let settled = false;
+    let frameSeen = false;
+    let raf = 0;
+    let timer = 0;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      window.removeEventListener('veacom:frame', onFrame);
+      if (raf) cancelAnimationFrame(raf);
+      resolve();
+    };
+    const onFrame = (event: Event) => {
+      if (frameSeen) return;
+      const detail = (event as CustomEvent<{ seriesId?: string }>).detail;
+      if (detail.seriesId !== seriesId) return;
+      frameSeen = true;
+      window.removeEventListener('veacom:frame', onFrame);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(finish, 250);
+      // Chromium pipelines up to 2 BeginMainFrames ahead; the 3rd rAF waits until Frame 1 finishes raster and swap.
+      raf = requestAnimationFrame(() => {
+        raf = requestAnimationFrame(() => {
+          raf = requestAnimationFrame(() => { raf = 0; finish(); });
+        });
+      });
+    };
+    timer = window.setTimeout(finish, 64);
+    window.addEventListener('veacom:frame', onFrame);
+  });
+}
 import { fusionScaleMaxKey, petHasSuv } from './imaging/fusion';
 import { DEFAULT_SLAB_THICKNESS, SLAB_MODES, slabThicknesses, type SlabMode } from './imaging/slab';
 import { withResearch, type ResearchFeature } from './ui/research';
@@ -132,6 +179,7 @@ async function saveBytes(name: string, bytes: ArrayBuffer | string) {
 }
 
 async function captureImage(element: HTMLElement, kind: 'png' | 'jpeg') {
+  const { captureViewportPng } = await import('./export-video');
   let bytes = await captureViewportPng(element);
   if (kind === 'jpeg') {
     const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
@@ -142,6 +190,11 @@ async function captureImage(element: HTMLElement, kind: 'png' | 'jpeg') {
     if (!blob) throw new Error(t('notice.imageNotCreated')); bytes = await blob.arrayBuffer();
   }
   return bytes;
+}
+
+async function captureCopyCanvas(element: HTMLElement): Promise<HTMLCanvasElement> {
+  const { captureViewportCanvas } = await import('./export-video');
+  return captureViewportCanvas(element, { hidePatientData: true });
 }
 
 /** After a control removes itself, focus goes to the first of these that exists (never to <body>). */
@@ -228,12 +281,14 @@ export default function App() {
   const slotsRef = useRef(slots);
   const [slotStore] = useState(() => new SlotViewStore());
   const slotsFlushTimer = useRef<number | null>(null);
+  const slotsFlushMaxTimer = useRef<number | null>(null);
+  const clearSlotFlushTimers = () => {
+    if (slotsFlushTimer.current !== null) { window.clearTimeout(slotsFlushTimer.current); slotsFlushTimer.current = null; }
+    if (slotsFlushMaxTimer.current !== null) { window.clearTimeout(slotsFlushMaxTimer.current); slotsFlushMaxTimer.current = null; }
+  };
   const setSlots = (next: Slot[] | ((current: Slot[]) => Slot[])) => {
-    const hadPending = slotsFlushTimer.current !== null;
-    if (hadPending) {
-      window.clearTimeout(slotsFlushTimer.current!);
-      slotsFlushTimer.current = null;
-    }
+    const hadPending = slotsFlushTimer.current !== null || slotsFlushMaxTimer.current !== null;
+    if (hadPending) clearSlotFlushTimers();
     const resolved = typeof next === 'function' ? next(slotsRef.current) : next;
     if (resolved === slotsRef.current) {
       if (hadPending) setSlotsState(slotsRef.current);
@@ -247,27 +302,25 @@ export default function App() {
     if (next === slotsRef.current) return;
     slotsRef.current = next;
     slotStore.syncSlots(next, immediate);
-    // Trailing throttle rather than debounce so continuous scrolling or cine playback still reconciles App state periodically.
-    if (slotsFlushTimer.current === null) {
-      slotsFlushTimer.current = window.setTimeout(() => {
-        slotsFlushTimer.current = null;
-        setSlotsState(slotsRef.current);
-      }, 150);
+    // Trailing debounce keeps 1-1.5 s paging bursts and W/L drags free of mid-burst App re-renders,
+    // while the 2 s max-wait timer ensures continuous cine playback still reconciles App state periodically.
+    if (slotsFlushTimer.current !== null) window.clearTimeout(slotsFlushTimer.current);
+    const flush = () => {
+      clearSlotFlushTimers();
+      setSlotsState(slotsRef.current);
+    };
+    slotsFlushTimer.current = window.setTimeout(flush, 200);
+    if (slotsFlushMaxTimer.current === null) {
+      slotsFlushMaxTimer.current = window.setTimeout(flush, 2000);
     }
   };
   const flushLiveSlots = () => {
-    if (slotsFlushTimer.current !== null) {
-      window.clearTimeout(slotsFlushTimer.current);
-      slotsFlushTimer.current = null;
+    if (slotsFlushTimer.current !== null || slotsFlushMaxTimer.current !== null) {
+      clearSlotFlushTimers();
       setSlotsState(slotsRef.current);
     }
   };
-  useEffect(() => () => {
-    if (slotsFlushTimer.current !== null) {
-      window.clearTimeout(slotsFlushTimer.current);
-      slotsFlushTimer.current = null;
-    }
-  }, []);
+  useEffect(() => () => { clearSlotFlushTimers(); }, []);
   const inspectorShownRef = useRef(false);
   const checklistShownRef = useRef(false);
   const deformityShownRef = useRef(false);
@@ -511,6 +564,7 @@ export default function App() {
   const volumeAccess = useRef(new Map<string, number>());
   const accessClock = useRef(0);
   const requestedPins = useRef(new Set<string>());
+  const seededOpeningPreview = useRef<string | null>(null);
   const { gridRef, gridTall, attachGrid } = useViewportGrid();
   // Space: a quick menu where the pointer is (VEAcom Next): the left button's function, the measuring tools and colours.
   const [quick, setQuick] = useState<{ x: number; y: number } | null>(null);
@@ -661,7 +715,8 @@ export default function App() {
   // On a stack's reference image, MPR and 3D are the stack's (the image itself is one plane of nothing).
   const leadStack = activeSeries ? stackOfReference.get(activeSeries.id) : undefined, leadVolume = leadStack ? displayVolumes.get(leadStack.id) : undefined;
   const leadReconstructs = Boolean(leadStack && leadVolume?.series.canReconstruct && leadVolume.sourceFrameIndex === undefined && !leadVolume.series.sourceFramesOnly && !loadingIds.has(leadStack.id) && !loadErrors[leadStack.id]);
-  // A caliper ends with its checklist: when the checklist closes or the active pane leaves its study.
+  // A caliper ends with its checklist: when the checklist closes or the active pane leaves its study. The checklist
+  // itself ends one whose row it no longer shows (onMeasureEnd).
   const caliperStudy = activeSeries ? studyKey(activeSeries) : null;
   useEffect(() => { if (caliperRef.current && (!checklistShown || caliperRef.current.study !== caliperStudy)) stopCaliper(); }, [checklistShown, caliperStudy]);
   /** Where a pane is set up to show `plane` in the bone window, from the active pane showing `imageSeries`
@@ -794,7 +849,7 @@ export default function App() {
     mounted.current = true;
     return () => {
       mounted.current = false;
-      if (slotsFlushTimer.current !== null) { window.clearTimeout(slotsFlushTimer.current); slotsFlushTimer.current = null; }
+      clearSlotFlushTimers();
       frameCache.dispose();
       for (const request of frameRequests.current.values()) request.controller.abort();
     };
@@ -807,7 +862,11 @@ export default function App() {
     let disposed = false;
     const inspect = async () => {
       let info: RendererInfo;
-      try { info = sliceRenderer().info; }
+      try {
+        const renderer = sliceRenderer();
+        info = renderer.info;
+        if (window.veacom?.web) renderer.prewarmSourcePrograms();
+      }
       catch (error) { if (!disposed) { graphicsChecked.current = true; setGraphics(null); setGraphicsError(error); } return; }
       const pendingStatus = window.veacom?.getGraphicsStatus?.();
       const status = pendingStatus ? await pendingStatus.catch(() => undefined) : undefined;
@@ -1067,6 +1126,7 @@ export default function App() {
       volumeGenerations.current.set(id, (volumeGenerations.current.get(id) ?? 0) + 1);
       next.delete(id); fullyLoaded.current.delete(id); pending.current.delete(id);
       volumeAccess.current.delete(id); requestedPins.current.delete(id);
+      if (seededOpeningPreview.current === id) seededOpeningPreview.current = null;
     }
     const aligned = alignmentsRef.current;
     if (aligned.some(item => changed.has(item.fixedSeriesId) || changed.has(item.movingSeriesId))) changeAlignments(aligned);
@@ -1168,23 +1228,39 @@ export default function App() {
     const previewWanted = () => !load.complete && mounted.current && isCurrent() && !fullyLoaded.current.has(item.id);
     const startFull = async (): Promise<Volume> => {
       let volumePromise: Promise<Volume> | undefined;
+      let waitForPaint = false;
       if (!cached && item.dimensions[2] > 1) {
         // Fetch the opening slice before launching full-volume decode so parallel CPU decoding does not
-        // contend with the 3-ms first frame, then overlap full-volume decode with shader link and first paint.
+        // contend with the first frame. On desktop the separate native process overlaps full-volume decode
+        // with shader link and paint; in the browser, wait until the preview has painted so worker IO and
+        // CPU do not delay first paint.
         // Preview is best-effort; loadVolume below reports any real decode error to the pane.
         const preview = await frameCache.get(item, openingSlice(item)).catch(() => undefined);
-        volumePromise = loadVolume(item);
-        // Prevent unhandledrejection if loadVolume fails while preview compiles or paints; awaited below.
-        void volumePromise.catch(() => { /* Awaited below by startFull. */ });
+        if (!window.veacom?.web) {
+          volumePromise = loadVolume(item);
+          // Prevent unhandledrejection if loadVolume fails while preview compiles or paints; awaited below.
+          void volumePromise.catch(() => { /* Awaited below by startFull. */ });
+        }
         if (preview && previewWanted()) {
           await prepareSourceProgram(preview);
           if (previewWanted()) {
             storeVolume(preview);
-            await new Promise<void>(resolve => {
-              const timer = window.setTimeout(resolve, 32);
-              requestAnimationFrame(() => { window.clearTimeout(timer); resolve(); });
-            });
+            waitForPaint = true;
           }
+        }
+      } else if (seededOpeningPreview.current === item.id && cached?.sourceFrameIndex !== undefined && window.veacom?.web) {
+        // Opening preview was seeded before workspace mount; let its first canvas draw present before full decode.
+        seededOpeningPreview.current = null;
+        waitForPaint = true;
+      }
+      if (waitForPaint) {
+        if (window.veacom?.web) {
+          await waitForSeriesPaint(item.id);
+        } else {
+          await new Promise<void>(resolve => {
+            const timer = window.setTimeout(resolve, 32);
+            requestAnimationFrame(() => { window.clearTimeout(timer); resolve(); });
+          });
         }
       }
       const volume = await (volumePromise ?? loadVolume(item));
@@ -1423,8 +1499,22 @@ export default function App() {
         else if (first) assignSeries(activeIdRef.current, images[0]);
       }
     })();
-    return importPaths(paths).then(result => {
+    return importPaths(paths).then(async result => {
       earlyWatch.abort();
+      // When dropping into an empty browser workspace, decode the opening slice before committing the workspace
+      // state so Chromium paints the first image directly instead of rasterizing an empty loading shell first.
+      let openingPreview: Volume | undefined;
+      let openingSeriesId: string | undefined;
+      if (window.veacom?.web && seriesRef.current.length === 0 && early.size === 0 && result.series.length > 0) {
+        const { firstImage: previewFirst } = selectOpeningSeries(result.series, result.series);
+        if (previewFirst && previewFirst.dimensions[2] > 1) {
+          void prepareSourceProgram(previewFirst);
+          openingPreview = await frameCache.get(previewFirst, openingSlice(previewFirst)).catch(() => undefined);
+          if (openingPreview) await prepareSourceProgram(openingPreview);
+          if (!mounted.current) return [];
+          openingSeriesId = previewFirst.id;
+        }
+      }
       for (const item of result.series) { const picture = pictureFor(item); if (picture) adoptThumbnail(picture.id, item.id); }
       // A series published early that came out the same keeps its pane, its view and the volume already loading.
       const same = (item: Series) => early.has(item.id) && JSON.stringify(early.get(item.id)) === JSON.stringify(item);
@@ -1484,9 +1574,16 @@ export default function App() {
       // A study opens on a series, not on a stack's reference image (ui/referenceImages.ts): that one image does not page.
       // The stack may have been listed before this import, so the reference images are those of the whole session, as
       // in the series list; an import of nothing but a reference image opens that image's stack.
-      const stackOf = new Map([...referenceImages(session)].map(([stack, reference]) => [reference.id, known.get(stack)!]));
-      const firstImage = result.series.find(item => !item.segmentation && item.dimensions[2] > 0 && !stackOf.has(item.id))
-        ?? result.series.map(item => stackOf.get(item.id)).find(stack => stack !== undefined) ?? result.series.find(item => !item.segmentation);
+      const { firstImage, stackOf } = selectOpeningSeries(result.series, session);
+      if (openingPreview && firstImage && firstImage.id === openingSeriesId && seriesRef.current.length === 0 && !volumesRef.current.has(firstImage.id)) {
+        seededOpeningPreview.current = firstImage.id;
+        requestedPins.current.add(firstImage.id);
+        volumeAccess.current.set(firstImage.id, ++accessClock.current);
+        const next = new Map(volumesRef.current);
+        next.set(firstImage.id, openingPreview);
+        publishVolumes(next);
+        keepThumbnail(openingPreview);
+      }
       // The series opened early stays, unless the import read it differently; a study with an arrangement of its own (the
       // PET/CT screen) is laid out now that every series is known.
       const shownEarly = slotsRef.current.flatMap(slot => slot.seriesId && early.has(slot.seriesId) ? [slot.seriesId] : []);
@@ -2173,8 +2270,8 @@ export default function App() {
     if (refused) return { key, setUp, prompts: [t(refused)] };
     if (isProjection(volume.series, shown) || !onCaliperPlane(caliper.kind, scale(axes.v, -1), axes.normal)) return { key, setUp, prompts: [t(spec.plane === null ? 'caliper.needsSection' : spec.plane === 'coronal' ? 'caliper.needsCoronal' : 'caliper.needsSagittal')] };
     const name = caliperName(caliper.kind, locale), side = caliper.side === 'both' ? '' : t(caliper.side === 'right' ? 'caliper.right' : 'caliper.left');
-    // Without HU the points are not moved onto bone; the hint says so.
-    const noSnap = volume.series.valueUnit === 'HU' ? '' : ` · ${t('caliper.noSnap')}`;
+    // Without HU the points are not moved onto bone; the hint says so for calipers that snap.
+    const noSnap = volume.series.valueUnit === 'HU' || !spec.snap.some(Boolean) ? '' : ` · ${t('caliper.noSnap')}`;
     return { key, setUp, prompts: spec.prompts.map((prompt, index) => `${t(side ? 'caliper.hint' : 'caliper.hintMidline', { name, side, prompt: t(prompt), step: index + 1, count: spec.prompts.length })}${noSnap}`) };
   };
   const matchPriorLesion = (seriesId: string, id: string, priorLesionId: string | undefined) => {
@@ -2521,7 +2618,10 @@ export default function App() {
   const setResearch = (feature: ResearchFeature, on: boolean) => {
     setSettings(current => ({ ...current, research: withResearch(current.research, feature, on) }));
     if (on) say('research.cochleaOn', 'info');
-    else if (caliperRef.current && isCochleaItem(caliperRef.current.item)) stopCaliper();
+    else {
+      if (caliperRef.current && isCochleaItem(caliperRef.current.item)) stopCaliper();
+      setSlabThickness(current => slabThicknesses(false).includes(current) ? current : DEFAULT_SLAB_THICKNESS);
+    }
   };
   const keptNames = Object.entries(kept).flatMap(([id, variant]: [string, KeptVariant]) => {
     const name = BUILTIN_ARRANGEMENTS.find(item => item.id === id)?.name;
@@ -2678,7 +2778,7 @@ export default function App() {
   const copyImage = async (all: boolean) => {
     const element = all ? gridRef.current : gridRef.current?.querySelector<HTMLElement>('.viewport-cell.is-active');
     if (!element) return;
-    const picture = captureViewportCanvas(element, { hidePatientData: true });
+    const picture = captureCopyCanvas(element);
     const [capture, copy] = await Promise.allSettled([picture, copyCanvas(picture)]);
     if (capture.status === 'rejected' || copy.status === 'rejected') {
       usage.milestone('copy-image-done', 'error');
@@ -2813,7 +2913,7 @@ export default function App() {
     try {
       const reconstruction = !usesSourceFrames(activeVolume.series, view) && !isProjection(activeVolume.series, view) && !view.slab;
       const range = reconstruction ? await reconstructedWindow(activeVolume, view, automatic, current)
-        : activeVolume.series.sourceRevision ? await measureWindow(activeVolume.series, view, automatic)
+        : activeVolume.series.sourceRevision ? await measureWindow(activeVolume.series, view, automatic, activeVolume)
         : (automatic ? autoWindow : fullRangeWindow)(activeVolume, usesSourceFrames(activeVolume.series, view) ? view.slice : undefined);
       if (!range || !current()) return;
       if (automatic) autoWindows.current.set(id, `${Math.round(range.windowWidth)}/${Math.round(range.windowCenter)}`);
@@ -3451,7 +3551,7 @@ export default function App() {
           return volume && slot.seriesId ? noteAt(slot.seriesId, volume.series, renderedView(volume, slot.view), joinedFor(slot)) : null;
         }}
         onMeasure={(item, side, kind) => startCaliper({ kind, item, side, study: studyKey(activeSeries) })}
-        measuring={caliper && caliper.study === studyKey(activeSeries) ? caliper : null} measureBlocked={caliperBlocked}
+        measuring={caliper && caliper.study === studyKey(activeSeries) ? caliper : null} onMeasureEnd={stopCaliper} measureBlocked={caliperBlocked}
         paneShows={paneShows} onShow={showChecklistItem} showBlocked={showBlocked}
         onGoTo={note => { const item = seriesRef.current.find(value => value.id === note.seriesId); if (!item) return;
           if (activeSlot.seriesId !== note.seriesId) assignSeries(activeSlot.id, item);
@@ -3463,7 +3563,9 @@ export default function App() {
         const plan = deformityShown && activeVolume ? <Suspense fallback={null}><DeformityPanel volume={activeVolume} slice={activeDisplayView.slice} view={activeDisplayView}
           onClose={() => setChecklistOpen(false)} headingRef={focusChecklistHeading} history={historyCount} onUndo={redo => undo(redo)} hidePatientData={settings.hidePatientData}
           viewport={() => document.querySelector<HTMLElement>('.viewport-cell.is-active [data-testid="dicom-viewport"]')}
-          labelling={labelling.folder && labelling.seriesIds.includes(activeVolume.series.id) ? { sides: labelling.sides, suggestions: labelling.suggestions } : undefined}
+          labelling={labelling.folder && labelling.seriesIds.includes(activeVolume.series.id)
+            ? { sides: labelling.sides, suggestions: labelling.suggestions, ready: !labelling.busy && labelling.loaded?.index === labelling.index }
+            : undefined}
           onCalibrate={calibrateFilm} /></Suspense> : null;
         // While a folder is being labelled, its queue stays above the plan, also on a film the plan cannot open.
         if (labelling.folder) return <div className="assessment-overlay"><div className="label-queue-column"><Suspense fallback={null}>

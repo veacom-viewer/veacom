@@ -29,7 +29,7 @@ function noted(kind: 'cochleaA' | 'cochleaB', points: Vec3[], side: 'right' | 'l
   return { seriesId: 'ct', slice: 40, shown: '41/120', plane: 'coronal', mode: 'mpr', oblique: [20, -35], tilt: 40, caliper: caliperNote(`${kind}-${side}`, caliperTag, points, result) };
 }
 // A of 9.08 mm from the round window through the axis, B of 7.28 mm square to it through the axis.
-const A_POINTS = [at(-5.2, 0), at(3.88, 0)], B_POINTS = [at(-0.6, -3.9), at(-0.6, 3.38)];
+const A_POINTS: [Vec3, Vec3] = [at(-5.2, 0), at(3.88, 0)], B_POINTS: [Vec3, Vec3] = [at(-0.6, -3.9), at(-0.6, 3.38)];
 
 describe('research flag', () => {
   afterEach(restoreGlobals);
@@ -167,22 +167,29 @@ describe('A and B together', () => {
     assert.deepEqual(cochleaReading({ 'cochlea-a': notes['cochlea-a'] }, 'right'), { a: reading.a, why: 'measure' });
   });
 
-  it('give nothing when B is drawn on another plane', () => {
+  it('give nothing when B is drawn on another plane or another series', () => {
     const tilted: Vec3 = [NORMAL[0] + 0.1, NORMAL[1], NORMAL[2]];
     assert.deepEqual(pairCochlea({ points: A_POINTS, normal: NORMAL }, { points: B_POINTS, normal: tilted }), { unavailable: 'plane' });
-    const offPlane = B_POINTS.map(([x, y, z]) => [x + NORMAL[0] * (SAME_PLANE_MM + 0.1), y + NORMAL[1] * (SAME_PLANE_MM + 0.1), z + NORMAL[2] * (SAME_PLANE_MM + 0.1)] as Vec3);
+    const shift = ([x, y, z]: Vec3): Vec3 => [x + NORMAL[0] * (SAME_PLANE_MM + 0.1), y + NORMAL[1] * (SAME_PLANE_MM + 0.1), z + NORMAL[2] * (SAME_PLANE_MM + 0.1)];
+    const offPlane: [Vec3, Vec3] = [shift(B_POINTS[0]), shift(B_POINTS[1])];
     assert.deepEqual(pairCochlea({ points: A_POINTS, normal: NORMAL }, { points: offPlane, normal: NORMAL }), { unavailable: 'plane' });
     const notes: Notes = { 'cochlea-a': { right: noted('cochleaA', A_POINTS) }, 'cochlea-b': { right: noted('cochleaB', offPlane) } };
     assert.equal(cochleaReading(notes, 'right').why, 'plane');
     assert.equal(cochleaReading(notes, 'right').estimate, undefined);
+    const otherSeries: Notes = {
+      'cochlea-a': { right: noted('cochleaA', A_POINTS) },
+      'cochlea-b': { right: { ...noted('cochleaB', B_POINTS), seriesId: 'ct-other' } },
+    };
+    assert.equal(cochleaReading(otherSeries, 'right').why, 'plane');
+    assert.equal(cochleaReading(otherSeries, 'right').estimate, undefined);
   });
 
   it('say when B is not square to A, or the two do not cross', () => {
-    const slanted = [at(-3, -3.6), at(1.8, 3.6)];
+    const slanted: [Vec3, Vec3] = [at(-3, -3.6), at(1.8, 3.6)];
     const pair = pairCochlea({ points: A_POINTS, normal: NORMAL }, { points: slanted, normal: NORMAL });
     assert.ok(!('unavailable' in pair) && pair.angle < 80);
     assert.deepEqual(pair.cautions, ['square']);
-    const beside = [at(5, -3.9), at(5, 3.38)];
+    const beside: [Vec3, Vec3] = [at(5, -3.9), at(5, 3.38)];
     const apart = pairCochlea({ points: A_POINTS, normal: NORMAL }, { points: beside, normal: NORMAL });
     assert.ok(!('unavailable' in apart));
     assert.deepEqual(apart.cautions, ['cross'], 'B beyond A’s end does not cross it.');

@@ -154,24 +154,26 @@ describe('the model in the page', () => {
   });
 
   it('checks the graphs against their hashes, and keeps them for the session once checked', async () => {
-    const a = graph(64), b = graph(96), original = structuredClone(manifest.files);
-    Object.assign(manifest.files.stageA, a.entry); Object.assign(manifest.files.stageB, b.entry);
+    const a = graph(64), b = graph(96), p = graph(80), original = structuredClone(manifest.files);
+    Object.assign(manifest.files.stageA, a.entry); Object.assign(manifest.files.stageB, b.entry); Object.assign(manifest.files.poseV3, p.entry);
     try {
-      let served = { stageA: Buffer.alloc(64), stageB: b.bytes };
-      const fetchPart = mock.fn(async (part: 'stageA' | 'stageB', onProgress?: (received: number) => void) => {
+      let served = { stageA: Buffer.alloc(64), stageB: b.bytes, poseV3: p.bytes };
+      const fetchPart = mock.fn(async (part: 'stageA' | 'stageB' | 'poseV3', onProgress?: (received: number) => void) => {
         onProgress?.(served[part].length);
         return new Uint8Array(served[part]).buffer;
       });
       stubGlobal('window', { veacom: { landmarkModel: fetchPart } });
       const progress: number[] = [];
       await assert.rejects(loadModel(received => progress.push(received)), /checksum/);
-      assert.equal(progress.at(-1), 64 + 96);
-      served = { stageA: a.bytes, stageB: b.bytes };
+      assert.equal(progress.at(-1), 64 + 96 + 80);
+      served = { stageA: a.bytes, stageB: b.bytes, poseV3: p.bytes };
       const loaded = await loadModel(() => {});
       assert.deepEqual(Buffer.from(loaded.stageA), a.bytes);
+      assert.ok(loaded.poseV3);
+      assert.deepEqual(Buffer.from(loaded.poseV3), p.bytes);
       await loadModel(() => {});
-      assert.equal(fetchPart.mock.callCount(), 4, 'Checked once, the graphs are not asked for again.');
-    } finally { Object.assign(manifest.files.stageA, original.stageA); Object.assign(manifest.files.stageB, original.stageB); }
+      assert.equal(fetchPart.mock.callCount(), 6, 'Checked once, the graphs are not asked for again.');
+    } finally { Object.assign(manifest.files.stageA, original.stageA); Object.assign(manifest.files.stageB, original.stageB); Object.assign(manifest.files.poseV3, original.poseV3); }
   });
 
   it('runs in a Worker that gets the graphs once, and stops it when cancelled', async () => {

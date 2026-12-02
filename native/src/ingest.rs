@@ -1979,9 +1979,12 @@ fn read_frames_budget(
     };
     budget.reserve_index(1, source.retained_bytes())?;
     budget.reserve_header(input.frames, input.metadata_bytes)?;
-    let obj = OpenFileOptions::new()
-        .read_until(Tag(0x7fe0, 0x0008))
-        .from_reader(header)?;
+    let obj = match input.fast_object {
+        Some(obj) => obj,
+        None => OpenFileOptions::new()
+            .read_until(Tag(0x7fe0, 0x0008))
+            .from_reader(header)?,
+    };
     if let Some(reference) = reference {
         ensure!(
             text(&obj, Tag(0x0008, 0x0016)) == reference.class
@@ -2604,8 +2607,9 @@ fn read_frames_budget(
             segmentation: segmentation.clone(),
             metadata,
         };
-        let retained = crate::import_budget::serialized_size(&info)?
-            .checked_add(crate::import_budget::serialized_size(&frame.metadata)?)
+        let retained = info
+            .estimated_serialized_bytes()
+            .checked_add(frame.metadata.estimated_serialized_bytes())
             .and_then(|n| n.checked_mul(2))
             .and_then(|n| {
                 n.checked_add(

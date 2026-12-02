@@ -14,11 +14,11 @@ export interface CochleaReading {
   estimate?: CochleaEstimate;
 }
 
-/** A side's measurement on a cochlea row: its size and line, or nothing when unmeasured or unavailable. */
+/** A side's measurement on a cochlea row: its series, size and line, or nothing when unmeasured or unavailable. */
 function measured(note: SliceNote | undefined) {
   const caliper = note?.caliper, result = caliper?.result;
-  return caliper && result && 'reading' in result && result.reading.kind === 'cochlea' && caliper.points.length === 2
-    ? { size: result.reading.size, line: { points: caliper.points, normal: caliper.normal } } : null;
+  return note && caliper && result && 'reading' in result && result.reading.kind === 'cochlea' && caliper.points.length === 2
+    ? { seriesId: note.seriesId, size: result.reading.size, line: { points: [caliper.points[0], caliper.points[1]] as const, normal: caliper.normal } } : null;
 }
 
 /** The cochlea reading of one side from the checklist's notes. */
@@ -26,6 +26,8 @@ export function cochleaReading(notes: Notes, side: 'right' | 'left'): CochleaRea
   const a = measured(notes['cochlea-a']?.[side]), b = measured(notes['cochlea-b']?.[side]);
   const sizes = { ...(a ? { a: a.size } : {}), ...(b ? { b: b.size } : {}) };
   if (!a || !b) return { ...sizes, why: 'measure' };
+  // Separate acquisitions can have distinct patient coordinate spaces, so A and B must come from the same series.
+  if (a.seriesId !== b.seriesId) return { ...sizes, why: 'plane' };
   const pair = pairCochlea(a.line, b.line);
   if ('unavailable' in pair) return { ...sizes, why: 'plane' };
   const estimate = cochleaEstimate(a.size, b.size);

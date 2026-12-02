@@ -23,7 +23,7 @@ export function CochleaReadout({ notes, study }: { notes: Notes; study: string }
     if (!reading.estimate) return <td key={side} data-side={side} className="is-empty">{reading.why === 'plane' || reading.why === 'size' ? t('caliper.unavailable') : '–'}</td>;
     const shown = value(reading.estimate);
     return <td key={side} data-side={side} className={shown.estimate ? undefined : 'is-caution'}>
-      {shown.estimate && <span className="cochlea-estimate" data-tooltip={t('cochlea.estimated')} aria-label={t('cochlea.estimated')}>≈</span>}{shown.text}</td>;
+      {shown.estimate && <span className="cochlea-estimate" role="img" data-tooltip={t('cochlea.estimated')} aria-label={t('cochlea.estimated')}>≈</span>}{shown.text}</td>;
   };
   const length = (mm: number) => ({ text: `${one(mm)} mm`, estimate: true });
   const reach = (value: Reach) => 'unavailable' in value ? { text: t('caliper.unavailable'), estimate: false }
@@ -68,5 +68,3 @@ export function CochleaReadout({ notes, study }: { notes: Notes; study: string }
     </WarningBox>}
   </div>;
 }
-
-export default CochleaReadout;

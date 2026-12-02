@@ -60,11 +60,16 @@ pub struct RawPixelData {
     pub word_vr: bool,
 }
 
+const MAX_FAST_ELEMENT_BYTES: u64 = 4096;
+
 #[derive(Debug)]
 pub struct InputInfo {
     pub frames: usize,
     pub metadata_bytes: usize,
     pub raw_pixels: Option<RawPixelData>,
+    /// Pre-parsed top-level header object collected during the guard scan when the file has no sequences,
+    /// non-default character set, or oversized header tags, eliminating a second pass through `OpenFileOptions`.
+    pub fast_object: Option<dicom_object::DefaultDicomObject>,
 }
 
 trait ReadSeek: Read + Seek {}
@@ -247,10 +252,40 @@ fn meta_header(reader: &mut impl Read) -> Result<(Tag, u32)> {
     Ok((tag, length))
 }
 
-fn file_meta(reader: &mut (impl Read + Seek), file_length: u64) -> Result<(String, u64)> {
+struct ParsedMeta {
+    syntax: String,
+    data_start: u64,
+    table: Option<dicom_object::FileMetaTable>,
+}
+
+fn read_meta_ascii(reader: &mut impl Read, length: u32) -> Result<Option<String>> {
+    let mut bytes = vec![0; length as usize];
+    reader.read_exact(&mut bytes)?;
+    Ok(bytes
+        .is_ascii()
+        .then(|| String::from_utf8(bytes).expect("ASCII bytes are valid UTF-8")))
+}
+
+fn read_meta_uid(reader: &mut impl Read, length: u32) -> Result<Option<String>> {
+    let mut bytes = vec![0; length as usize];
+    reader.read_exact(&mut bytes)?;
+    // Matches dicom-object 0.10.1 FileMetaTable::read_from (read_str_body): returning None falls
+    // back to OpenFileOptions so invalid UIDs are rejected identically on both paths.
+    Ok(bytes
+        .iter()
+        .all(|&b| b == b'.' || b.is_ascii_digit() || b == 0 || b.is_ascii_whitespace())
+        .then(|| String::from_utf8(bytes).expect("UID bytes are valid ASCII")))
+}
+
+fn file_meta(
+    reader: &mut (impl Read + Seek),
+    file_length: u64,
+    build_table: bool,
+) -> Result<ParsedMeta> {
     let mut magic = [0; 4];
     reader.read_exact(&mut magic)?;
-    if magic != *b"DICM" {
+    let has_preamble = magic != *b"DICM";
+    if has_preamble {
         reader.seek(SeekFrom::Start(128))?;
         reader.read_exact(&mut magic)?;
     }
@@ -276,6 +311,13 @@ fn file_meta(reader: &mut (impl Read + Seek), file_length: u64) -> Result<(Strin
         .context("File meta length overflow")?;
     ensure!(end <= file_length, "File meta extends beyond the file");
     let mut syntax = None;
+    let mut meta_valid = build_table && has_preamble;
+    let mut version: Option<[u8; 2]> = None;
+    let mut sop_class: Option<String> = None;
+    let mut sop_instance: Option<String> = None;
+    let mut impl_class: Option<String> = None;
+    let mut impl_version: Option<String> = None;
+    let mut source_aet: Option<String> = None;
     while reader.stream_position()? < end {
         let (tag, length) = meta_header(reader)?;
         let next = reader
@@ -299,16 +341,73 @@ fn file_meta(reader: &mut (impl Read + Seek), file_length: u64) -> Result<(Strin
                 "Invalid transfer syntax UID"
             );
             syntax = Some(value.to_owned());
+        } else if meta_valid && tag == Tag(2, 0x01) && length == 2 && version.is_none() {
+            let mut value = [0u8; 2];
+            reader.read_exact(&mut value)?;
+            version = Some(value);
+        } else if meta_valid && tag == Tag(2, 0x02) && length <= 64 && sop_class.is_none() {
+            match read_meta_uid(reader, length)? {
+                Some(value) => sop_class = Some(value),
+                None => meta_valid = false,
+            }
+        } else if meta_valid && tag == Tag(2, 0x03) && length <= 64 && sop_instance.is_none() {
+            match read_meta_uid(reader, length)? {
+                Some(value) => sop_instance = Some(value),
+                None => meta_valid = false,
+            }
+        } else if meta_valid && tag == Tag(2, 0x12) && length <= 64 && impl_class.is_none() {
+            match read_meta_uid(reader, length)? {
+                Some(value) => impl_class = Some(value),
+                None => meta_valid = false,
+            }
+        } else if meta_valid && tag == Tag(2, 0x13) && length <= 16 && impl_version.is_none() {
+            match read_meta_ascii(reader, length)? {
+                Some(value) => impl_version = Some(value),
+                None => meta_valid = false,
+            }
+        } else if meta_valid && tag == Tag(2, 0x16) && length <= 16 && source_aet.is_none() {
+            match read_meta_ascii(reader, length)? {
+                Some(value) => source_aet = Some(value),
+                None => meta_valid = false,
+            }
         } else {
+            meta_valid = false;
             reader.seek(SeekFrom::Start(next))?;
         }
     }
+    let syntax = syntax.context("Missing transfer syntax UID")?;
+    let data_start = reader.stream_position()?;
+    let table = if meta_valid && data_start == end {
+        let mut builder = dicom_object::FileMetaTableBuilder::new().transfer_syntax(&syntax);
+        if let Some(value) = version {
+            builder = builder.information_version(value);
+        }
+        if let Some(value) = sop_class {
+            builder = builder.media_storage_sop_class_uid(value);
+        }
+        if let Some(value) = sop_instance {
+            builder = builder.media_storage_sop_instance_uid(value);
+        }
+        if let Some(value) = impl_class {
+            builder = builder.implementation_class_uid(value);
+        }
+        if let Some(value) = impl_version {
+            builder = builder.implementation_version_name(value);
+        }
+        if let Some(value) = source_aet {
+            builder = builder.source_application_entity_title(value);
+        }
+        builder.build().ok()
+    } else {
+        None
+    };
     // dicom-object consumes complete elements until the declared group length
     // is reached, including a final element that overshoots an incorrect length.
-    Ok((
-        syntax.context("Missing transfer syntax UID")?,
-        reader.stream_position()?,
-    ))
+    Ok(ParsedMeta {
+        syntax,
+        data_start,
+        table,
+    })
 }
 
 #[derive(Default)]
@@ -484,10 +583,18 @@ pub fn open_metadata_checked(path: &Path) -> Result<(InputInfo, File)> {
     open_with_mode(path, ScanMode::Metadata)
 }
 
+fn fast_object_tag(tag: Tag) -> bool {
+    if tag >= Tag(0x7fe0, 0x0000) {
+        return false;
+    }
+    // Public tags (even group) plus the private groups read during ingest (GE PET/MR, Siemens MR, Philips MR/PET).
+    tag.0.is_multiple_of(2) || matches!(tag.0, 0x0009 | 0x0019 | 0x0043 | 0x2001 | 0x7053)
+}
+
 fn open_with_mode(path: &Path, mode: ScanMode) -> Result<(InputInfo, File)> {
     let mut file = File::open(path)?;
     let before = file.metadata()?;
-    let info = inspect_stream(file.try_clone()?, before.len(), mode)?;
+    let info = inspect_stream(file.try_clone()?, before.len(), mode, false)?;
     let after = file.metadata()?;
     ensure!(
         before.len() == after.len() && before.modified().ok() == after.modified().ok(),
@@ -498,24 +605,44 @@ fn open_with_mode(path: &Path, mode: ScanMode) -> Result<(InputInfo, File)> {
 }
 
 pub fn inspect_reader(reader: impl Read + Seek + 'static, len: u64) -> Result<InputInfo> {
-    inspect_stream(reader, len, ScanMode::Complete)
+    inspect_stream(reader, len, ScanMode::Complete, false)
+}
+
+pub fn inspect_reader_with_object(
+    reader: impl Read + Seek + 'static,
+    len: u64,
+) -> Result<InputInfo> {
+    inspect_stream(reader, len, ScanMode::Complete, true)
 }
 
 fn inspect_stream(
     file: impl Read + Seek + 'static,
     file_length: u64,
     mode: ScanMode,
+    collect_fast: bool,
 ) -> Result<InputInfo> {
     ensure!(
         file_length <= MAX_FILE_SIZE,
         coded!("file.tooLarge", "DICOM source exceeds the input size limit")
     );
     let mut reader = BufReader::new(file);
-    let (uid, data_start) = file_meta(&mut reader, file_length)?;
+    let meta = file_meta(
+        &mut reader,
+        file_length,
+        collect_fast && mode == ScanMode::Complete,
+    )?;
+    let uid = meta.syntax;
+    let data_start = meta.data_start;
     let syntax = TransferSyntaxRegistry
         .get(&uid)
         .context("Unknown DICOM transfer syntax")?;
     let native_uncompressed = matches!(syntax.codec(), Codec::None);
+    let mut fast_elements: Option<Vec<dicom_object::mem::InMemElement>> = (collect_fast
+        && mode == ScanMode::Complete
+        && meta.table.is_some()
+        && !matches!(syntax.codec(), Codec::Dataset(_)))
+    .then(|| Vec::with_capacity(64));
+    let mut past_cutoff = false;
     let source = match syntax.codec() {
         Codec::Dataset(Some(adapter)) => Source::Compressed(adapter.adapt_reader(Box::new(reader))),
         Codec::Dataset(None) => bail!("Unsupported encoded DICOM dataset"),
@@ -569,6 +696,13 @@ fn inspect_stream(
         match token {
             LazyDataToken::ElementHeader(header) => {
                 count += 1;
+                if containers.is_empty() {
+                    if header.tag >= Tag(0x7fe0, 0x0008) {
+                        past_cutoff = true;
+                    } else if header.tag >= Tag(0x7fe0, 0x0000) {
+                        fast_elements = None;
+                    }
+                }
                 if containers.is_empty() && matches!(header.tag, PIXEL | FLOAT_PIXEL | DOUBLE_PIXEL)
                 {
                     ensure!(
@@ -625,12 +759,20 @@ fn inspect_stream(
                     !matches!(tag, PIXEL | FLOAT_PIXEL | DOUBLE_PIXEL),
                     "Malformed pixel data sequence"
                 );
+                if containers.is_empty() && !past_cutoff {
+                    if tag >= Tag(0x7fe0, 0x0008) {
+                        past_cutoff = true;
+                    } else {
+                        fast_elements = None;
+                    }
+                }
                 count += 1;
                 containers.push(Container::Sequence { pixel: false });
             }
             LazyDataToken::PixelSequenceStart => {
                 count += 1;
                 if containers.is_empty() {
+                    past_cutoff = true;
                     ensure!(!pixel_seen, "Duplicate encapsulated PixelData");
                     pixel_seen = true;
                     let (offsets, lengths) = match (
@@ -845,7 +987,57 @@ fn inspect_stream(
                         position.get() - before == length,
                         "Truncated image attribute"
                     );
+                    if !past_cutoff && let Some(elements) = fast_elements.as_mut() {
+                        elements.push(dicom_core::DataElement::new_with_len(
+                            header.tag,
+                            header.vr,
+                            header.len,
+                            dicom_core::value::Value::Primitive(value.clone()),
+                        ));
+                    }
                     dimensions.record(header.tag, value)?;
+                    if dimensions.frames.unwrap_or(1) > 1 {
+                        fast_elements = None;
+                    }
+                } else if containers.is_empty()
+                    && !past_cutoff
+                    && fast_elements.is_some()
+                    && fast_object_tag(header.tag)
+                {
+                    if length > MAX_FAST_ELEMENT_BYTES {
+                        fast_elements = None;
+                        decoder.seek(
+                            position
+                                .get()
+                                .checked_add(length)
+                                .context("Value offset overflow")?,
+                        )?;
+                    } else {
+                        let value = decoder.read_value_preserved(&header)?;
+                        ensure!(
+                            position.get() - before == length,
+                            "Truncated DICOM attribute"
+                        );
+                        if header.tag == Tag(0x0008, 0x0005) {
+                            let is_default_charset = value.strings().ok().is_some_and(|values| {
+                                values.iter().all(|entry| {
+                                    let trimmed = entry.trim_matches([' ', '\0']);
+                                    trimmed.is_empty() || trimmed == "ISO_IR 6"
+                                })
+                            });
+                            if !is_default_charset {
+                                fast_elements = None;
+                            }
+                        }
+                        if let Some(elements) = fast_elements.as_mut() {
+                            elements.push(dicom_core::DataElement::new_with_len(
+                                header.tag,
+                                header.vr,
+                                header.len,
+                                dicom_core::value::Value::Primitive(value),
+                            ));
+                        }
+                    }
                 } else {
                     if mode == ScanMode::Complete
                         && native_uncompressed
@@ -960,10 +1152,19 @@ fn inspect_stream(
         extended_offsets.is_none() && extended_lengths.is_none(),
         "Extended Offset Table requires paired arrays and encapsulated PixelData"
     );
+    let frames = dimensions.frames.unwrap_or(1) as usize;
+    let fast_object = if frames == 1
+        && let (Some(table), Some(elements)) = (meta.table, fast_elements)
+    {
+        Some(dicom_object::InMemDicomObject::from_element_iter(elements).with_exact_meta(table))
+    } else {
+        None
+    };
     Ok(InputInfo {
-        frames: dimensions.frames.unwrap_or(1) as usize,
+        frames,
         metadata_bytes: metadata as usize,
         raw_pixels,
+        fast_object,
     })
 }
 
@@ -1519,5 +1720,155 @@ mod tests {
             "{} reads of a file of {length} bytes",
             reads.get()
         );
+    }
+
+    #[test]
+    fn fast_object_matches_open_file_options_and_falls_back_when_required() {
+        let mut dataset = Vec::new();
+        dataset.extend(element(
+            Tag(0x0008, 0x0016),
+            b"UI",
+            b"1.2.840.10008.5.1.4.1.1.2\0",
+        ));
+        dataset.extend(element(Tag(0x0008, 0x0018), b"UI", b"1.2.3.4.5.6 "));
+        dataset.extend(element(Tag(0x0008, 0x0060), b"CS", b"CT"));
+        dataset.extend(element(Tag(0x0009, 0x0010), b"LO", b"GEMS_PETD_01"));
+        dataset.extend(element(Tag(0x0009, 0x100d), b"DT", b"20250101120000"));
+        dataset.extend(element(Tag(0x0010, 0x0010), b"PN", b"SYNTH^TEST"));
+        dataset.extend(element(Tag(0x0011, 0x1010), b"OB", &[0u8; 64]));
+        dataset.extend(element(Tag(0x0019, 0x100c), b"IS", b"1000"));
+        dataset.extend(element(Tag(0x0028, 0x1050), b"DS", b"40"));
+        dataset.extend(element(Tag(0x0028, 0x1051), b"DS", b"400 "));
+        dataset.extend(image("1", &[1, 0]));
+        let bytes = file_bytes(&dataset, false, true);
+
+        let info = inspect_reader_with_object(io::Cursor::new(bytes.clone()), bytes.len() as u64)
+            .expect("single-pass parse");
+        let fast = info
+            .fast_object
+            .expect("single-frame standard CT builds fast_object");
+        let slow = dicom_object::OpenFileOptions::new()
+            .read_until(Tag(0x7fe0, 0x0008))
+            .from_reader(io::Cursor::new(bytes))
+            .expect("OpenFileOptions parse");
+
+        assert_eq!(fast.meta().transfer_syntax(), slow.meta().transfer_syntax());
+        assert_eq!(
+            fast.meta().media_storage_sop_class_uid(),
+            slow.meta().media_storage_sop_class_uid()
+        );
+        for tag in [
+            Tag(0x0008, 0x0016),
+            Tag(0x0008, 0x0018),
+            Tag(0x0008, 0x0060),
+            Tag(0x0009, 0x0010),
+            Tag(0x0009, 0x100d),
+            Tag(0x0010, 0x0010),
+            Tag(0x0019, 0x100c),
+            Tag(0x0028, 0x0010),
+            Tag(0x0028, 0x0011),
+            Tag(0x0028, 0x1050),
+            Tag(0x0028, 0x1051),
+        ] {
+            assert_eq!(
+                fast.get(tag).map(|e| e.value()),
+                slow.get(tag).map(|e| e.value()),
+                "mismatch on {tag}"
+            );
+        }
+        // Unrelated private group 0x0011 is skipped rather than materialized.
+        assert!(fast.get(Tag(0x0011, 0x1010)).is_none());
+
+        // Non-default SpecificCharacterSet falls back to OpenFileOptions.
+        let mut utf8_dataset = element(Tag(0x0008, 0x0005), b"CS", b"ISO_IR 192");
+        utf8_dataset.extend(element(
+            Tag(0x0010, 0x0010),
+            b"PN",
+            "G\u{00f6}r\u{00fc}nt\u{00fc}".as_bytes(),
+        ));
+        utf8_dataset.extend(image("1", &[1, 0]));
+        let utf8_bytes = file_bytes(&utf8_dataset, false, true);
+        let utf8_info = inspect_reader_with_object(
+            io::Cursor::new(utf8_bytes.clone()),
+            utf8_bytes.len() as u64,
+        )
+        .unwrap();
+        assert!(utf8_info.fast_object.is_none());
+
+        // Header sequences fall back to OpenFileOptions.
+        let mut seq_dataset = header(Tag(0x0008, 0x1115), b"SQ", 0);
+        seq_dataset.extend(image("1", &[1, 0]));
+        let seq_bytes = file_bytes(&seq_dataset, false, true);
+        let seq_info =
+            inspect_reader_with_object(io::Cursor::new(seq_bytes.clone()), seq_bytes.len() as u64)
+                .unwrap();
+        assert!(seq_info.fast_object.is_none());
+
+        // Oversized top-level public tags fall back to OpenFileOptions.
+        let mut big_dataset = element(Tag(0x0008, 0x103e), b"LO", &vec![b'A'; 5000]);
+        big_dataset.extend(image("1", &[1, 0]));
+        let big_bytes = file_bytes(&big_dataset, false, true);
+        let big_info =
+            inspect_reader_with_object(io::Cursor::new(big_bytes.clone()), big_bytes.len() as u64)
+                .unwrap();
+        assert!(big_info.fast_object.is_none());
+
+        // Multi-frame objects fall back to OpenFileOptions.
+        let multi_dataset = image("2", &[1, 0, 2, 0]);
+        let multi_bytes = file_bytes(&multi_dataset, false, true);
+        let multi_info = inspect_reader_with_object(
+            io::Cursor::new(multi_bytes.clone()),
+            multi_bytes.len() as u64,
+        )
+        .unwrap();
+        assert!(multi_info.fast_object.is_none());
+
+        // Invalid UID characters in (0002,0002), (0002,0003), or (0002,0012) must fall back to
+        // OpenFileOptions so single-frame CT files are rejected identically to files with sequences.
+        for bad_tag in [Tag(2, 2), Tag(2, 3), Tag(2, 0x12)] {
+            let mut meta = element(Tag(2, 1), b"OB", &[0, 1]);
+            for (tag, value) in [
+                (Tag(2, 2), "1.2.840.10008.5.1.4.1.1.2"),
+                (Tag(2, 3), "2.25.42"),
+                (Tag(2, 0x10), "1.2.840.10008.1.2.1"),
+                (Tag(2, 0x12), "2.25.43"),
+            ] {
+                let raw = if tag == bad_tag {
+                    "1.2.3.4.5.A1"
+                } else {
+                    value
+                };
+                let mut padded = raw.as_bytes().to_vec();
+                if padded.len() % 2 != 0 {
+                    padded.push(0);
+                }
+                meta.extend(element(tag, b"UI", &padded));
+            }
+            let mut bad_bytes = vec![0; 128];
+            bad_bytes.extend(b"DICM");
+            bad_bytes.extend(element(
+                Tag(2, 0),
+                b"UL",
+                &(meta.len() as u32).to_le_bytes(),
+            ));
+            bad_bytes.extend(meta);
+            bad_bytes.extend(image("1", &[1, 0]));
+            let bad_info = inspect_reader_with_object(
+                io::Cursor::new(bad_bytes.clone()),
+                bad_bytes.len() as u64,
+            )
+            .unwrap();
+            assert!(
+                bad_info.fast_object.is_none(),
+                "invalid UID in {bad_tag} must not build fast_object"
+            );
+            assert!(
+                dicom_object::OpenFileOptions::new()
+                    .read_until(Tag(0x7fe0, 0x0008))
+                    .from_reader(io::Cursor::new(bad_bytes))
+                    .is_err(),
+                "OpenFileOptions must reject invalid UID in {bad_tag}"
+            );
+        }
     }
 }

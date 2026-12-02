@@ -61,10 +61,35 @@ export function LabelQueue({ volume, slice, planOpen, longLeg, hidePatientData, 
         deformity.change(key, current => ({ ...current, plans: result.plans, active: result.plans[result.active].id, marker: result.marker, patientRight: result.patientRight }), false);
         onCalibrate(series.id, key, result.calibration);
       }
-      labelQueue.loaded(index);
+      labelQueue.loaded(index, undefined, { openedAt: result.openedAt, activeSeconds: result.activeSeconds });
     }, (error: unknown) => { if (current()) labelQueue.loaded(index, errorMessage(error)); }).finally(() => { if (parsing.current === reading) parsing.current = null; });
   });
   useEffect(() => { load(); }, [folder, volume, slice, queue.busy, queue.index, queue.loaded, queue.seriesIds]);
+  // Per-film activity timing (docs/deformity-labels.md): pointer or key events on the pane or panel count towards
+  // activeSeconds (idle gaps longer than 60 s excluded). Nothing leaves the computer; written only in the plan file.
+  const folderOpen = Boolean(folder);
+  useEffect(() => {
+    if (!folderOpen) return;
+    const inWorkArea = (target: EventTarget | null) => target instanceof Element && Boolean(target.closest('.viewport-cell, .label-queue-column, .deformity-panel'));
+    const onPointer = (event: Event) => { if (inWorkArea(event.target)) labelQueue.recordActivity(); };
+    const onKey = (event: Event) => {
+      if (inWorkArea(event.target) || event.target === document.body || event.target === document.documentElement) labelQueue.recordActivity();
+    };
+    const onVisibility = () => { if (document.hidden) labelQueue.pauseTiming(); };
+    const passiveCapture = { capture: true, passive: true } as const;
+    window.addEventListener('pointerdown', onPointer, passiveCapture);
+    window.addEventListener('pointermove', onPointer, passiveCapture);
+    window.addEventListener('wheel', onPointer, passiveCapture);
+    window.addEventListener('keydown', onKey, true);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pointerdown', onPointer, passiveCapture);
+      window.removeEventListener('pointermove', onPointer, passiveCapture);
+      window.removeEventListener('wheel', onPointer, passiveCapture);
+      window.removeEventListener('keydown', onKey, true);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [folderOpen]);
   // What was last done can name a file: hiding patient data takes it away.
   useEffect(() => { if (hidePatientData) labelQueue.say(null); }, [hidePatientData]);
   // Save and next disables itself while the next film opens: focus comes back to it once that film's plan file is read,
@@ -92,21 +117,32 @@ export function LabelQueue({ volume, slice, planOpen, longLeg, hidePatientData, 
     const bridge = window.veacom?.labelFolder;
     if (why || !volume || !bridge) return;
     const series = volume.series, frameIndex = Math.round(slice), key = filmKey(series, frameIndex), film = deformity.get().films[key];
-    if (!film || !labelQueue.begin()) return;
+    if (!film) return;
+    labelQueue.recordActivity();
+    if (!labelQueue.begin()) return;
+    const timing = labelQueue.timingFor(index);
     // A run stopped, or another folder chosen, meanwhile: its queue is left alone.
     const same = () => labelQueue.get().folder?.token === folder.token;
     refocus.current = true;
     try {
-      const text = JSON.stringify(await planFile(film, sourceFrameSeries(series, frameIndex)), null, 2);
+      const text = JSON.stringify(await planFile(film, sourceFrameSeries(series, frameIndex), new Date(), timing), null, 2);
       const name = named(await bridge.write(folder.token, index, text), 'label.planFile');
       if (!same()) return;
       labelQueue.saved(index, text);
       // Planned further while it was written: the film stays, so the next press saves what is on it.
-      if (deformity.get().films[key] !== film) { labelQueue.end(t('label.changedWhileSaved', { file: name })); return; }
+      if (deformity.get().films[key] !== film) {
+        labelQueue.end(t('label.changedWhileSaved', { file: name }));
+        labelQueue.resumeTiming(index);
+        return;
+      }
       labelQueue.end(t(index + 1 >= total ? 'label.lastSaved' : folder.writes === 'download' ? 'label.downloaded' : 'label.saved', { file: name }));
+      if (index + 1 >= total) labelQueue.resumeTiming(index);
     } catch (error) {
       // Not written: the plan stays on the film, and the reader stays on it.
-      if (same()) labelQueue.end(t('label.failed', { reason: errorMessage(error) }));
+      if (same()) {
+        labelQueue.end(t('label.failed', { reason: errorMessage(error) }));
+        labelQueue.resumeTiming(index);
+      }
       return;
     }
     if (index + 1 < total) onGo(index + 1);
@@ -131,7 +167,7 @@ export function LabelQueue({ volume, slice, planOpen, longLeg, hidePatientData, 
       {t('label.progress', { number: index + 1, total, saved: withPlan })} · {stateText(planState(folder.films[index]))}</p>
     <div className="label-queue-settings">
       <span id="label-suggestions">{t('label.suggestions')}</span>
-      <div className="deformity-segments" role="radiogroup" aria-labelledby="label-suggestions">{([true, false] as const).map(on =>
+      <div className="deformity-segments" role="radiogroup" aria-labelledby="label-suggestions" data-tooltip={t('label.suggestionsHint')}>{([true, false] as const).map(on =>
         <button key={String(on)} type="button" role="radio" aria-checked={queue.suggestions === on} className="secondary-button compact" data-action="label-suggestions"
           onClick={() => labelQueue.setSuggestions(on)}>{t(on ? 'label.on' : 'label.off')}</button>)}</div>
       <span id="label-legs">{t('label.legs')}</span>

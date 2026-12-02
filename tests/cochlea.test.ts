@@ -63,6 +63,10 @@ describe('Schurzig 2018 cochlear lengths', () => {
   it('gives nothing for a length shorter than where the fit starts, or for sizes an electrode path does not fit in', () => {
     assert.deepEqual(angleAtLength(20, 0.5), { unavailable: 'beforeStart' });
     assert.deepEqual(angleAtLength(20, Number.NaN), { unavailable: 'beforeStart' });
+    assert.deepEqual(angleAtLength(0, 20), { unavailable: 'beforeStart' });
+    assert.deepEqual(angleAtLength(-20, -20), { unavailable: 'beforeStart' });
+    assert.deepEqual(angleAtLength(20, Number.POSITIVE_INFINITY), { unavailable: 'beforeStart' });
+    assert.deepEqual(angleAtLength(Number.MIN_VALUE, 20), { unavailable: 'beforeStart' });
     for (const [a, b] of [[0.7, 6], [9, 0.7], [0.5, 0.5], [Number.NaN, 7], [9, Number.POSITIVE_INFINITY], [-9, 7]]) {
       assert.deepEqual(cochleaEstimate(a, b), { unavailable: 'size' }, `A ${a}, B ${b}`);
     }
