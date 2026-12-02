@@ -229,6 +229,7 @@ itself. The check:
   Shift-snapped handle drags, then checks that the two sections stay square to it through the axis;
 - gives it a 1 mm MinIP from the slab menu;
 - measures A and B from the checklist by clicking the manifest's points, and compares the readout with the manifest;
+- finds the readout's Right and Left columns named for a screen reader, in a header row that takes no room;
 - takes screenshots in English and Turkish, the switch's among them.
 
 CI's desktop job (screens shard) and `tools/verify.sh` run it.

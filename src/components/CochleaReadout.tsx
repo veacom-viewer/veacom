@@ -40,6 +40,9 @@ export function CochleaReadout({ notes, study }: { notes: Notes; study: string }
   return <div className="cochlea-readout">
     <table aria-label={t('cochlea.title')}>
       <colgroup><col /><col className="cochlea-side" /><col className="cochlea-side" /></colgroup>
+      {/* The checklist names its Right and Left columns above the list, for the eye only. A screen reader gets the
+          table's own column headers, in a row that takes no room. */}
+      <thead><tr><td />{SIDES.map(side => <th key={side} scope="col"><span className="sr-only">{t(side === 'right' ? 'checklist.right' : 'checklist.left')}</span></th>)}</tr></thead>
       <tbody>
         <tr data-row="angle"><th scope="row">{t('cochlea.angle')}</th>
           {readings.map(({ side, reading: { pair } }) => <td key={side} data-side={side} className={!pair ? 'is-empty' : pair.cautions.length ? 'is-caution' : undefined}>

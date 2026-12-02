@@ -247,6 +247,10 @@ async function main() {
     assert.equal(await box.locator('[data-action="warning-dismiss"]').count(), 1);
     check('The readout gives each estimate with its unit, marked as one, with its published error, and the caution box with its sources',
       { firstTurn: await value('first-turn', 'right'), twoTurns: await value('two-turns', 'right') });
+    // The list's own header names the columns for the eye only. The table names them itself for a screen reader.
+    for (const name of ['Right', 'Left']) assert.equal(await readout.getByRole('columnheader', { name, exact: true }).count(), 1, `The ${name} column has its name.`);
+    assert.ok(await readout.locator('thead tr').evaluate(row => row.getBoundingClientRect().height) < 1, 'The header row takes no room.');
+    check('The readout names its Right and Left columns for a screen reader, in a header row that takes no room');
 
     // The left side: A and B turned 45° in the plane, off the right side's lines, and scaled in about the axis to a
     // cochlea smaller than any normal one, so that 28 and 31.5 mm reach past the fitted 900°.
@@ -274,6 +278,7 @@ async function main() {
     await page.getByTestId('language-tr').press('Enter');
     await checklist().getByText('Ameliyat öncesi kontrol').waitFor();
     assert.match(await readout.locator('[data-row="first-turn"] th small').textContent(), /^ort\. mutlak hata 0\.12 mm$/);
+    for (const name of ['Sağ', 'Sol']) assert.equal(await readout.getByRole('columnheader', { name, exact: true }).count(), 1, `The ${name} column has its name.`);
     await readout.scrollIntoViewIfNeeded();
     await settled();
     await page.screenshot({ path: path.join(output, 'cochlear-view-tr.png') });
