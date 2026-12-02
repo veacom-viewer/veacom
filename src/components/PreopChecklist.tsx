@@ -1,5 +1,5 @@
 import { studyKey } from '../domain/patient';
-import { useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { ClipboardCheck, Copy, Crosshair, Eye, Printer, Ruler, X } from './icons';
 import type { CaliperKind, Plane, Series } from '../model';
@@ -18,7 +18,7 @@ import './PreopChecklist.css';
 
 /** The pre-operative checklist beside the images: each finding marked per side, one line an item, and under the list the
  * selected item with the slice each side was seen on, its caliper, and Show, which turns the pane to the item's plane. */
-export function PreopChecklist({ series, hidePatient, onClose, onNote, onGoTo, onMeasure, measuring, measureBlocked, paneShows, onShow, showBlocked, onRestored, headingRef }: {
+export function PreopChecklist({ series, hidePatient, onClose, onNote, onGoTo, onMeasure, measuring, onMeasureEnd, measureBlocked, paneShows, onShow, showBlocked, onRestored, headingRef }: {
   series: Series; onClose: () => void;
   /** The reader hid the patient's data: the theatre card leaves it out too. */
   hidePatient: boolean;
@@ -29,6 +29,8 @@ export function PreopChecklist({ series, hidePatient, onClose, onNote, onGoTo, o
   onMeasure: (item: string, side: Side, kind: CaliperKind) => void;
   /** The caliper under way in this study. */
   measuring: { item: string; side: Side } | null;
+  /** Ends the caliper under way. */
+  onMeasureEnd: () => void;
   /** Why a caliper cannot be used on the active pane now, or null. */
   measureBlocked: (kind: CaliperKind) => MessageKey | null;
   /** The plane the active pane shows (calipers.showsPlane), or null. */
@@ -61,6 +63,10 @@ export function PreopChecklist({ series, hidePatient, onClose, onNote, onGoTo, o
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const selected = items.find(item => item.id === selectedId) ?? items[0];
   const select = (id: string) => { if (id !== selected.id) setSelectedId(id); };
+  // A caliper under way belongs to a row. It ends once the list shown has no such row: the reader chose the other list,
+  // or the pane went to a series of the study whose descriptions name the other list.
+  const rowGone = measuring !== null && !items.some(item => item.id === measuring.item);
+  useEffect(() => { if (rowGone) onMeasureEnd(); }, [rowGone]);
   const sidesOf = (sided: boolean): Side[] => sided ? ['right', 'left'] : ['both'];
   const total = items.reduce((sum, item) => sum + (item.sided ? 2 : 1), 0);
   const done = items.reduce((sum, item) => sum + sidesOf(item.sided).filter(side => state.answers[item.id]?.[side]).length, 0);
