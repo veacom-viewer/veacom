@@ -162,7 +162,6 @@ npm @esbuild/sunos-x64
 npm @esbuild/win32-arm64
 npm @esbuild/win32-ia32
 npm @esbuild/win32-x64
-npm @isaacs/fs-minipass
 npm @isaacs/nonrecursive-glob-match
 npm @jridgewell/resolve-uri
 npm @jridgewell/sourcemap-codec
@@ -295,7 +294,6 @@ npm cacheable-lookup
 npm cacheable-request
 npm call-bind-apply-helpers
 npm chalk
-npm chownr
 npm chromium-pickle-js
 npm ci-info
 npm cliui
@@ -418,7 +416,6 @@ npm miniflare
 npm minimatch
 npm minimist
 npm minipass
-npm minizlib
 npm ms
 npm nanoid
 npm node-abi
