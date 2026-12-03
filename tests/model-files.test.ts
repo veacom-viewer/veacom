@@ -111,7 +111,7 @@ describe('model files on the site (web/site/worker.js)', () => {
     assert.equal((await ask(`/models/${landmarks.files.stageA.file}`, 'POST')).status, 405);
   });
 
-  it('keeps a whole file in Cloudflare\'s cache under its own address, and nothing that failed', async () => {
+  it('keeps a whole file in Cloudflare\'s cache under its own address and pinned revision, and nothing that failed', async () => {
     const { bytes } = file();
     const stored = new Map<string, Response>(), pending: Promise<unknown>[] = [];
     const cache = {
@@ -133,7 +133,8 @@ describe('model files on the site (web/site/worker.js)', () => {
       globalThis.fetch = upstream;
       assert.deepEqual(Buffer.from(await (await askKept(`/models/${landmarks.files.stageA.file}`)).arrayBuffer()), bytes);
       await Promise.all(pending);
-      assert.deepEqual([...stored.keys()], [`https://viewer.veacom.app/models/${landmarks.files.stageA.file}`]);
+      // The revision is part of the key: the same name at a new revision is fetched again, not answered from the old one.
+      assert.deepEqual([...stored.keys()], [`https://viewer.veacom.app/models/${landmarks.files.stageA.file}?revision=${landmarks.revision}`]);
       assert.deepEqual(Buffer.from(await (await askKept(`/models/${landmarks.files.stageA.file}`)).arrayBuffer()), bytes);
       assert.equal(upstream.mock.callCount(), 1, 'The kept file needs no second fetch.');
     } finally { delete (globalThis as { caches?: unknown }).caches; }
