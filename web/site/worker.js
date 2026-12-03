@@ -1,6 +1,35 @@
 // viewer.veacom.app: the browser build of VEAcom, served from ./public (made by prepare.mjs) with the headers it needs.
 // The files a user opens never reach this Worker: the page reads them on the user's computer. The Worker only hands
 // out the site's own files, and only for reading.
+//
+// It also hands out the models' files under /models/, for the page and for the desktop app (electron/model-files.cjs).
+// They live on Hugging Face, and the Worker fetches each from the repository and revision VEAcom's manifest pins.
+// Nothing else is fetched: a name that is not in a manifest is not found. Cloudflare keeps a copy at its edge, so Hugging
+// Face is asked rarely and never sees who asked. The page still connects only to this site.
+import landmarks from '../../electron/landmark-model.json' with { type: 'json' };
+
+/** Each model file the site hands out, by its name under /models/, and where it lives on Hugging Face. */
+const MODEL_FILES = new Map([landmarks].flatMap(manifest => Object.values(manifest.files).map(entry =>
+  [entry.file, `https://huggingface.co/${manifest.repository}/resolve/${manifest.revision}/${entry.file}`])));
+
+/** A model file from Hugging Face, streamed as it arrives; the reader checks its size and SHA-256 against the manifest. */
+async function modelFile(name, request, policy) {
+  const source = MODEL_FILES.get(name);
+  if (!source) return new Response('Not found', { status: 404, headers: policy });
+  // The revision is fixed, so the file never changes: Cloudflare may keep it for a year.
+  const upstream = await fetch(source, { headers: { Accept: 'application/octet-stream' }, cf: { cacheEverything: true, cacheTtl: 31536000 } });
+  if (!upstream.ok || !upstream.body) {
+    await upstream.body?.cancel();
+    return new Response(`The model file is not available (HTTP ${upstream.status}).`, { status: 502, headers: policy });
+  }
+  const headers = new Headers(policy);
+  headers.set('Content-Type', 'application/octet-stream');
+  const length = upstream.headers.get('Content-Length');
+  if (length) headers.set('Content-Length', length);
+  headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  if (request.method === 'HEAD') await upstream.body.cancel();
+  return new Response(request.method === 'HEAD' ? null : upstream.body, { status: 200, headers });
+}
 
 const HEADERS = {
   // Cross-origin isolation: SharedArrayBuffer, so the engine can decode on several threads.
@@ -47,6 +76,7 @@ export default {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       return new Response(null, { status: 405, headers: { ...policy, Allow: 'GET, HEAD' } });
     }
+    if (url.pathname.startsWith('/models/')) return modelFile(url.pathname.slice('/models/'.length), request, policy);
     const response = await env.ASSETS.fetch(request);
     const headers = new Headers(response.headers);
     for (const [name, value] of Object.entries(policy)) headers.set(name, value);
