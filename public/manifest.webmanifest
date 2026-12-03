@@ -1,4 +1,5 @@
 {
+  "id": "/",
   "name": "VEAcom",
   "short_name": "VEAcom",
   "description": "Local DICOM viewer running in your browser. Files stay on this device.",
@@ -7,6 +8,9 @@
   "display": "standalone",
   "background_color": "#0f1114",
   "theme_color": "#0f1114",
+  "launch_handler": {
+    "client_mode": "navigate-new"
+  },
   "icons": [
     {
       "src": "./icons/veacom.svg",
@@ -25,6 +29,21 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any"
+    },
+    {
+      "src": "./icons/veacom-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "screenshots": [
+    {
+      "src": "./icons/veacom-install-wide.png",
+      "sizes": "1280x800",
+      "type": "image/png",
+      "form_factor": "wide",
+      "label": "VEAcom DICOM workspace"
     }
   ],
   "file_handlers": [

@@ -75,10 +75,10 @@ describe('browser lazy locale dictionary loader', () => {
 });
 
 describe('browser PWA controller', () => {
-  it('skips Service Worker registration when no sw meta URL is given and still consumes launchQueue files', async () => {
+  it('skips Service Worker registration when no sw meta URL is given and reports readable and failed launchQueue files', async () => {
     let registered = 0;
     let consumer: ((params: LaunchParams) => void) | null = null;
-    const launched: File[][] = [];
+    const launched: { files: string[]; failed: string[] }[] = [];
     const doc = new FakeTarget();
     Object.defineProperty(globalThis, 'document', { value: Object.assign(doc, { visibilityState: 'visible', querySelector: () => null }), configurable: true, writable: true });
     Object.defineProperty(globalThis, 'window', {
@@ -92,7 +92,10 @@ describe('browser PWA controller', () => {
       writable: true,
     });
 
-    const pwa = createBrowserPwa({ swUrl: null, onLaunchFiles: files => { launched.push(files); } });
+    const pwa = createBrowserPwa({
+      swUrl: null,
+      onLaunchFiles: (files, failed) => { launched.push({ files: files.map(f => f.name), failed }); },
+    });
     assert.equal(registered, 0);
     assert.equal(pwa.isOfflineReady(), false);
     assert.ok(consumer);
@@ -102,19 +105,32 @@ describe('browser PWA controller', () => {
       files: [
         { kind: 'directory', getFile: async () => { throw new Error('directory ignored'); } },
         { kind: 'file', name: 'slice.dcm', getFile: async () => fileA },
+        { kind: 'file', name: 'denied.dcm', getFile: async () => { throw new Error('permission denied'); } },
       ],
     });
     await pwa.waitForLaunchFiles();
-    assert.equal(launched.length, 1);
-    assert.deepEqual(launched[0].map(f => f.name), ['slice.dcm']);
+    assert.deepEqual(launched, [{ files: ['slice.dcm'], failed: ['denied.dcm'] }]);
+
+    (consumer as (params: LaunchParams) => void)({
+      files: [
+        { kind: 'file', name: 'missing.dcm', getFile: async () => { throw new Error('not found'); } },
+      ],
+    });
+    await pwa.waitForLaunchFiles();
+    assert.deepEqual(launched[1], { files: [], failed: ['missing.dcm'] });
   });
 
-  it('caches active same-origin assets, updates offline readiness, requests persist, and applies waiting updates', async () => {
+  it('caches active same-origin assets, clears readiness on cache failure, skips tab persist, and applies waiting updates', async () => {
     const active = new FakeServiceWorker('activated');
     const cachedPaths = new Set<string>();
+    let failCache = false;
     active.onMessage = (message, port) => {
       const data = message as { type: string; urls?: string[]; required?: string[] };
       if (data.type === 'cache-urls') {
+        if (failCache) {
+          port?.postMessage({ ok: false, cached: [] });
+          return;
+        }
         for (const item of data.urls ?? []) cachedPaths.add(item);
         port?.postMessage({ ok: true, cached: [...cachedPaths] });
       } else if (data.type === 'status') {
@@ -144,7 +160,11 @@ describe('browser PWA controller', () => {
     const doc = Object.assign(new FakeTarget(), { visibilityState: 'visible', querySelector: () => null });
     Object.defineProperty(globalThis, 'document', { value: doc, configurable: true, writable: true });
     Object.defineProperty(globalThis, 'location', { value: new URL('https://viewer.veacom.app/'), configurable: true, writable: true });
-    Object.defineProperty(globalThis, 'window', { value: {}, configurable: true, writable: true });
+    Object.defineProperty(globalThis, 'window', {
+      value: { matchMedia: () => ({ matches: false }) },
+      configurable: true,
+      writable: true,
+    });
     Object.defineProperty(globalThis, 'navigator', {
       value: {
         onLine: true,
@@ -172,7 +192,14 @@ describe('browser PWA controller', () => {
     assert.equal(pwa.isOfflineReady(), true);
     assert.deepEqual(offlineEvents, [true]);
     assert.deepEqual([...cachedPaths].sort(), ['/assets/en-123.js', '/assets/engine.wasm']);
-    assert.equal(persistCalls, 1);
+    // Regular browser tabs must not call storage.persist() on load (avoids Firefox unsolicited prompt).
+    assert.equal(persistCalls, 0);
+
+    // If a later cache-urls request fails (for example quota or allow-list mismatch), offlineReady clears to false.
+    failCache = true;
+    assert.equal(await pwa.cacheAssets(['https://viewer.veacom.app/assets/tr-999.js']), false);
+    assert.equal(pwa.isOfflineReady(), false);
+    assert.deepEqual(offlineEvents, [true, false]);
 
     // Simulate a new Service Worker finishing install while the current controller is active.
     const installing = new FakeServiceWorker('installing');
@@ -297,6 +324,67 @@ describe('browser PWA controller', () => {
     assert.equal(await pwa.cacheAssets(['/assets/engine.wasm']), true);
     assert.equal(registerCalls, 1);
     assert.equal(pwa.isOfflineReady(), true);
+  });
+
+  it('captures beforeinstallprompt for HelpDialog install action and requests persist only on install or standalone mode', async () => {
+    const win = new FakeTarget();
+    let standalone = false;
+    let persistCalls = 0;
+    const doc = Object.assign(new FakeTarget(), { visibilityState: 'visible', querySelector: () => null });
+    Object.defineProperty(globalThis, 'document', { value: doc, configurable: true, writable: true });
+    Object.defineProperty(globalThis, 'window', {
+      value: Object.assign(win, { matchMedia: () => ({ matches: standalone }) }),
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { onLine: true, storage: { persist: async () => { persistCalls++; return true; } } },
+      configurable: true,
+      writable: true,
+    });
+
+    const pwa = createBrowserPwa({ swUrl: null });
+    const installEvents: boolean[] = [];
+    pwa.onInstallAvailable(available => installEvents.push(available));
+    assert.equal(pwa.canInstallApp(), false);
+    assert.equal(await pwa.installApp(), false);
+
+    let prevented = false;
+    let prompted = 0;
+    win.dispatch('beforeinstallprompt', {
+      preventDefault: () => { prevented = true; },
+      prompt: async () => { prompted++; },
+      userChoice: Promise.resolve({ outcome: 'accepted' as const }),
+    });
+    assert.equal(prevented, true);
+    assert.equal(pwa.canInstallApp(), true);
+    assert.deepEqual(installEvents, [true]);
+
+    assert.equal(await pwa.installApp(), true);
+    assert.equal(prompted, 1);
+    assert.equal(pwa.canInstallApp(), false);
+    assert.deepEqual(installEvents, [true, false]);
+    assert.equal(persistCalls, 1);
+
+    // Standalone mode requests persistence once offline-ready without needing a new install gesture.
+    standalone = true;
+    const active = new FakeServiceWorker('activated');
+    active.onMessage = (message, port) => {
+      const data = message as { type: string };
+      if (data.type === 'cache-urls') port?.postMessage({ ok: true });
+      else if (data.type === 'status') port?.postMessage({ ready: true });
+    };
+    const registration = Object.assign(new FakeTarget(), { active, waiting: null, installing: null, update: async () => {} });
+    const container = Object.assign(new FakeTarget(), { controller: active, ready: Promise.resolve(registration), register: async () => registration });
+    Object.defineProperty(globalThis, 'location', { value: new URL('https://viewer.veacom.app/'), configurable: true, writable: true });
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { onLine: true, serviceWorker: container, storage: { persist: async () => { persistCalls++; return true; } } },
+      configurable: true,
+      writable: true,
+    });
+    const installedPwa = createBrowserPwa({ swUrl: './assets/sw.js' });
+    assert.equal(await installedPwa.cacheAssets(['/assets/engine.wasm']), true);
+    assert.equal(persistCalls, 2);
   });
 });
 

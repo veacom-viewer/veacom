@@ -17,9 +17,17 @@ interface LaunchQueue {
   setConsumer(consumer: (params: LaunchParams) => void): void;
 }
 
+export interface BeforeInstallPromptEvent extends Event {
+  prompt(): Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
 interface BrowserPwa {
   isOfflineReady(): boolean;
   onOfflineReady(listener: (ready: boolean) => void): () => void;
+  canInstallApp(): boolean;
+  onInstallAvailable(listener: (available: boolean) => void): () => void;
+  installApp(): Promise<boolean>;
   getUpdateStatus(): UpdateStatus;
   checkForUpdates(): Promise<UpdateStatus>;
   installUpdate(): Promise<UpdateStatus>;
@@ -30,7 +38,7 @@ interface BrowserPwa {
 
 interface BrowserPwaOptions {
   /** Called whenever the OS launches or opens files in an installed PWA via window.launchQueue. */
-  onLaunchFiles?: (files: File[]) => void;
+  onLaunchFiles?: (files: File[], failed: string[]) => void;
   /** Override for tests; defaults to <meta name="veacom-sw" content="..."> in document.head. */
   swUrl?: string | null;
   /** Override for tests; defaults to window.location.reload(). */
@@ -57,6 +65,11 @@ function defaultSwUrl(): string | null {
   const meta = document.querySelector('meta[name="veacom-sw"]');
   const content = meta?.getAttribute('content')?.trim();
   return content || null;
+}
+
+function isStandaloneDisplay(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  return window.matchMedia('(display-mode: standalone)').matches;
 }
 
 /** Same-origin app resource pathnames already fetched by this window (e.g. active locale and threaded Wasm). */
@@ -108,23 +121,35 @@ export function createBrowserPwa(options: BrowserPwaOptions = {}): BrowserPwa {
   let lastCheckAt = Date.now();
   let updateStatus: UpdateStatus = makeStatus('idle');
   let registration: ServiceWorkerRegistration | null = null;
+  let deferredInstallPrompt: BeforeInstallPromptEvent | null = null;
   const requiredAssets = new Set<string>();
   const offlineListeners = new Set<(ready: boolean) => void>();
+  const installListeners = new Set<(available: boolean) => void>();
   const updateListeners = new Set<(status: UpdateStatus) => void>();
   const pendingLaunchReads = new Set<Promise<void>>();
+
+  // Only request persistent storage when installed as a standalone PWA or immediately after an explicit install
+  // gesture; calling persist() automatically in a regular tab triggers an unsolicited prompt in Firefox
+  // (https://web.dev/articles/persistent-storage).
+  const requestPersist = () => {
+    if (persistRequested) return;
+    persistRequested = true;
+    const storage = (navigator as { storage?: { persist?: () => Promise<boolean> } }).storage;
+    if (typeof storage?.persist === 'function') {
+      // Persistence is a best-effort browser hint; failure leaves Cache Storage working normally.
+      void storage.persist().catch(() => {});
+    }
+  };
 
   const publishOffline = (next: boolean) => {
     if (next === offlineReady) return;
     offlineReady = next;
     for (const listener of [...offlineListeners]) listener(offlineReady);
-    if (offlineReady && !persistRequested) {
-      persistRequested = true;
-      const storage = (navigator as { storage?: { persist?: () => Promise<boolean> } }).storage;
-      if (typeof storage?.persist === 'function') {
-        // Persistence is a best-effort browser hint; failure leaves Cache Storage working normally.
-        void storage.persist().catch(() => {});
-      }
-    }
+    if (offlineReady && isStandaloneDisplay()) requestPersist();
+  };
+
+  const publishInstallAvailable = (available: boolean) => {
+    for (const listener of [...installListeners]) listener(available);
   };
 
   const publishUpdate = (next: UpdateStatus) => {
@@ -146,6 +171,23 @@ export function createBrowserPwa(options: BrowserPwaOptions = {}): BrowserPwa {
     });
   };
 
+  // Capture Chrome/Edge's deferred install prompt so HelpDialog can offer a quiet Install app action
+  // without interrupting the clinical workspace (https://web.dev/articles/promote-install).
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('beforeinstallprompt', event => {
+      const promptEvent = event as BeforeInstallPromptEvent;
+      if (typeof promptEvent.prompt !== 'function') return;
+      promptEvent.preventDefault();
+      deferredInstallPrompt = promptEvent;
+      publishInstallAvailable(true);
+    });
+    window.addEventListener('appinstalled', () => {
+      deferredInstallPrompt = null;
+      publishInstallAvailable(false);
+      requestPersist();
+    });
+  }
+
   // Register window.launchQueue immediately so OS file launches before mount are never missed.
   const queue = (typeof window !== 'undefined' ? (window as { launchQueue?: LaunchQueue }).launchQueue : undefined);
   if (queue && typeof queue.setConsumer === 'function' && options.onLaunchFiles) {
@@ -154,8 +196,14 @@ export function createBrowserPwa(options: BrowserPwaOptions = {}): BrowserPwa {
       const handles = (params.files ?? []).filter(handle => handle.kind === 'file');
       if (!handles.length) return;
       const read = Promise.allSettled(handles.map(handle => handle.getFile())).then(results => {
-        const files = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
-        if (files.length) deliver(files);
+        const files: File[] = [];
+        const failed: string[] = [];
+        for (let i = 0; i < results.length; i++) {
+          const result = results[i];
+          if (result.status === 'fulfilled') files.push(result.value);
+          else failed.push(handles[i].name || `file ${i + 1}`);
+        }
+        if (files.length || failed.length) deliver(files, failed);
       }).finally(() => {
         pendingLaunchReads.delete(read);
       });
@@ -221,6 +269,29 @@ export function createBrowserPwa(options: BrowserPwaOptions = {}): BrowserPwa {
       offlineListeners.add(listener);
       return () => { offlineListeners.delete(listener); };
     },
+    canInstallApp: () => deferredInstallPrompt !== null && !isStandaloneDisplay(),
+    onInstallAvailable(listener) {
+      installListeners.add(listener);
+      return () => { installListeners.delete(listener); };
+    },
+    async installApp() {
+      const prompt = deferredInstallPrompt;
+      if (!prompt) return false;
+      deferredInstallPrompt = null;
+      publishInstallAvailable(false);
+      try {
+        await prompt.prompt();
+        const choice = await prompt.userChoice;
+        if (choice.outcome === 'accepted') {
+          requestPersist();
+          return true;
+        }
+        return false;
+      } catch {
+        // Browser cancelled or rejected the install dialog; leave the workspace unaffected.
+        return false;
+      }
+    },
     getUpdateStatus: () => ({ ...updateStatus }),
     async checkForUpdates() {
       if (!registration) await ensureRegistered();
@@ -271,7 +342,11 @@ export function createBrowserPwa(options: BrowserPwaOptions = {}): BrowserPwa {
       const worker = await ensureRegistered();
       if (!worker) return false;
       if (next.length) {
-        await sendWorkerMessage<{ ok?: boolean }>(worker, { type: 'cache-urls', urls: next });
+        const result = await sendWorkerMessage<{ ok?: boolean }>(worker, { type: 'cache-urls', urls: next });
+        if (!result?.ok) {
+          publishOffline(false);
+          return false;
+        }
       }
       return verifyOfflineStatus(worker);
     },

@@ -563,12 +563,15 @@ export function createWebBridge(): DesktopBridge {
   const unsupported = (key: Parameters<typeof t>[0]) => () => Promise.reject(new Error(t(key)));
   const openedListeners = new Set<() => void>();
   const pendingLaunches: string[][] = [];
+  const pendingLaunchErrors: string[] = [];
   const pwa = createBrowserPwa({
-    onLaunchFiles: files => {
-      const paths = remember(files.map(file => [{ path: file.name, file }]));
-      if (!paths.length) return;
-      pendingLaunches.push(paths);
-      for (const listener of [...openedListeners]) listener();
+    onLaunchFiles: (files, failed) => {
+      if (failed.length) pendingLaunchErrors.push(...failed);
+      const paths = files.length ? remember(files.map(file => [{ path: file.name, file }])) : [];
+      if (paths.length) pendingLaunches.push(paths);
+      if (paths.length || failed.length) {
+        for (const listener of [...openedListeners]) listener();
+      }
     },
   });
   // Pictures and videos being exported, gathered here until they are downloaded.
@@ -599,7 +602,20 @@ export function createWebBridge(): DesktopBridge {
     },
     async takeStartupPaths() {
       await pwa.waitForLaunchFiles();
-      return pendingLaunches.splice(0);
+      if (pendingLaunches.length) {
+        const batches = pendingLaunches.splice(0);
+        // When a launch had both readable and unreadable files, return the readable ones first and schedule a second
+        // notification so App.tsx's onOpened handler surfaces the unreadable filenames without losing the study.
+        if (pendingLaunchErrors.length) {
+          queueMicrotask(() => { for (const listener of [...openedListeners]) listener(); });
+        }
+        return batches;
+      }
+      if (pendingLaunchErrors.length) {
+        const names = pendingLaunchErrors.splice(0).join(', ');
+        throw new Error(t('notice.launchReadFailed', { names }));
+      }
+      return [];
     },
     onOpened(listener) {
       openedListeners.add(listener);
@@ -853,5 +869,8 @@ export function createWebBridge(): DesktopBridge {
     onUpdateStatus: listener => pwa.onUpdateStatus(listener),
     isOfflineReady: () => pwa.isOfflineReady(),
     onOfflineReady: listener => pwa.onOfflineReady(listener),
+    canInstallApp: () => pwa.canInstallApp(),
+    onInstallAvailable: listener => pwa.onInstallAvailable(listener),
+    installApp: () => pwa.installApp(),
   };
 }

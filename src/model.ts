@@ -501,6 +501,10 @@ export interface DesktopBridge {
   /** True once the browser build's offline cache holds the page and active imaging engine. */
   isOfflineReady?: () => boolean;
   onOfflineReady?: (listener: (ready: boolean) => void) => () => void;
+  /** True when the browser has offered a deferred PWA install prompt for this origin. */
+  canInstallApp?: () => boolean;
+  onInstallAvailable?: (listener: (available: boolean) => void) => () => void;
+  installApp?: () => Promise<boolean>;
   reportRendererFailure?: (reason: 'render-failed' | 'uncaught-exception' | 'unhandled-rejection', exception: import('../electron/crash-exception.mjs').ExceptionClass) => void;
   localUsageCheck?: boolean;
   usageStatus?(): Promise<UsageStatus>;

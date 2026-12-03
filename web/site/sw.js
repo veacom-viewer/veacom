@@ -20,6 +20,11 @@ function isAllowedPath(pathname) {
   return typeof pathname === 'string' && ALLOWED_ASSETS.has(pathname);
 }
 
+// Vite fingerprints built files under /assets/ with a content hash; sw.js is excluded because it has no hash suffix.
+function isContentHashed(pathname) {
+  return /^\/assets\/[^/]+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+$/.test(pathname);
+}
+
 function normalizePath(input) {
   if (typeof input !== 'string') return null;
   try {
@@ -32,7 +37,32 @@ function normalizePath(input) {
   }
 }
 
-async function fetchAndStore(cache, pathname, cacheMode) {
+async function openPreviousCaches() {
+  const names = await caches.keys();
+  const previous = [];
+  for (const name of names) {
+    if (!name.startsWith(CACHE_PREFIX) || name === CACHE_NAME) continue;
+    previous.push(await caches.open(name));
+  }
+  return previous;
+}
+
+async function findInCaches(list, pathname) {
+  for (const oldCache of list) {
+    const match = await oldCache.match(pathname);
+    if (match && match.ok && match.type === 'basic') return match;
+  }
+  return null;
+}
+
+async function fetchAndStore(cache, pathname, cacheMode, previousCaches) {
+  if (isContentHashed(pathname) && previousCaches && previousCaches.length) {
+    const reused = await findInCaches(previousCaches, pathname);
+    if (reused) {
+      await cache.put(pathname, reused.clone());
+      return reused;
+    }
+  }
   const response = await fetch(new Request(pathname, { credentials: 'same-origin', cache: cacheMode }));
   if (!response.ok || response.type !== 'basic') {
     throw new Error(`Could not cache ${pathname}: HTTP ${response.status}`);
@@ -44,9 +74,28 @@ async function fetchAndStore(cache, pathname, cacheMode) {
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
+    const previousCaches = await openPreviousCaches();
     for (const pathname of CORE_ASSETS) {
       const mode = pathname === '/' || pathname === '/manifest.webmanifest' ? 'no-cache' : 'default';
-      await fetchAndStore(cache, pathname, mode);
+      await fetchAndStore(cache, pathname, mode, previousCaches);
+    }
+    // Carry forward unchanged content-hashed runtime assets (such as the active Wasm engine and active locale)
+    // from older veacom-app-* caches so JS-only deploys do not re-download unchanged megabytes over slow links.
+    const carried = new Set(CORE_ASSETS);
+    for (const oldCache of previousCaches) {
+      for (const req of await oldCache.keys()) {
+        const pathname = normalizePath(req.url);
+        if (!pathname || carried.has(pathname) || !isContentHashed(pathname)) continue;
+        try {
+          const match = await oldCache.match(req);
+          if (match && match.ok && match.type === 'basic') {
+            await cache.put(pathname, match.clone());
+            carried.add(pathname);
+          }
+        } catch {
+          // Best-effort carry-forward: missing optional assets will be fetched and cached after reload.
+        }
+      }
     }
   })());
 });
@@ -90,7 +139,11 @@ async function handleAsset(request, pathname) {
   if (cached) return cached;
   const response = await fetch(request);
   if (response.ok && response.type === 'basic') {
-    await cache.put(pathname, response.clone());
+    try {
+      await cache.put(pathname, response.clone());
+    } catch {
+      // Optional cache write failed (for example QuotaExceededError): still return the live network response.
+    }
   }
   return response;
 }
@@ -125,14 +178,23 @@ self.addEventListener('message', (event) => {
   if (data.type === 'cache-urls') {
     event.waitUntil((async () => {
       const requested = Array.isArray(data.urls) ? data.urls : [];
-      const unique = [...new Set(requested.map(normalizePath).filter(Boolean))];
-      const cache = await caches.open(CACHE_NAME);
-      const cached = [];
+      const unique = new Set();
       let ok = true;
+      for (const item of requested) {
+        const pathname = normalizePath(item);
+        if (!pathname) {
+          ok = false;
+          continue;
+        }
+        unique.add(pathname);
+      }
+      const cache = await caches.open(CACHE_NAME);
+      const previousCaches = await openPreviousCaches();
+      const cached = [];
       for (const pathname of unique) {
         try {
           const existing = await cache.match(pathname);
-          if (!existing) await fetchAndStore(cache, pathname, 'default');
+          if (!existing) await fetchAndStore(cache, pathname, 'default', previousCaches);
           cached.push(pathname);
         } catch {
           ok = false;
@@ -146,13 +208,25 @@ self.addEventListener('message', (event) => {
   if (data.type === 'status') {
     event.waitUntil((async () => {
       const cache = await caches.open(CACHE_NAME);
-      const extra = Array.isArray(data.required) ? data.required.map(normalizePath).filter(Boolean) : [];
-      const required = [...new Set([...CORE_ASSETS, ...extra])];
+      const extraInput = Array.isArray(data.required) ? data.required : [];
+      const required = new Set(CORE_ASSETS);
       let ready = true;
-      for (const pathname of required) {
-        if (!(await cache.match(pathname))) {
+      for (const item of extraInput) {
+        const pathname = normalizePath(item);
+        // Never report offline-ready if the page requires an asset outside this build's allow-list
+        // (for example when a newer page runs while an older Service Worker still controls the origin).
+        if (!pathname) {
           ready = false;
           break;
+        }
+        required.add(pathname);
+      }
+      if (ready) {
+        for (const pathname of required) {
+          if (!(await cache.match(pathname))) {
+            ready = false;
+            break;
+          }
         }
       }
       if (reply) reply.postMessage({ cache: CACHE_NAME, ready });

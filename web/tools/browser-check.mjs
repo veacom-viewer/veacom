@@ -69,6 +69,7 @@ function serve(isolated) {
       return;
     }
     const response = await site.fetch(new Request(url, { method: incoming.method }), { ASSETS: assets });
+    if (url.pathname.endsWith('.wasm')) wasmRequests++;
     const headers = Object.fromEntries(response.headers);
     if (!isolated) for (const name of ['cross-origin-opener-policy', 'cross-origin-embedder-policy']) delete headers[name];
     let body = Buffer.from(await response.arrayBuffer());
@@ -78,7 +79,10 @@ function serve(isolated) {
     }
     outgoing.writeHead(response.status, headers).end(body);
   });
+  let wasmRequests = 0;
   server.setSwRevision = (rev) => { swRevision = rev; };
+  server.resetWasmRequests = () => { wasmRequests = 0; };
+  server.getWasmRequests = () => wasmRequests;
   return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
@@ -866,27 +870,58 @@ async function checkOfflinePwa(browser, url, isolated, server) {
     await page.goto(url);
     await page.waitForFunction(() => document.documentElement.dataset.engineThreads && window.veacom?.isOfflineReady?.(), null, { timeout: 60_000 });
 
-    // Manifest and icons must be served under the site's CSP without blocking.
+    // Manifest, icons, maskable icon, and wide install preview must be served under the site's CSP without blocking.
     const manifest = await page.evaluate(async () => {
       const res = await fetch('./manifest.webmanifest');
       if (!res.ok) throw new Error(`manifest HTTP ${res.status}`);
       const json = await res.json();
       const iconStatuses = await Promise.all(json.icons.map(async icon => (await fetch(icon.src)).status));
-      return { display: json.display, iconStatuses, handlers: json.file_handlers };
+      const shotStatuses = await Promise.all((json.screenshots ?? []).map(async shot => (await fetch(shot.src)).status));
+      return {
+        id: json.id,
+        display: json.display,
+        launchMode: json.launch_handler?.client_mode,
+        hasMaskable: json.icons.some(icon => icon.purpose === 'maskable'),
+        hasWideShot: (json.screenshots ?? []).some(shot => shot.form_factor === 'wide'),
+        iconStatuses,
+        shotStatuses,
+        handlers: json.file_handlers,
+      };
     });
+    assert.equal(manifest.id, '/');
     assert.equal(manifest.display, 'standalone');
+    assert.equal(manifest.launchMode, 'navigate-new');
+    assert.equal(manifest.hasMaskable, true, 'manifest must declare a dedicated maskable icon');
+    assert.equal(manifest.hasWideShot, true, 'manifest must declare a wide install screenshot');
     assert(manifest.iconStatuses.every(code => code === 200), `PWA icon statuses: ${manifest.iconStatuses.join(', ')}`);
+    assert(manifest.shotStatuses.every(code => code === 200), `PWA screenshot statuses: ${manifest.shotStatuses.join(', ')}`);
     assert(manifest.handlers?.some(handler => handler.accept?.['application/dicom']?.includes('.dcm')), 'manifest must declare DICOM file handler');
 
-    // HelpDialog footer quietly confirms offline availability in the active language.
+    // HelpDialog footer quietly confirms offline availability and shows Install app only when beforeinstallprompt fired.
     await page.getByTestId('tool-help').click();
     const offlineLabel = page.locator('.help-offline');
     await offlineLabel.waitFor();
     const offlineText = await offlineLabel.textContent();
     assert(offlineText?.includes(isolated ? 'Available offline' : 'Çevrimdışı kullanılabilir'), `Unexpected offline text: ${offlineText}`);
+    assert.equal(await page.locator('.help-install').count(), 0, 'Install app button must stay hidden before beforeinstallprompt');
+    await page.evaluate(() => {
+      window.__installPromptCount = 0;
+      const event = new Event('beforeinstallprompt', { cancelable: true });
+      Object.assign(event, {
+        prompt: async () => { window.__installPromptCount++; },
+        userChoice: Promise.resolve({ outcome: 'accepted' }),
+      });
+      window.dispatchEvent(event);
+    });
+    const installButton = page.locator('.help-install');
+    await installButton.waitFor();
+    assert.equal((await installButton.textContent())?.trim(), isolated ? 'Install app' : 'Uygulamayı yükle');
+    await installButton.click();
+    await installButton.waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => window.__installPromptCount), 1);
     await page.getByTestId('help-close').click();
 
-    // Only one app cache, only the active Wasm engine, only the active locale, and no lazy ONNX/3D/other-font assets.
+    // Only one app cache, only the active Wasm engine, only the active locale, and no lazy ONNX/3D/other-font/screenshot assets.
     const cached = await page.evaluate(async () => {
       const names = (await caches.keys()).filter(name => name.startsWith('veacom-app-'));
       if (names.length !== 1) return { names, paths: [] };
@@ -899,6 +934,7 @@ async function checkOfflinePwa(browser, url, isolated, server) {
     assert(cached.paths.includes('/manifest.webmanifest'), 'Manifest must be cached');
     assert(cached.paths.includes('/fonts/InterVariable-latin.woff2'), 'Latin font subset must be cached');
     assert(!cached.paths.includes('/fonts/InterVariable-other.woff2'), 'Extended font subset must not be precached');
+    assert(!cached.paths.includes('/icons/veacom-install-wide.png'), 'Install preview screenshot must not be precached');
     assert.equal(cached.paths.filter(p => p.endsWith('.wasm')).length, 1, `Expected exactly 1 cached Wasm engine, found: ${cached.paths.filter(p => p.endsWith('.wasm')).join(', ')}`);
     assert(!cached.paths.some(p => p.includes('ort-wasm')), 'ONNX Wasm must not be precached');
     assert(!cached.paths.some(p => /\/VolumeView-/.test(p)), '3D VolumeView must not be precached');
@@ -964,10 +1000,12 @@ async function checkOfflinePwa(browser, url, isolated, server) {
     const launchedSeries = await launchPage.evaluate(async () => (await window.veacom.listSeries()).series.map(s => [s.patientId, s.dimensions[2]]));
     assert.deepEqual(launchedSeries, [['SYNTHETIC-SMOKE', 1]]);
 
-    // Verify a background SW update shows the quiet Reload notice without interrupting the open study, then swaps cleanly.
+    // Verify a background SW update shows the quiet Reload notice without interrupting the open study, swaps cleanly,
+    // and reuses the unchanged content-hashed Wasm binary without re-fetching it over the network.
     if (isolated) {
       await context.setOffline(false);
       await page.close();
+      server.resetWasmRequests();
       server.setSwRevision(1);
       await launchPage.evaluate(() => window.veacom.checkForUpdates());
       const notice = launchPage.locator('[data-testid="notice"][data-code="notice.browserUpdateReady"]');
@@ -977,13 +1015,14 @@ async function checkOfflinePwa(browser, url, isolated, server) {
       await launchPage.getByTestId('notice-action').click();
       await reloaded;
       await launchPage.waitForFunction(() => document.documentElement.dataset.engineThreads && window.veacom?.isOfflineReady?.(), null, { timeout: 60_000 });
+      assert.equal(server.getWasmRequests(), 0, 'JS-only SW update must reuse unchanged Wasm binary from previous cache without network fetch');
       const updatedCaches = await launchPage.evaluate(async () => (await caches.keys()).filter(name => name.startsWith('veacom-app-')));
       assert.equal(updatedCaches.length, 1, `Old app cache must be deleted after activation: ${updatedCaches.join(', ')}`);
       assert(updatedCaches[0].endsWith('-r1'), `Expected updated cache -r1, found ${updatedCaches[0]}`);
     }
     await launchPage.close();
     assert.deepEqual(errors, [], `Offline PWA page errors: ${errors.join(' | ')}`);
-    console.log(`${isolated ? 'isolated' : 'not isolated'} offline PWA: cached ${cached.paths.length} files (1 wasm, ${expectedLang} locale), offline decode, launchQueue${isolated ? ', and SW update' : ''} passed.`);
+    console.log(`${isolated ? 'isolated' : 'not isolated'} offline PWA: cached ${cached.paths.length} files (1 wasm, ${expectedLang} locale), offline decode, launchQueue${isolated ? ', and SW update (0 Wasm fetches)' : ''} passed.`);
   } finally {
     server.setSwRevision(0);
     await context.close();
