@@ -370,12 +370,17 @@ export function createWebBridge(): DesktopBridge {
       if (info.shared) shared = { cancel: new Int32Array(info.shared.buffer, info.shared.cancel, 1), progress: new Uint32Array(info.shared.buffer, info.shared.progress, 4) };
       // For the measurement tools (web/tools): how many threads decode.
       document.documentElement.dataset.engineThreads = String(info.threads);
-      const activeAssets = [
-        ...loadedPageResources(),
-        ...(info.resources ?? []),
-        ...(info.shared ? [THREADED_WASM_URL.pathname] : []),
-      ];
-      void pwa.cacheAssets(activeAssets);
+      // Wait for the startup locale dictionary before snapshotting loadedPageResources() so first-visit offline
+      // readiness never reports true while the active language chunk is still uncached.
+      void ensureLocale(locale).then(loaded => {
+        if (!loaded || own !== worker) return;
+        const activeAssets = [
+          ...loadedPageResources(),
+          ...(info.resources ?? []),
+          ...(info.shared ? [THREADED_WASM_URL.pathname] : []),
+        ];
+        void pwa.cacheAssets(activeAssets);
+      });
     }, () => {});
   }
 

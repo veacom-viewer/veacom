@@ -1019,6 +1019,19 @@ async function checkOfflinePwa(browser, url, isolated, server) {
       const updatedCaches = await launchPage.evaluate(async () => (await caches.keys()).filter(name => name.startsWith('veacom-app-')));
       assert.equal(updatedCaches.length, 1, `Old app cache must be deleted after activation: ${updatedCaches.join(', ')}`);
       assert(updatedCaches[0].endsWith('-r1'), `Expected updated cache -r1, found ${updatedCaches[0]}`);
+
+      // Verify a failed startup locale load renders a visible recovery screen instead of raw message keys.
+      const brokenContext = await browser.newContext({ locale: 'en-US' });
+      try {
+        const brokenPage = await brokenContext.newPage();
+        await brokenPage.route(/\/assets\/(?:en|tr)-[^/]+\.js$/, route => route.abort());
+        await brokenPage.goto(url, { waitUntil: 'domcontentloaded' });
+        const fatal = brokenPage.locator('main.fatal-error');
+        await fatal.waitFor({ timeout: 30_000 });
+        assert((await fatal.textContent())?.includes('VEAcom could not start'));
+      } finally {
+        await brokenContext.close();
+      }
     }
     await launchPage.close();
     assert.deepEqual(errors, [], `Offline PWA page errors: ${errors.join(' | ')}`);
