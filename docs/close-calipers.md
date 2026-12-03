@@ -96,6 +96,7 @@ each side its answer, measurement and slice. It leaves out a row with nothing an
 noted alone included), so the checklist says how many rows that is above the item names, and pressing the count goes
 to the first of them. A row answered on one side is copied, with "–" for the other.
 
+Clear empties the list shown: what was marked, noted or measured in the other list is not on screen, and stays.
 Clear, and a slice note that replaces a side's measurement, say what they took away under the checklist, with Undo.
 Undo puts it back while the checklist is still as that change left it; any later change ends the offer, so it never
 overwrites newer work. The caliper drawings stay on the image either way. ⌘Z (Ctrl+Z) while focus is in the checklist

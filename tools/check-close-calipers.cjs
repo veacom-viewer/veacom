@@ -542,6 +542,37 @@ async function main() {
     assert.deepEqual(await offered(), sinusShown, 'Clear keeps the choice.');
     check('Every CT offers both lists and the one chosen stays; a caliper under way ends when the checklist no longer shows its row: the other list chosen, or a series that names the other list shown');
 
+    // Clear empties the list shown. The other list is not on screen, so what is marked and noted there stays, and a
+    // Clear with nothing marked on the list shown offers no Undo.
+    await lists.last().click();
+    await hint.waitFor({ state: 'detached' });
+    await pick('sscd', 'right', 'Yes');
+    await count.filter({ hasText: /^1 \// }).waitFor();
+    await lists.first().click();
+    await count.filter({ hasText: /^0 \// }).waitFor();
+    await checklist.locator('[data-action="checklist-clear"]').click();
+    await settled();
+    assert.equal(await checklist.locator('.preop-undo').count(), 0, 'With nothing marked on the list shown, Clear offers no Undo.');
+    await lists.last().click();
+    await settled();
+    assert.equal(await answer('sscd', 'right'), 'Yes', 'Clear on the sinus list leaves the temporal bone list\'s answer.');
+    await lists.first().click();
+    await pick('haller', 'left', 'No');
+    await select('haller');
+    await detail('haller', 'left').locator('[data-action="checklist-note"]').click();
+    const noted = await value('haller', 'left');
+    assert.match(noted ?? '', /\d/, 'The sinus list has a slice noted.');
+    await lists.last().click();
+    await count.filter({ hasText: /^1 \// }).waitFor();
+    await checklist.locator('[data-action="checklist-clear"]').click();
+    await count.filter({ hasText: /^0 \// }).waitFor();
+    assert.equal(await checklist.locator('.preop-undo').textContent(), 'Checklist cleared.Undo', 'Clear says what it took away, with Undo.');
+    assert.equal(await answer('sscd', 'right'), null, 'Clear empties the list shown.');
+    await lists.first().click();
+    await settled();
+    assert.deepEqual([await answer('haller', 'left'), await value('haller', 'left')], ['No', noted], 'Clear on the temporal bone list leaves the sinus list\'s answer and note.');
+    check('Clear empties the list shown: what is marked and noted in the other list stays, and a Clear with nothing marked on the list shown offers no Undo');
+
     assert.deepEqual(errors, [], 'No page errors.');
     await fs.writeFile(path.join(output, 'close-calipers-checks.json'), JSON.stringify({ checks, errors }, null, 2));
     console.log(`All ${checks.length} CLOSE caliper checks passed.`);

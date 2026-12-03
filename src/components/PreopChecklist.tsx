@@ -123,9 +123,13 @@ export function PreopChecklist({ series, research, hidePatient, onClose, onNote,
     const noted = sides.map(side => state.notes[item.id]?.[side]).filter((place): place is SliceNote => place !== undefined);
     onShow(item.label[locale], plane, { noted, last: rememberedView(key, item.id, plane) });
   };
+  /** Clear empties the list shown. The other list's rows are not on screen, so the reader would not see their answers
+   * and notes go: those stay. */
   const clear = () => {
-    const next = { ...state, answers: {}, notes: {} };
-    const marked = [state.answers, state.notes].some(record => Object.values(record).some(sides => Object.values(sides ?? {}).some(Boolean)));
+    const shown = new Set(items.map(item => item.id));
+    const others = <Kept,>(record: Partial<Record<string, Kept>>) => Object.fromEntries(Object.entries(record).filter(([id]) => !shown.has(id)));
+    const next = { ...state, answers: others(state.answers), notes: others(state.notes) };
+    const marked = items.some(({ id }) => [state.answers[id], state.notes[id]].some(sides => Object.values(sides ?? {}).some(Boolean)));
     if (marked) change(next, t('checklist.cleared')); else update(next);
   };
   const restore = (button: HTMLElement) => {

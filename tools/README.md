@@ -209,6 +209,8 @@ those landmarks and checks:
   description names the temporal bone checklist, and then the other list is chosen; a press on the list already shown
   changes nothing, and a list the reader chose stays, with its caliper, on the series that names the other, also after
   Clear;
+- Clear empties the list shown and leaves the other list's answers and notes, and with nothing marked on the list
+  shown it offers no Undo;
 - "Copy for the report" in English and Turkish, with screenshots in both, and the count beside it of the rows it leaves
   out, which goes to the first of them;
 - the theatre card on one A4 page, as a PDF of the page made in place of the print dialog, and a full card (every
