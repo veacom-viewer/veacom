@@ -180,9 +180,35 @@ mod tests {
 
     #[test]
     fn pairwise_sum_matches_numpy_blocks() {
-        // numpy: np.add.reduce(np.arange(300) * 0.1) == 4485.0 with this association; check against a plain sum.
-        let a: Vec<f64> = (0..300).map(|i| f64::from(i) * 0.1).collect();
-        assert!((pairwise_sum(&a) - 4485.0).abs() < 1e-9);
+        // Numbers in [-0.5, 0.5) from an LCG, each times 2^(i mod 40). Every step is exact in binary, so numpy holds
+        // the same doubles, and the sizes run from about 0.01 to 1e11, so the order of the additions shows in the last
+        // bits.
+        let mut seed = 7u64;
+        let a: Vec<f64> = (0..1003u32)
+            .map(|i| {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                ((seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5) * (1u64 << (i % 40)) as f64
+            })
+            .collect();
+        // From numpy 2.5.4 on macOS arm64, for one block with a tail, a whole block, the first split and several splits:
+        //     s = 7; v = []
+        //     for i in range(1003):
+        //         s = (s * 6364136223846793005 + 1442695040888963407) % 2**64
+        //         v.append((float(s >> 11) / 2.0**53 - 0.5) * float(1 << i % 40))
+        //     x = np.array(v); [float(np.add.reduce(x[:n])) for n in (100, 128, 129, 1003)]
+        for (n, numpy) in [
+            (100, -578741156960.7998_f64),
+            (128, -588908773144.6759),
+            (129, -588908773144.0625),
+            (1003, -788670250831.5775),
+        ] {
+            assert_eq!(pairwise_sum(&a[..n]).to_bits(), numpy.to_bits(), "{n}");
+            // Added from left to right the values give another double, so the input tells the two orders apart.
+            let in_order: f64 = a[..n].iter().sum();
+            assert_ne!(in_order.to_bits(), numpy.to_bits(), "{n}");
+        }
         assert_eq!(pairwise_sum(&[1.0, 2.0, 3.0]), 6.0);
         assert_eq!(mean(&[1.0, 2.0, 3.0, 4.0]), 2.5);
     }

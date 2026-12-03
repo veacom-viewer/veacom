@@ -318,8 +318,9 @@ pub enum Stop {
     NoWallToMeasure,
 }
 
+#[cfg(test)]
 impl Stop {
-    pub fn as_str(self) -> &'static str {
+    pub(super) fn as_str(self) -> &'static str {
         match self {
             Self::EndOfLumen => "end of lumen",
             Self::Limit => "limit",

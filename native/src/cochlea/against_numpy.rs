@@ -229,7 +229,10 @@ fn routines_match_numpy_and_scipy() {
             &signal::savgol_interp(&floats(&c["x"]), w).unwrap(),
             &floats(&c["out"]),
         ));
-        largest = largest.max(worst(&signal::savgol_coeffs(w), &floats(&c["coeffs"])));
+        largest = largest.max(worst(
+            &signal::savgol_coeffs(w).unwrap(),
+            &floats(&c["coeffs"]),
+        ));
     }
     report("savgol", cases.len(), 0, largest);
     assert!(largest < 1e-12);

@@ -78,9 +78,13 @@ pub(crate) fn wall_curve(tr: &Track, r_rw: f64, p: &Params) -> Result<WallCurve>
     }
     let mut carried = vec![false; n];
     for (&t, _) in tr.theta.iter().zip(&tr.carried).filter(|&(_, &c)| c) {
-        if let Some(c) = usize::try_from(t).ok().and_then(|t| carried.get_mut(t)) {
-            *c = true;
-        }
+        // The Python raises IndexError for a carried degree past the last measured one. One below 0 it would count
+        // from the end, through numpy's negative indexing, and flag another degree; that is refused here. `track_wall`
+        // gives neither: only forward degrees are carried, and the track ends on a measured one.
+        let Some(c) = usize::try_from(t).ok().and_then(|t| carried.get_mut(t)) else {
+            bail!("the carried degree {t} lies outside the wall, 0 to {t_hi} degrees");
+        };
+        *c = true;
     }
     Ok(WallCurve {
         theta: (0..n as i32).collect(),
@@ -118,7 +122,8 @@ impl Measures {
             .and_then(|(_, v)| *v)
     }
 
-    pub fn deg_at(&self, mm: f64) -> Option<f64> {
+    #[cfg(test)]
+    pub(super) fn deg_at(&self, mm: f64) -> Option<f64> {
         self.deg_at_mm
             .iter()
             .find(|(m, _)| *m == mm)
@@ -164,11 +169,50 @@ pub(crate) fn measures(cv: &WallCurve) -> Measures {
 
 #[cfg(test)]
 mod tests {
+    use super::super::wall::Stop;
     use super::*;
 
     #[test]
     fn runs_cover_the_ends() {
         assert_eq!(runs(&[true, true, false, true]), vec![(0, 1), (3, 3)]);
         assert_eq!(runs(&[false, false]), vec![]);
+    }
+
+    /// The wall of a track with a constant radius and height, one carried degree in it.
+    fn curve_with_carried(theta: std::ops::RangeInclusive<i32>, carried: i32) -> Result<WallCurve> {
+        let theta: Vec<i32> = theta.collect();
+        let track = Track {
+            r: vec![4.0; theta.len()],
+            z: vec![0.5; theta.len()],
+            carried: theta.iter().map(|&t| t == carried).collect(),
+            theta,
+            stop_forward: Stop::EndOfLumen,
+            stop_backward: Stop::EndOfLumen,
+            joined_deg: 0,
+        };
+        wall_curve(&track, 5.0, &Params::default())
+    }
+
+    #[test]
+    fn a_carried_degree_outside_the_wall_is_refused() {
+        // Each comment says what `wall_curve` in `prepare/reference.py` does with the same track.
+        // Carried at 35 of 0 to 40: flagged at 35.
+        let inside = curve_with_carried(0..=40, 35).unwrap();
+        assert_eq!(
+            (inside.end_deg, runs(&inside.carried)),
+            (40, vec![(35, 35)])
+        );
+        // Carried at 40, past the last measured degree: "IndexError: index 40 is out of bounds for axis 0 with size 40".
+        let past = curve_with_carried(0..=40, 40).unwrap_err().to_string();
+        assert_eq!(
+            past,
+            "the carried degree 40 lies outside the wall, 0 to 39 degrees"
+        );
+        // Carried at -1 of -1 to 39: numpy counts from the end and flags degree 39, a measured one.
+        let below = curve_with_carried(-1..=39, -1).unwrap_err().to_string();
+        assert_eq!(
+            below,
+            "the carried degree -1 lies outside the wall, 0 to 39 degrees"
+        );
     }
 }

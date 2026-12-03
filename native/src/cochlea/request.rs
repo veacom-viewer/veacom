@@ -8,12 +8,20 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
+use super::volume::spacing;
 use super::{Affine, Mask, Params, summarize, trace};
 
 /// The longest side of the outline's grid, in voxels. The app sends 192 (19.2 mm at 0.1 mm).
-pub const MAX_SIDE: usize = 256;
+const MAX_SIDE: usize = 256;
 /// The shortest: a grid smaller than this cannot hold a cochlea at any spacing the app uses.
 const MIN_SIDE: usize = 8;
+/// The shortest step of the grid along one of its axes, in mm: a tenth of the app's 0.1 mm (the fixtures hold 0.1 to
+/// 0.2). A grid of `MAX_SIDE` voxels at 0.01 mm is 2.56 mm long, less than the least distance a round window lies from
+/// the axis (`r_rw_lo_mm`, 3 mm), so no finer grid holds a basal turn.
+const MIN_STEP_MM: f64 = 0.01;
+/// The longest: a hundred times the app's. One voxel of 10 mm is wider than the largest distance a round window lies
+/// from the axis (`r_rw_hi_mm`, 8 mm), so a coarser grid shows no turn.
+const MAX_STEP_MM: f64 = 10.0;
 
 /// What the app sends: the lumen as a mask on a grid, the grid's voxel-to-world affine (row-major 4 × 4, world mm), and
 /// the round window and apex points in world mm. `mask` is the mask's voxels in C order (the last axis fastest),
@@ -126,8 +134,19 @@ fn check_affine(affine: &Affine) -> Result<(), MeasureError> {
     let det = m(0, 0) * (m(1, 1) * m(2, 2) - m(1, 2) * m(2, 1))
         - m(0, 1) * (m(1, 0) * m(2, 2) - m(1, 2) * m(2, 0))
         + m(0, 2) * (m(1, 0) * m(2, 1) - m(1, 1) * m(2, 0));
+    // Finite entries can overflow in the products: an infinite determinant, or NaN from the difference of two.
+    if !det.is_finite() {
+        return Err(invalid("the outline's affine has no finite determinant"));
+    }
     if det.abs() < 1e-12 {
         return Err(invalid("the outline's affine is singular"));
+    }
+    // The columns are the grid's steps. A length that overflows is not in the range either.
+    if spacing(affine)
+        .iter()
+        .any(|step| !(MIN_STEP_MM..=MAX_STEP_MM).contains(step))
+    {
+        return Err(invalid("the outline's voxel size is out of range"));
     }
     Ok(())
 }
@@ -192,23 +211,29 @@ mod tests {
     use super::*;
     use std::io::Read;
 
+    const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/cochlea");
+
+    fn fixture(name: &str) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(format!("{DIR}/{name}.json")).unwrap()).unwrap()
+    }
+
+    fn affine_of(doc: &serde_json::Value) -> Affine {
+        std::array::from_fn(|r| std::array::from_fn(|c| doc["affine"][r][c].as_f64().unwrap()))
+    }
+
     /// The parity phantom `phantom_fine_r_cochlea` as the app would send it.
     fn phantom() -> MeasureRequest {
-        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/cochlea");
-        let doc: serde_json::Value = serde_json::from_slice(
-            &std::fs::read(format!("{dir}/phantom_fine_r_cochlea.json")).unwrap(),
-        )
-        .unwrap();
+        let doc = fixture("phantom_fine_r_cochlea");
         let mut packed = Vec::new();
         flate2::read::ZlibDecoder::new(
-            &std::fs::read(format!("{dir}/phantom_fine_r_cochlea.mask.zlib")).unwrap()[..],
+            &std::fs::read(format!("{DIR}/phantom_fine_r_cochlea.mask.zlib")).unwrap()[..],
         )
         .read_to_end(&mut packed)
         .unwrap();
         let num = |v: &serde_json::Value| v.as_f64().unwrap();
         MeasureRequest {
             shape: std::array::from_fn(|i| doc["shape"][i].as_u64().unwrap() as usize),
-            affine: std::array::from_fn(|r| std::array::from_fn(|c| num(&doc["affine"][r][c]))),
+            affine: affine_of(&doc),
             mask: packed.iter().map(|b| format!("{b:02x}")).collect(),
             round_window: std::array::from_fn(|i| num(&doc["round_window"][i])),
             apex: std::array::from_fn(|i| num(&doc["seed_point"][i])),
@@ -314,14 +339,22 @@ mod tests {
             with(&|r| r.mask = "0".repeat(good.mask.len())),
             Some(MeasureError::Invalid(_))
         ));
-        assert!(matches!(
+        assert_eq!(
             with(&|r| r.affine[0][0] = f64::NAN),
-            Some(MeasureError::Invalid(_))
-        ));
-        assert!(matches!(
+            Some(invalid("the outline's affine is not a finite affine"))
+        );
+        assert_eq!(
             with(&|r| r.affine = [[0.0; 4], [0.0; 4], [0.0; 4], [0.0, 0.0, 0.0, 1.0]]),
-            Some(MeasureError::Invalid(_))
-        ));
+            Some(invalid("the outline's affine is singular"))
+        );
+        // One step of the phantom's 0.1 mm grid at 0.005 mm, then one at 20 mm.
+        for (axis, step) in [(0, 0.005), (2, 20.0)] {
+            assert_eq!(
+                with(&|r| r.affine[axis][axis] = step),
+                Some(invalid("the outline's voxel size is out of range")),
+                "{step} mm"
+            );
+        }
         assert!(matches!(
             with(&|r| r.round_window[1] = f64::INFINITY),
             Some(MeasureError::Invalid(_))
@@ -334,6 +367,47 @@ mod tests {
             r.mask = packed.iter().map(|b| format!("{b:02x}")).collect();
         });
         assert!(matches!(lone, Some(MeasureError::Failed(_))), "{lone:?}");
+    }
+
+    #[test]
+    fn refuses_an_affine_whose_numbers_overflow_or_whose_steps_are_out_of_range() {
+        let grid = |a: f64, b: f64, c: f64| -> Affine {
+            [
+                [a, 0.0, 0.0, 0.0],
+                [0.0, b, 0.0, 0.0],
+                [0.0, 0.0, c, 0.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ]
+        };
+        // Finite entries, but 1e155 * 1e155 is infinite: an infinite determinant.
+        let no_determinant = Err(invalid("the outline's affine has no finite determinant"));
+        assert_eq!(check_affine(&grid(1e155, 1e155, 1e155)), no_determinant);
+        // Every entry 1e200: the difference of two infinite products, NaN, which is not below the singular threshold.
+        let mut full = grid(1e200, 1e200, 1e200);
+        for row in &mut full[..3] {
+            row[..3].fill(1e200);
+        }
+        assert_eq!(check_affine(&full), no_determinant);
+        let out_of_range = Err(invalid("the outline's voxel size is out of range"));
+        assert_eq!(check_affine(&grid(0.005, -0.1, 0.1)), out_of_range);
+        assert_eq!(check_affine(&grid(0.1, -0.1, 20.0)), out_of_range);
+        // The determinant is finite, -1e198, but the first column's length overflows.
+        assert_eq!(check_affine(&grid(1e200, -0.1, 0.1)), out_of_range);
+        // The ends of the range are in it.
+        assert_eq!(check_affine(&grid(0.01, 0.01, 0.01)), Ok(()));
+        assert_eq!(check_affine(&grid(10.0, 10.0, 10.0)), Ok(()));
+    }
+
+    #[test]
+    fn takes_the_affine_of_every_phantom() {
+        // Steps of 0.1 mm, and 0.156 and 0.2 mm on the CT phantom.
+        let cases = fixture("fixtures")["phantom_cases"].clone();
+        let cases = cases.as_array().unwrap();
+        assert_eq!(cases.len(), 6);
+        for name in cases {
+            let name = name.as_str().unwrap();
+            assert_eq!(check_affine(&affine_of(&fixture(name))), Ok(()), "{name}");
+        }
     }
 
     #[test]

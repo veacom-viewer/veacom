@@ -32,7 +32,7 @@ use anyhow::{Result, ensure};
 
 pub use axis::{FitDiagnostics, Frame, GateDiagnostics, StartDiagnostics};
 pub use curve::{Measures, WallCurve};
-pub use request::{MAX_SIDE, MeasureError, MeasureRequest, SceneInputs, measure_request};
+pub use request::{MeasureError, MeasureRequest, SceneInputs, measure_request};
 pub use volume::Affine;
 pub use wall::{CylinderGrid, Stop, Track};
 
@@ -263,7 +263,8 @@ pub fn summarize(t: &Trace, p: &Params) -> Summary {
 }
 
 /// `trace` then `summarize`.
-pub fn construct(
+#[cfg(test)]
+fn construct(
     mask: &Mask,
     affine: &Affine,
     round_window: [f64; 3],
@@ -274,7 +275,8 @@ pub fn construct(
 }
 
 /// Angle between two axes, in degrees, and their distance at the round-window level of the first, in mm.
-pub fn axis_difference(a: &Frame, b: &Frame) -> (f64, f64) {
+#[cfg(test)]
+fn axis_difference(a: &Frame, b: &Frame) -> (f64, f64) {
     let angle = linalg::dot(a.z, b.z)
         .abs()
         .clamp(-1.0, 1.0)

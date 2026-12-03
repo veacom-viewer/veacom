@@ -1,6 +1,6 @@
 //! One-dimensional numpy and scipy routines the construction uses, with their exact meaning.
 
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 
 use super::linalg::solve;
 
@@ -84,8 +84,17 @@ pub(crate) fn interp(x: f64, xp: &[f64], fp: &[f64]) -> f64 {
 
 /// Least-squares polynomial of degree `order` through (t, y), evaluated at `at`. Solved on centred abscissae by the
 /// normal equations, which for the windows used here agree with numpy's `polyfit` and `polyval` to rounding.
-fn polyfit_eval(t: &[f64], y: &[f64], at: &[f64]) -> Vec<f64> {
+///
+/// Two inputs are refused. A sample that is not finite: the `lstsq` under scipy's `savgol_filter` raises on it. And
+/// abscissae that do not determine the polynomial (fewer than three different ones): numpy's `polyfit` warns there
+/// (`RankWarning`) and returns the least-squares fit of smallest norm, which the normal equations do not have.
+/// `savgol_interp` never asks for the second: its windows hold three samples or more.
+fn polyfit_eval(t: &[f64], y: &[f64], at: &[f64]) -> Result<Vec<f64>> {
     const ORDER: usize = 2;
+    ensure!(
+        y.iter().all(|v| v.is_finite()),
+        "array must not contain infs or NaNs"
+    );
     let centre = t.iter().sum::<f64>() / t.len() as f64;
     let mut g = [[0.0; ORDER + 1]; ORDER + 1];
     let mut rhs = [[0.0; 1]; ORDER + 1];
@@ -99,19 +108,20 @@ fn polyfit_eval(t: &[f64], y: &[f64], at: &[f64]) -> Vec<f64> {
             }
         }
     }
-    let Ok(c) = solve(g, rhs) else {
-        return vec![f64::NAN; at.len()];
-    };
-    at.iter()
+    let c = solve(g, rhs).context("the abscissae do not determine a quadratic")?;
+    Ok(at
+        .iter()
         .map(|&x| {
             let s = x - centre;
             (c[2][0] * s + c[1][0]) * s + c[0][0]
         })
-        .collect()
+        .collect())
 }
 
-/// scipy's `savgol_coeffs(window, 2)`: weights of the least-squares quadratic at the window's centre.
-pub(super) fn savgol_coeffs(window: usize) -> Vec<f64> {
+/// scipy's `savgol_coeffs(window, 2)`: weights of the least-squares quadratic at the window's centre. As scipy, it
+/// refuses a window too short for a quadratic; from three samples on the system below has a solution.
+pub(super) fn savgol_coeffs(window: usize) -> Result<Vec<f64>> {
+    ensure!(window > 2, "polyorder must be less than window_length");
     let half = (window / 2) as f64;
     let offsets: Vec<f64> = (0..window).map(|i| i as f64 - half).collect();
     // The fit at the centre is linear in the samples: the weight of sample k is the fit of the unit impulse at k.
@@ -124,28 +134,27 @@ pub(super) fn savgol_coeffs(window: usize) -> Vec<f64> {
             }
         }
     }
-    let Ok(u) = solve(g, [[1.0], [0.0], [0.0]]) else {
-        return vec![f64::NAN; window];
-    };
-    offsets
+    let u = solve(g, [[1.0], [0.0], [0.0]])?;
+    Ok(offsets
         .iter()
         .map(|&s| u[0][0] + u[1][0] * s + u[2][0] * s * s)
-        .collect()
+        .collect())
 }
 
 /// scipy's `savgol_filter(x, window, 2, mode="interp")`, `window` odd and at most `x.len()`: the centred
 /// least-squares quadratic inside; within half a window of either end, the quadratic fitted to the first or last
-/// `window` samples.
+/// `window` samples. A sample that is not finite is refused in those two windows, as scipy refuses it there; further
+/// in, the values around it come out NaN, as scipy's do.
 pub(crate) fn savgol_interp(x: &[f64], window: usize) -> Result<Vec<f64>> {
     let n = x.len();
-    // scipy refuses both: the quadratic needs more than 2 samples, and "interp" a window within the data.
-    ensure!(window > 2, "polyorder must be less than window_length");
+    // scipy refuses both: "interp" needs a window within the data, and the quadratic more than 2 samples
+    // (`savgol_coeffs`).
     ensure!(
         window <= n,
         "window_length must be less than or equal to the size of x"
     );
     let half = window / 2;
-    let w = savgol_coeffs(window);
+    let w = savgol_coeffs(window)?;
     let mut y = vec![0.0; n];
     for i in half..n - half {
         let mut acc = x[i] * w[half];
@@ -155,9 +164,9 @@ pub(crate) fn savgol_interp(x: &[f64], window: usize) -> Result<Vec<f64>> {
         y[i] = acc;
     }
     let t: Vec<f64> = (0..window).map(|i| i as f64).collect();
-    let head = polyfit_eval(&t, &x[..window], &t[..half]);
+    let head = polyfit_eval(&t, &x[..window], &t[..half])?;
     y[..half].copy_from_slice(&head);
-    let tail = polyfit_eval(&t, &x[n - window..], &t[half + 1..]);
+    let tail = polyfit_eval(&t, &x[n - window..], &t[half + 1..])?;
     y[n - half..].copy_from_slice(&tail);
     Ok(y)
 }
@@ -248,7 +257,7 @@ mod tests {
         for (i, w) in want {
             assert!((s[i] - w).abs() < 1e-12, "{i}: {} vs {w}", s[i]);
         }
-        let c = savgol_coeffs(61);
+        let c = savgol_coeffs(61).unwrap();
         for (k, v) in c.iter().enumerate() {
             let j = k as f64 - 30.0;
             assert!((v - (8367.0 - 15.0 * j * j) / 226737.0).abs() < 1e-15);
@@ -262,6 +271,45 @@ mod tests {
         assert!(savgol_interp(&x, 1).is_err());
         assert!(savgol_interp(&x, 21).is_err());
         assert!(savgol_interp(&x, 3).is_ok());
+        // savgol_coeffs raises the first by itself.
+        for window in 0..=2 {
+            let error = savgol_coeffs(window).unwrap_err().to_string();
+            assert_eq!(error, "polyorder must be less than window_length");
+        }
+        // savgol_filter(x, 5, 2, mode="interp") with x[1] or x[18] NaN or infinite, in the first or last window:
+        // "array must not contain infs or NaNs".
+        for bad in [f64::NAN, f64::INFINITY] {
+            for at in [1, 18] {
+                let mut x = x.clone();
+                x[at] = bad;
+                let error = savgol_interp(&x, 5).unwrap_err().to_string();
+                assert_eq!(error, "array must not contain infs or NaNs", "x[{at}]");
+            }
+        }
+        // With x[10] NaN, outside both windows, scipy returns NaN at 8 to 12 and numbers elsewhere.
+        let mut inner = x.clone();
+        inner[10] = f64::NAN;
+        let y = savgol_interp(&inner, 5).unwrap();
+        for (i, v) in y.iter().enumerate() {
+            assert_eq!(v.is_nan(), (8..=12).contains(&i), "y[{i}]");
+        }
+    }
+
+    #[test]
+    fn polyfit_refuses_abscissae_that_do_not_determine_a_quadratic() {
+        // numpy.polyval(numpy.polyfit([0, 1, 2], [1, 2, 5], 2), [0, 3]) is [1, 10].
+        let fit = polyfit_eval(&[0.0, 1.0, 2.0], &[1.0, 2.0, 5.0], &[0.0, 3.0]).unwrap();
+        assert!((fit[0] - 1.0).abs() < 1e-12 && (fit[1] - 10.0).abs() < 1e-12);
+        // numpy.polyfit([0, 1], [1, 2], 2) and numpy.polyfit([0, 0, 2, 2], [1, 2, 3, 5], 2) warn (RankWarning) and
+        // return the fit of smallest norm, [0.5, 0.5, 1] and [0.3125, 0.625, 1.5]. The normal equations are singular
+        // there, and the port says so instead of answering NaN.
+        for (t, y) in [
+            (&[0.0, 1.0][..], &[1.0, 2.0][..]),
+            (&[0.0, 0.0, 2.0, 2.0][..], &[1.0, 2.0, 3.0, 5.0][..]),
+        ] {
+            let error = polyfit_eval(t, y, &[0.0]).unwrap_err().to_string();
+            assert_eq!(error, "the abscissae do not determine a quadratic");
+        }
     }
 
     #[test]
