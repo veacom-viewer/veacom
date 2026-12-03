@@ -62,6 +62,7 @@ contextBridge.exposeInMainWorld('veacom', {
   },
   cancelLandmarkModel: () => invoke('landmarks:cancel'),
   cochleaModel: part => invoke('cochlea:model', part).then(bytes => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)),
+  cancelCochleaModel: () => invoke('cochlea:cancel'),
   exampleEar: name => invoke('cochlea:exampleEar', name).then(bytes => bytes && bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)),
   labelFolder: { open: () => invoke('label:open'), film: (token, index) => invoke('label:film', token, index), write: (token, index, text) => invoke('label:write', token, index, text) },
   exportDicom: (seriesId, options) => invoke('dicom:export', seriesId, options),

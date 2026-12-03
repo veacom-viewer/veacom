@@ -9,7 +9,7 @@ import { cochleaScene, type CochleaScene } from '../imaging/cochleaScene';
 import { AGREEMENT_MM, finderInput, frameCentre, strayMm, trusted, type FoundEars } from '../imaging/earFinder';
 import { LOCATOR, MEASURER, modelBlock, type Affine, type Region, type Vec3 } from '../imaging/innerEar';
 import type { FinderTimings, InnerEarMessage, InnerEarReply, InnerEarRequest, InnerEarStep, Timings } from '../imaging/innerEar.worker';
-import type { Volume } from '../model';
+import type { DesktopBridge, Volume } from '../model';
 
 /** Edge of the cube the locator searches about the scan's middle, and of the cube the outline can fill about the
  * cochlea it found, mm. */
@@ -79,32 +79,49 @@ function ask(request: InnerEarRequest, signal?: AbortSignal, onStep?: (step: Inn
   });
 }
 
-/** Why a download failed: the desktop's main process says why (electron/model-files.cjs), and Electron puts the
- * channel's name before it. */
-const downloadDetail = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']*': (Error: )?/, '');
+/** Why a graph could not be had, in the reader's language, from what the desktop's main process
+ * (electron/model-files.cjs) or the browser's own download (web/siteModel.ts) said: bytes that are not the pinned file, a
+ * site that answered without the file, a request sent to another address, and otherwise the connection.
+ * tests/innerEarDownload.test.ts holds this to both sources' own errors. */
+export function downloadFailure(error: unknown): LocalizedError {
+  const said = error instanceof Error ? error.message : String(error);
+  if (said === 'checksum' || /larger than expected|incomplete/.test(said)) return new LocalizedError('innerEar.download.mismatch');
+  const status = /\(HTTP (\d{3})\)/.exec(said)?.[1];
+  if (status) return new LocalizedError('innerEar.download.notServed', { status });
+  if (/sent elsewhere/.test(said)) return new LocalizedError('innerEar.download.redirected');
+  return new LocalizedError('innerEar.download.connection');
+}
 
-/** Where the graphs come from: the bridge, with the engine that measures the outline. */
-function modelFiles(): (part: 'loc' | 'fine' | 'head') => Promise<ArrayBuffer> {
-  const bridge = window.veacom;
-  if (!bridge?.cochleaModel || !bridge.cochlea) throw new LocalizedError('innerEar.desktopOnly');
-  return bridge.cochleaModel;
+/** Where the graphs come from, and what stops their download: the bridge. */
+function modelFiles(): Pick<DesktopBridge, 'cochleaModel' | 'cancelCochleaModel'> {
+  if (!window.veacom) throw new LocalizedError('engine.desktopRequired');
+  return window.veacom;
+}
+
+/** The graphs `get` fetches. When `signal` aborts, a download under way is stopped where it runs (the desktop's main
+ * process, the browser's fetch) and this ends as a cancel, not as a download that failed. */
+async function download<T>(get: (files: DesktopBridge['cochleaModel']) => Promise<T>, failed: 'innerEar.noModel' | 'innerEar.noFinder', signal?: AbortSignal): Promise<T> {
+  const files = modelFiles();
+  signal?.throwIfAborted();
+  const stop = () => { void files.cancelCochleaModel().catch(() => {}); };
+  signal?.addEventListener('abort', stop, { once: true });
+  try { return await get(files.cochleaModel); } catch (error) {
+    if (signal?.aborted) throw abortError();
+    throw new LocalizedError(failed, { detail: errorMessage(downloadFailure(error)) });
+  } finally { signal?.removeEventListener('abort', stop); }
 }
 
 /** The two graphs, the first time this worker needs them. */
-async function models(): Promise<{ loc: ArrayBuffer; fine: ArrayBuffer } | undefined> {
+async function models(signal?: AbortSignal): Promise<{ loc: ArrayBuffer; fine: ArrayBuffer } | undefined> {
   if (loaded) return undefined;
-  const get = modelFiles();
-  try {
-    const [loc, fine] = await Promise.all([get('loc'), get('fine')]);
-    return { loc, fine };
-  } catch (error) { throw new LocalizedError('innerEar.noModel', { detail: downloadDetail(error) }); }
+  const [loc, fine] = await download(get => Promise.all([get('loc'), get('fine')]), 'innerEar.noModel', signal);
+  return { loc, fine };
 }
 
 /** The ear finder's graph, the first time this worker needs it: only a scan of the whole head asks for it. */
-async function finderGraph(): Promise<ArrayBuffer | undefined> {
+async function finderGraph(signal: AbortSignal): Promise<ArrayBuffer | undefined> {
   if (finderLoaded) return undefined;
-  const get = modelFiles();
-  try { return await get('head'); } catch (error) { throw new LocalizedError('innerEar.noFinder', { detail: downloadDetail(error) }); }
+  return download(get => get('head'), 'innerEar.noFinder', signal);
 }
 
 /** Both cochleae on a CT of the whole head or of both temporal bones (earFinder.holdsBothEars), or a reason the reader
@@ -114,7 +131,7 @@ export async function findEars(volume: Volume, options: { signal: AbortSignal; o
   const { signal, onStage } = options;
   if (volume.series.modality !== 'CT' || volume.series.valueUnit !== 'HU') throw new LocalizedError('innerEar.needsCt');
   onStage?.('model');
-  const graph = await finderGraph();
+  const graph = await finderGraph(signal);
   signal.throwIfAborted();
   onStage?.('ears');
   const started = performance.now(), centre = frameCentre(volume, options.crop), input = finderInput(volume, centre, options.crop);
@@ -135,7 +152,7 @@ export async function runInnerEar(volume: Volume, options: { signal: AbortSignal
   if (volume.series.modality !== 'CT' || volume.series.valueUnit !== 'HU') throw new LocalizedError('innerEar.needsCt');
   const cold = !loaded;
   onStage?.('model');
-  const graphs = await models();
+  const graphs = await models(signal);
   signal.throwIfAborted();
   // A fresh copy of the block the networks can reach: it is handed to the worker, never the volume's own pixels.
   const { scan, centre } = modelBlock(volume, options.crop, options.ear);

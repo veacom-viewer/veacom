@@ -123,16 +123,13 @@ export async function sampleSeries(series: Series, operation: import('./imaging/
     : bridge.measure(series.id, generation, revision, operation)), series.engineGeneration);
 }
 /** The research cochlea measurement (native/src/cochlea/request.rs) on an inner-ear outline: a mask on a grid (C order,
- * the last axis fastest), its voxel-to-world affine, and the round window and apex in world mm. Desktop only, as the
- * registration is. */
+ * the last axis fastest), its voxel-to-world affine, and the round window and apex in world mm. The desktop's engine and
+ * the browser's measure it alike. */
 export async function measureCochlea(engineGeneration: number | undefined, outline: { shape: [number, number, number]; affine: number[][]; mask: Uint8Array; roundWindow: Vec3; apex: Vec3 }): Promise<SceneInputs> {
   const packed = new Uint8Array(Math.ceil(outline.mask.length / 8));
   outline.mask.forEach((inside, index) => { if (inside) packed[index >> 3] |= 0x80 >> (index & 7); });
   const mask = Array.from(packed, byte => byte.toString(16).padStart(2, '0')).join('');
-  return brokerRequest((bridge, generation) => {
-    if (!bridge.cochlea) throw new Error(t('engine.desktopRequired'));
-    return bridge.cochlea({ generation, shape: outline.shape, affine: outline.affine, mask, roundWindow: outline.roundWindow, apex: outline.apex });
-  }, engineGeneration);
+  return brokerRequest((bridge, generation) => bridge.cochlea({ generation, shape: outline.shape, affine: outline.affine, mask, roundWindow: outline.roundWindow, apex: outline.apex }), engineGeneration);
 }
 /** Lays `moving` over `fixed`, two series of one engine, without changing either (native/src/registration.rs). */
 export async function registerSeries(fixed: Series, moving: Series): Promise<EngineRegistration> {

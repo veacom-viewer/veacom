@@ -8,3 +8,6 @@ import { createSiteModel, type SiteModelOptions } from './siteModel';
 const model = createSiteModel({ files: { ...manifest.files, ...finder.files } }, 'veacom-cochlea-model');
 
 export const cochleaModel = (part: 'loc' | 'fine' | 'head', options?: SiteModelOptions) => model.get(part, undefined, options);
+
+/** Stops the downloads under way; the next request starts again. */
+export const cancelCochleaModel = model.cancel;

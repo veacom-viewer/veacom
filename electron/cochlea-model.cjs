@@ -21,6 +21,7 @@ function createCochleaModel({ userData, folder = process.env.VEACOM_COCHLEA_MODE
 function registerCochleaModel({ handle, userData }) {
   const model = createCochleaModel({ userData });
   handle('cochlea:model', part => model.get(part));
+  handle('cochlea:cancel', () => model.cancel());
 }
 
 module.exports = { FILES, createCochleaModel, registerCochleaModel };

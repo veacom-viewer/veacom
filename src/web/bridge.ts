@@ -724,6 +724,7 @@ export function createWebBridge(): DesktopBridge {
     // The research inner ear (docs/cochlear-view.md): its model from this site, and the measurement on the outline it
     // draws in the engine, as the desktop's engine measures it.
     cochleaModel: part => loadCochleaModel().then(module => module.cochleaModel(part)),
+    async cancelCochleaModel() { if (cochleaModule) await cochleaModule.then(module => module.cancelCochleaModel(), () => {}); },
     async cochlea(request) {
       requireGeneration(request.generation);
       const { shape, affine, mask, roundWindow, apex } = request;

@@ -9,7 +9,8 @@
 // "Copied" holds only while Copy would give the copied text, so it goes with the language and with the switch.
 // Turning the feature off ends a caliper under way for one of its rows.
 // Last, the 3D view offers the research inner-ear model only with the switch on. The check keeps the model's download
-// offline, so it never fetches or runs the model, and the panel must say the download failed and why. The CT holds one
+// from arriving, so it never fetches or runs the model: Cancel must stop the first download in the main process, and the
+// panel must then say, in English and Turkish, that the download failed and why. The CT holds one
 // temporal bone, so the ear finder, which looks for both ears on wider CTs, is never asked for. The Research
 // section offers the example ears, and their pane says their files are not on this computer. At six window sizes a laptop really gives the app, in English and Turkish, nothing
 // in the 3D view or the example ears' pane runs past its pane or the window, the status bar shows, the inner-ear panel
@@ -65,16 +66,18 @@ async function main() {
       clipboard.writeText = text => { memory.text = String(text); };
       clipboard.readText = () => memory.text;
     });
-    // The models' downloads fail as they would offline (electron/model-files.cjs looks fetch up when it downloads): the
+    // The models' downloads never arrive (electron/model-files.cjs looks fetch up when it downloads): while holdModels is
+    // set each waits, as a slow one would, until the app stops it, and after that each fails as it would offline. The
     // check fetches no model and runs none.
     await desktop.evaluate(() => {
       const real = globalThis.fetch;
-      globalThis.askedModels = [];
+      globalThis.askedModels = []; globalThis.stoppedModels = 0; globalThis.holdModels = true;
       globalThis.fetch = (input, init) => {
         const url = String(input instanceof Request ? input.url : input);
         if (!url.startsWith('https://viewer.veacom.app/models/')) return real(input, init);
         globalThis.askedModels.push(url);
-        return Promise.reject(new Error('offline in this check'));
+        if (!globalThis.holdModels) return Promise.reject(new Error('offline in this check'));
+        return new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => { globalThis.stoppedModels++; reject(init.signal.reason); }, { once: true }));
       };
     });
     // The page's own size, not the window's: a window larger than the screen would run past it.
@@ -484,18 +487,32 @@ async function main() {
     await page.getByTestId('tool-inspector').click();
     check('Turning the feature off ends a caliper under way for one of its rows');
 
-    // The 3D view offers the research inner-ear model with the switch on. When its download fails it says so and why,
-    // under the research notice, and does not suggest a crop: the model never ran.
+    // The 3D view offers the research inner-ear model with the switch on. Cancel during its first download stops the
+    // download in the main process and leaves no failure behind.
     const innerEarButton = page.locator('.v3d-toolbar button', { hasText: 'Inner ear' }), innerEarPanel = page.getByTestId('volume-view').locator('.anatomy-panel');
+    const mainProcessHas = async (read, wanted, what) => {
+      for (let tries = 0; tries < 100 && await desktop.evaluate(read) !== wanted; tries++) await new Promise(resolve => setTimeout(resolve, 50));
+      assert.equal(await desktop.evaluate(read), wanted, what);
+    };
     await page.getByTestId('tool-3d').click();
     await page.getByTestId('volume-view').waitFor();
     await innerEarButton.click();
+    await mainProcessHas(() => globalThis.askedModels.length, 2, 'The first press asks for the model\'s two files.');
+    assert.equal(await innerEarPanel.locator('[role="status"]').textContent(), 'Loading the research model…Cancel');
+    await innerEarPanel.getByRole('button', { name: 'Cancel' }).click();
+    await innerEarPanel.waitFor({ state: 'detached' });
+    await mainProcessHas(() => globalThis.stoppedModels, 2, 'Cancel stops both downloads in the main process.');
+    check('Cancel during the inner-ear model\'s first download stops it in the main process and shows no failure');
+    // When the download fails the panel says so and why, under the research notice, and does not suggest a crop: the
+    // model never ran.
+    await desktop.evaluate(() => { globalThis.holdModels = false; });
+    await innerEarButton.click();
     await innerEarPanel.locator('[role="alert"]').waitFor();
     assert.equal(await innerEarPanel.locator('.anatomy-notice').textContent(), 'Research only, not for clinical use');
-    assert.equal(await innerEarPanel.locator('[role="alert"]').textContent(), 'The research inner-ear model could not be downloaded from viewer.veacom.app: offline in this check');
+    assert.equal(await innerEarPanel.locator('[role="alert"]').textContent(), 'The research inner-ear model could not be downloaded from viewer.veacom.app: no answer came. Check the connection and try again.');
     // This CT holds one temporal bone, 30 mm across: it goes straight to the model's own locator, without the ear finder.
     const asked = await desktop.evaluate(() => globalThis.askedModels);
-    assert.ok(asked.length > 0 && asked.every(url => /\/models\/f0s0_(loc|fine)\.onnx$/.test(url)), `The check asked for ${asked.join(', ')}.`);
+    assert.ok(asked.length === 4 && asked.every(url => /\/models\/f0s0_(loc|fine)\.onnx$/.test(url)), `The check asked for ${asked.join(', ')}.`);
     await settled();
     await page.screenshot({ path: path.join(output, 'inner-ear-no-model-en.png') });
     // At each size nothing runs past its pane or the window, the status bar stays in it, the panel sits beside the scene
@@ -532,6 +549,9 @@ async function main() {
     await page.getByTestId('tool-3d').click();
     await page.locator('.v3d-toolbar button', { hasText: 'İç kulak' }).click();
     await innerEarPanel.locator('[role="alert"]').waitFor();
+    assert.equal(await innerEarPanel.locator('[role="alert"]').textContent(), 'Araştırma iç kulak modeli viewer.veacom.app adresinden indirilemedi: yanıt gelmedi. Bağlantıyı kontrol edip yeniden deneyin.');
+    await settled();
+    await page.screenshot({ path: path.join(output, 'inner-ear-no-model-tr.png') });
     await layoutAt(panes3d, 'inner-ear-layout-tr');
     await page.getByTestId('volume-close').click();
     await page.getByTestId('tool-language').press('Enter');

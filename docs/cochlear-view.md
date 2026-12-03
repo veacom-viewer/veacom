@@ -163,8 +163,10 @@ their terms are under Both ears. Code: `src/imaging/innerEar.ts` (inputs and out
 `electron/cochlea-model.cjs` (the models' files).
 
 **Both ears.** On a region 120 mm or more from the patient's right to left (the scan, or the 3D view's crop), which holds
-a whole head or both temporal bones, the ear finder finds both cochleae first. A narrower region holds one ear at most
-and goes straight to the locator, as above. The 120 mm is the research card's rule for this network.
+a whole head or both temporal bones, the ear finder finds both cochleae first. A narrower region goes straight to the
+locator, as above. The 120 mm is the research card's rule for this network, which sends a volume cropped to one
+temporal bone (about 36 to 60 mm) to the locator and names no rule for the widths between. A region of that width can
+still hold both ears, and the locator's cube about its middle then lies between them: crop around one ear.
 
 - **The network** is OtoLocate-Head v5 of the cochlea research repository (`otoworld`), trained on the DeepMind TCIA
   head and neck CTs, released under CC BY 4.0, and on unmarked TotalSegmentator CTs (CC BY 4.0). As of December 2026,
@@ -235,7 +237,10 @@ scans of the Stebani set (CC BY 4.0) and exported with `view3d/onnx_check.py`;
   checks them and keeps them in Cache Storage.
 - **Development:** they are also read from the folder that `VEACOM_COCHLEA_MODEL_DIR` names (`f0s0_loc.onnx`,
   `f0s0_fine.onnx`, `otolocate_head_v5_ccby_fp16.onnx`).
-- **When the download fails,** the panel says so and why.
+- **When the download fails,** the panel says so and why, in the reader's language: no answer, a site that answered
+  without the file (with its HTTP status), a request sent to another address, or a file that is not the pinned one.
+- **Cancel** stops a download under way, in the main process or the browser's fetch (`cochlea:cancel`), as closing the
+  3D view or changing the series does. Files already checked stay kept (`tests/innerEarDownload.test.ts`).
 
 **Checks.** Unit tests compare the inputs with the research functions (`tests/innerEar.test.ts`) and the surface and the
 scene with the hand-over's vectors (`tests/innerEarMesh.test.ts`, `tests/cochleaScene.test.ts`), and check the drawing
