@@ -27,23 +27,21 @@ describe('the model\'s graphs on the desktop', () => {
     const userData = await mkdtemp(path.join(tmpdir(), 'veacom-model-test-'));
     directories.push(userData);
     const files = { ...manifest, files: { ...manifest.files, stageA: entry } };
-    const cdn = 'https://release-assets.githubusercontent.com/synthetic';
-    const fetchImpl = mock.fn(async (url: string) => url.startsWith('https://github.com/')
-      ? new Response(null, { status: 302, headers: { location: cdn } }) : new Response(new Uint8Array(served)));
+    const fetchImpl = mock.fn(async (_url: string) => new Response(new Uint8Array(served)));
     const progress: number[] = [];
     const model = createLandmarkModel({ userData, fetchImpl, manifest: files, notify: (_part: string, received: number) => progress.push(received) });
     return { model, fetchImpl, userData, progress };
   }
 
-  it('downloads from the release, checks the hash, keeps the file and uses it the next time', async () => {
+  it('downloads from the site, checks the hash, keeps the file and uses it the next time', async () => {
     const { bytes, entry } = graph();
     const { model, fetchImpl, userData, progress } = await setup(bytes, entry);
     assert.deepEqual(Buffer.from(await model.get('stageA')), bytes);
-    assert.equal(fetchImpl.mock.calls[0].arguments[0], manifest.release + entry.file);
+    assert.equal(fetchImpl.mock.calls[0].arguments[0], `https://viewer.veacom.app/models/${entry.file}`);
     assert.equal(progress.at(-1), bytes.length);
     assert.deepEqual(await readdir(path.join(userData, 'landmark-model')), [`${entry.sha256}.onnx`]);
     assert.deepEqual(Buffer.from(await model.get('stageA')), bytes);
-    assert.equal(fetchImpl.mock.callCount(), 2, 'The kept file needs no download.');
+    assert.equal(fetchImpl.mock.callCount(), 1, 'The kept file needs no download.');
   });
 
   it('refuses a file that does not match, keeps nothing, and asks only for its own two files', async () => {
@@ -61,8 +59,7 @@ describe('the model\'s graphs on the desktop', () => {
     directories.push(userData);
     let calls = 0;
     // The first download never ends unless it is stopped; the second answers.
-    const fetchImpl = mock.fn((url: string, init: { signal: AbortSignal }) => {
-      if (url.startsWith('https://github.com/')) return Promise.resolve(new Response(null, { status: 302, headers: { location: 'https://release-assets.githubusercontent.com/synthetic' } }));
+    const fetchImpl = mock.fn((_url: string, init: { signal: AbortSignal }) => {
       if (calls++ === 0) return new Promise<Response>((_, reject) => init.signal.addEventListener('abort', () => reject(new Error('aborted'))));
       return Promise.resolve(new Response(new Uint8Array(bytes)));
     });
@@ -82,7 +79,7 @@ describe('the model\'s graphs on the desktop', () => {
     await writeFile(kept, Buffer.alloc(entry.bytes));
     assert.deepEqual(Buffer.from(await model.get('stageA')), bytes);
     assert.deepEqual(await readFile(kept), bytes);
-    assert.equal(fetchImpl.mock.callCount(), 4);
+    assert.equal(fetchImpl.mock.callCount(), 2);
   });
 });
 

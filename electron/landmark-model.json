@@ -1,6 +1,7 @@
 {
   "name": "veacom-landmarks-r7",
-  "release": "https://github.com/veacom-viewer/veacom/releases/download/v0.1.0-beta.3/",
+  "repository": "ainergiz/veacom-landmarks",
+  "revision": "9cf661a54e35fea16f49bde469ac9a749d2b037e",
   "files": {
     "stageA": { "file": "veacom-landmarks-r7-stagea.onnx", "bytes": 8145651, "sha256": "9cf71c3706b01c9463fb429b43da071c5c40dabe6b549f95532a64409d48320e" },
     "stageB": { "file": "veacom-landmarks-r7-stageb.onnx", "bytes": 10165138, "sha256": "65aa7966188d82103c4b15e60ad40a4f833dd0c73229923a722f249b5d95d191" },

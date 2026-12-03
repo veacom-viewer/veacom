@@ -9,8 +9,9 @@ reader accepts or moves it. The model was trained and checked in veacom-train (`
 
 Code: `src/imaging/deformity/suggest.ts` (the v3 input contract and decoding), `suggest.worker.ts` (onnxruntime-web in a
 Worker), `src/ui/landmarkSuggestions.ts` (when it may run, OOD presence gate, loading the files),
-`electron/landmark-model.cjs` and `src/web/landmarkModel.ts` (download and cache). Tests:
-`tests/landmark-model.test.ts`, `tests/landmark-download.test.ts`, `tests/deformity-plan.test.ts`.
+`electron/landmark-model.cjs`, `electron/model-files.cjs` and `src/web/landmarkModel.ts` (download and cache), and
+`web/site/worker.js` (the site hands the files out from Hugging Face). Tests: `tests/landmark-model.test.ts`,
+`tests/landmark-download.test.ts`, `tests/model-files.test.ts`, `tests/deformity-plan.test.ts`.
 
 ## The model (`veacom-landmarks-r7`, v3 contract)
 
@@ -146,10 +147,18 @@ the model is not sure and suggests nothing:
 On the reader's computer only. The film's pixels go to a Worker in the page, as a copy, and the points come back; the
 only request is for the model's two files, the first time.
 
+The files live on Hugging Face, in [ainergiz/veacom-landmarks](https://huggingface.co/ainergiz/veacom-landmarks), at the
+revision `electron/landmark-model.json` pins.
+- **How they are served:** the site's Worker (`web/site/worker.js`) hands out exactly those files under
+  `viewer.veacom.app/models/`, and Cloudflare keeps a copy at its edge. The page and the desktop app both download
+  them from there, so the page connects only to its own site.
+- **Older apps:** the app's releases up to 0.1.0-beta.4 still download them from the GitHub release `v0.1.0-beta.3`,
+  which keeps them for that reason.
+
 | | Files from | Kept in | Runtime |
 | --- | --- | --- | --- |
-| Browser | `models/` on the site itself (`web/site/prepare.mjs` downloads from the release and verifies SHA-256) | Cache Storage | onnxruntime-web 1.31.1, WebAssembly SIMD, 4 threads when cross-origin isolated (`viewer.veacom.app`), 1 otherwise |
-| Desktop | GitHub release `v0.1.0-beta.3`, verified against SHA-256 before caching and before use | `userData/landmark-model` | onnxruntime-web 1.31.1, WebAssembly SIMD, 1 thread |
+| Browser | `viewer.veacom.app/models/`, verified against SHA-256 before caching and before use | Cache Storage | onnxruntime-web 1.31.1, WebAssembly SIMD, 4 threads when cross-origin isolated (`viewer.veacom.app`), 1 otherwise |
+| Desktop | `viewer.veacom.app/models/` (`electron/model-files.cjs`: that address only, no redirect, no credentials), verified against SHA-256 before caching and before use | `userData/landmark-model` | onnxruntime-web 1.31.1, WebAssembly SIMD, 1 thread |
 
 **Speed** on Apple Silicon (Mendeley HTO 49_0, 2,860 × 9,289 pixels, all seven crops):
 - **Browser (`viewer.veacom.app`, 4 threads, cross-origin isolated):** **0.59 s** warm (window 57 ms, Stage A 144 ms,

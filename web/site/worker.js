@@ -1,6 +1,58 @@
 // viewer.veacom.app: the browser build of VEAcom, served from ./public (made by prepare.mjs) with the headers it needs.
 // The files a user opens never reach this Worker: the page reads them on the user's computer. The Worker only hands
 // out the site's own files, and only for reading.
+//
+// It also hands out the models' files under /models/, for the page and for the desktop app (electron/model-files.cjs).
+// They live on Hugging Face, and the Worker fetches each from the repository and revision VEAcom's manifest pins.
+// Nothing else is fetched: a name that is not in a manifest is not found. The Worker keeps each file it fetched in
+// Cloudflare's cache under its own address, so Hugging Face is asked rarely and never sees who asked; only a whole file
+// is kept, never Hugging Face's short-lived redirect or an error. The page still connects only to this site.
+import landmarks from '../../electron/landmark-model.json' with { type: 'json' };
+
+/** Each model file the site hands out, by its name under /models/, and where it lives on Hugging Face. When a manifest
+ * moves on to a new file, the old one stays listed here (as a manifest of retired files), because app releases that
+ * pinned it still ask for it. */
+const MODEL_FILES = new Map([landmarks].flatMap(manifest => Object.values(manifest.files).map(entry =>
+  [entry.file, `https://huggingface.co/${manifest.repository}/resolve/${manifest.revision}/${entry.file}`])));
+
+/** A model file, from Cloudflare's cache or from Hugging Face, streamed as it arrives; the reader checks its size and
+ * SHA-256 against the manifest. `waitUntil` lets the copy for the cache finish after the answer. */
+async function modelFile(name, request, policy, waitUntil) {
+  const source = MODEL_FILES.get(name);
+  if (!source) return new Response('Not found', { status: 404, headers: policy });
+  const headers = new Headers(policy);
+  headers.set('Content-Type', 'application/octet-stream');
+  headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  // Kept under the site's own address (the revision is fixed, so the file never changes). Cloudflare has the cache;
+  // elsewhere, as in the checks run by Node, every request goes to Hugging Face.
+  const cache = globalThis.caches?.default, key = new Request(new URL(`/models/${name}`, request.url).href);
+  let body, length;
+  const kept = await cache?.match(key);
+  if (kept?.body) {
+    body = kept.body;
+    length = kept.headers.get('Content-Length');
+  } else {
+    // No caching of the request itself: Hugging Face answers with a redirect to an address that expires.
+    const upstream = await fetch(source, { headers: { Accept: 'application/octet-stream' }, cache: 'no-store' });
+    if (!upstream.ok || !upstream.body) {
+      await upstream.body?.cancel();
+      return new Response(`The model file is not available (HTTP ${upstream.status}).`, { status: 502, headers: policy });
+    }
+    length = upstream.headers.get('Content-Length');
+    body = upstream.body;
+    if (cache) {
+      const [answer, copy] = body.tee();
+      body = answer;
+      const stored = new Headers({ 'Content-Type': 'application/octet-stream', 'Cache-Control': 'public, max-age=31536000, immutable' });
+      if (length) stored.set('Content-Length', length);
+      // A copy the cache refused costs only another fetch from Hugging Face; Cloudflare's logs say so.
+      waitUntil(cache.put(key, new Response(copy, { headers: stored })).catch(error => console.error(`The model file ${name} was not cached:`, error)));
+    }
+  }
+  if (length) headers.set('Content-Length', length);
+  if (request.method === 'HEAD') { await body.cancel(); return new Response(null, { status: 200, headers }); }
+  return new Response(body, { status: 200, headers });
+}
 
 const HEADERS = {
   // Cross-origin isolation: SharedArrayBuffer, so the engine can decode on several threads.
@@ -34,7 +86,7 @@ function contentPolicy(origin) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, context) {
     const url = new URL(request.url);
     // Over plain HTTP the page cannot work (no secure context) and could be changed on the way: always HTTPS. Cloudflare
     // says how the visitor came; wrangler dev on this computer says nothing and is left alone.
@@ -46,6 +98,9 @@ export default {
     const policy = { ...HEADERS, 'Content-Security-Policy': contentPolicy(url.origin) };
     if (request.method !== 'GET' && request.method !== 'HEAD') {
       return new Response(null, { status: 405, headers: { ...policy, Allow: 'GET, HEAD' } });
+    }
+    if (url.pathname.startsWith('/models/')) {
+      return modelFile(url.pathname.slice('/models/'.length), request, policy, promise => context?.waitUntil(promise));
     }
     const response = await env.ASSETS.fetch(request);
     const headers = new Headers(response.headers);
