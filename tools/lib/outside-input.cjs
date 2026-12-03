@@ -10,7 +10,7 @@
 // tools/windows-vm/ui-windows-checks.cjs needs real input.
 
 /**
- * Makes the application window ignore real input, and keeps it out of sight, for the rest of the check. Call it straight after `firstWindow()`:
+ * Makes the application window ignore real input, and on macOS keeps it out of sight, for the rest of the check. Call it straight after `firstWindow()`:
  * electron/main.cjs creates the window hidden and shows it on `ready-to-show`, and this makes that `show()` leave the
  * app inactive. Whenever the app becomes the active one all the same, it is hidden at once, and its window keeps drawing.
  * @param desktop Playwright's ElectronApplication
@@ -25,9 +25,10 @@ async function ignoreOutsideInput(desktop) {
       window.webContents.setBackgroundThrottling(false);
       window.setFocusable(false);
       window.setIgnoreMouseEvents(true);
-      // Out of sight, so it never covers what the person at the computer is doing (setOpacity does nothing on Linux).
-      // It still draws: screenshots and measurements come from the page, not from the screen.
-      window.setOpacity(0);
+      // Out of sight on macOS, so it never covers what the person at the computer is doing. It still draws there:
+      // screenshots and measurements come from the page, not from the screen. Not on Linux, where the checks run on
+      // CI's virtual screen with no one to cover, and Electron no longer says the call does nothing.
+      if (process.platform === 'darwin') window.setOpacity(0);
       // On macOS show() also makes the app the active one, and menu shortcuts such as Cmd+Q would reach it.
       window.show = () => window.showInactive();
       window.showInactive();
