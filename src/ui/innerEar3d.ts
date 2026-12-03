@@ -105,6 +105,7 @@ function modelFiles(): Pick<DesktopBridge, 'cochleaModel' | 'cancelCochleaModel'
 async function download<T>(get: (files: DesktopBridge['cochleaModel']) => Promise<T>, failed: 'innerEar.noModel' | 'innerEar.noFinder', signal?: AbortSignal): Promise<T> {
   const files = modelFiles();
   signal?.throwIfAborted();
+  // A cancel that cannot be delivered changes nothing here: the run has ended as a cancel, and the download ends by itself.
   const stop = () => { void files.cancelCochleaModel().catch(() => {}); };
   signal?.addEventListener('abort', stop, { once: true });
   try { return await get(files.cochleaModel); } catch (error) {

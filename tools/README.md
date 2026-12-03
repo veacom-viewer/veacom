@@ -247,9 +247,9 @@ itself. The check:
   asks only for the model's own files, never for the ear finder;
 - in the Research section, finds the example ears only with the switch on, opens one, and finds its pane saying the
   ears are not on this computer; Esc closes it and gives focus back;
-- writes a synthetic ear file (two triangles, made-up values) into the profile's `example-ears` folder and opens it in
+- writes a synthetic ear file (two tetrahedra, made-up values) into the profile's `example-ears` folder and opens it in
   English and Turkish: the pane names the cochlea's values, the structures with their marks and the overlap scores,
-  and stays inside its pane at the six sizes below. A second file with one value out of range is refused with the
+  and stays inside its pane at the six sizes below; the drawing itself is not looked at. A second file with one value out of range is refused with the
   reason and the field's name, in both languages. The real ears' anatomy needs their files and is checked by hand;
 - at the sizes a window really has on a laptop, the screen less the menu bar and Dock (1280 × 686, 1352 × 764,
   1440 × 786, 1500 × 868, 1500 × 936 and 1680 × 936, as an emulated viewport, so exact on any screen), with the inner-ear

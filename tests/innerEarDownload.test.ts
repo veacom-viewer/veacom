@@ -22,10 +22,11 @@ const { createCochleaModel, registerCochleaModel } = require('../electron/cochle
 
 type Fetch = (url: string, init?: RequestInit) => Promise<Response>;
 const directories: string[] = [];
-const realFetch = globalThis.fetch;
+const realFetch = globalThis.fetch, modelFolder = process.env.VEACOM_COCHLEA_MODEL_DIR;
 afterEach(async () => {
   restoreGlobals();
   globalThis.fetch = realFetch;
+  if (modelFolder === undefined) delete process.env.VEACOM_COCHLEA_MODEL_DIR; else process.env.VEACOM_COCHLEA_MODEL_DIR = modelFolder;
   await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })));
 });
 
@@ -43,7 +44,7 @@ const ct = { series: { modality: 'CT', valueUnit: 'HU' } } as unknown as Volume;
 async function desktop(fetchImpl: Fetch) {
   const userData = await mkdtemp(path.join(tmpdir(), 'veacom-inner-ear-download-'));
   directories.push(userData);
-  const model = createCochleaModel({ userData, folder: undefined, files, fetchImpl });
+  const model = createCochleaModel({ userData, folder: '', files, fetchImpl });
   const cancel = mock.fn(async () => model.cancel());
   stubGlobal('window', { veacom: { cochleaModel: (part: string) => model.get(part), cancelCochleaModel: cancel } });
   return { model, cancel };
@@ -87,6 +88,8 @@ describe('Cancel during the inner-ear model\'s first download', () => {
     const userData = await mkdtemp(path.join(tmpdir(), 'veacom-inner-ear-download-'));
     directories.push(userData);
     const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    // A developer's own model folder would answer without a download; this test is about the download.
+    delete process.env.VEACOM_COCHLEA_MODEL_DIR;
     registerCochleaModel({ handle: (channel, fn) => { handlers.set(channel, fn as (...args: unknown[]) => unknown); }, userData });
     assert.deepEqual([...handlers.keys()], ['cochlea:model', 'cochlea:cancel']);
     const fetchImpl = hanging();

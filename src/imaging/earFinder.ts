@@ -16,8 +16,9 @@ export const FINDER = { n: 128, mm: 2 } as const;
 const OUT_N = FINDER.n / 2;
 /** The finder runs on a region at least this wide from the patient's right to left, mm. The research card's rule
  * (OTOLOCATE_HEAD_V5_PROVENANCE.md): the finder only on full-head or bilateral CTs, a field of view of 120 mm or more,
- * and a volume cropped to one temporal bone, about 36 to 60 mm, straight to the inner-ear model's own locator. The card
- * names no rule for the widths between, and they go to the locator too. Such a region can still hold both ears: width
+ * and never on a volume cropped to one temporal bone, about 36 to 60 mm, which the card sends to a one-ear finder of
+ * its own. The card names no rule for the widths between. Here every narrower region goes to the inner-ear model's
+ * own locator. Such a region can still hold both ears: width
  * alone cannot tell a reconstruction of one ear from a crop of both, and the locator's cube about its middle then lies
  * between them. */
 const BOTH_EARS_MM = 120;

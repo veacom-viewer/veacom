@@ -164,8 +164,9 @@ their terms are under Both ears. Code: `src/imaging/innerEar.ts` (inputs and out
 
 **Both ears.** On a region 120 mm or more from the patient's right to left (the scan, or the 3D view's crop), which holds
 a whole head or both temporal bones, the ear finder finds both cochleae first. A narrower region goes straight to the
-locator, as above. The 120 mm is the research card's rule for this network, which sends a volume cropped to one
-temporal bone (about 36 to 60 mm) to the locator and names no rule for the widths between. A region of that width can
+locator, as above. The 120 mm is the research card's rule for this network. The card keeps a volume cropped to one
+temporal bone (about 36 to 60 mm) away from the finder, for a one-ear finder of its own, and names no rule for the
+widths between; here every narrower region goes to the inner-ear model's locator. A region of that width can
 still hold both ears, and the locator's cube about its middle then lies between them: crop around one ear.
 
 - **The network** is OtoLocate-Head v5 of the cochlea research repository (`otoworld`), trained on the DeepMind TCIA
@@ -240,15 +241,15 @@ scans of the Stebani set (CC BY 4.0) and exported with `view3d/onnx_check.py`;
 - **When the download fails,** the panel says so and why, in the reader's language: no answer, a site that answered
   without the file (with its HTTP status), a request sent to another address, or a file that is not the pinned one.
 - **Cancel** stops a download under way, in the main process or the browser's fetch (`cochlea:cancel`), as closing the
-  3D view or changing the series does. Files already checked stay kept (`tests/innerEarDownload.test.ts`).
+  3D view or changing the series does (`tests/innerEarDownload.test.ts`). Files already checked stay kept.
 
 **Checks.** Unit tests compare the inputs with the research functions (`tests/innerEar.test.ts`) and the surface and the
 scene with the hand-over's vectors (`tests/innerEarMesh.test.ts`, `tests/cochleaScene.test.ts`), and check the drawing
 (`tests/innerEarScene.test.ts`) and the file loader (`tests/cochlea-model.test.ts`). `tests/earFinder.test.ts` compares
 the ear finder's framing, input, decoding and joining with the research functions' own output on formula scans and
 logits, and checks the rule for a pair, the 5 mm agreement limit and the 120 mm routing. `tools/check-cochlear-view.cjs`
-checks the button and the message of a failed download only: it keeps the download offline and never runs the model, and
-on its CT of one temporal bone the app asks only for the model's own files. With the files, in the desktop app on
+checks the button, Cancel during the first download and the message of a failed download: it keeps the download from
+arriving and never runs the model, and on its CT of one temporal bone the app asks only for the model's own files. With the files, in the desktop app on
 30 Nov 2026:
 
 - The hand-over's model vectors: the locator's channel sums within 2.6 × 10⁻⁵ of torch, the measurer's within
@@ -339,14 +340,16 @@ outlined. The files carry no scan, so their pane draws meshes only, under "Resea
 
 The files are not in this repository, and VEAcom never downloads them: the outlines have an open licence question. The
 desktop app reads `userData/example-ears/`, or for development the folder that `VEACOM_EXAMPLE_EAR_DIR` names
-(`ear_GAMMA.json`, `ear_ZETA.json`), and checks each file before drawing it: its format, every number, every triangle's
-indices, both overlap scores of every structure, at most 32 MB, a rotation without a mirror. A file that fails a check
+(`ear_GAMMA.json`, `ear_ZETA.json`), and checks each file before drawing it: its format, every number it gives, every
+triangle's indices, both overlap scores of every structure, at most 32 MB, a rotation without a mirror. A recess line
+may come without a neighbour's distance or label points and is then drawn without them. A file that fails a check
 is not drawn: the pane says why in the reader's language (not JSON, another kind of file, another ear, too large, there
 but not opened, or a value missing or out of range, named as the file names it). Without the files the pane says the
 example ears are not on this computer. Code: `electron/example-ears.cjs`, `src/ui/exampleEar.ts`, `src/ui/anatomyScene.ts`, `src/ui/anatomyViews.ts`,
 `src/components/ExampleEarView.tsx` and `src/components/ElectrodeTable.tsx`. Tests: `tests/example-ears.test.ts`,
 `tests/exampleEar.test.ts`, `tests/anatomyScene.test.ts`, on a synthetic ear. `tools/check-cochlear-view.cjs` checks the
-way in and the missing files only.
+way in, the missing files, and the pane's text and layout on a synthetic file and on one it refuses; it does not look
+at the drawing.
 
 ## Known limits
 

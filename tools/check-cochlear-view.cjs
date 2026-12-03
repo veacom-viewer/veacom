@@ -13,7 +13,7 @@
 // panel must then say, in English and Turkish, that the download failed and why. The CT holds one
 // temporal bone, so the ear finder, which looks for both ears on wider CTs, is never asked for. The Research
 // section offers the example ears, and their pane says their files are not on this computer. A synthetic ear file
-// written into the profile is drawn with its values, names and overlap scores, and one with a value out of range is
+// written into the profile is read, its pane naming its values, structures and overlap scores, and one with a value out of range is
 // refused with the reason, in English and Turkish. At six window sizes a laptop really gives the app, in English and Turkish, nothing
 // in the 3D view or the example ears' pane runs past its pane or the window, the status bar shows, the inner-ear panel
 // sits beside the scene where the two share 660 px (under it with the region editor open), and the scene keeps its
@@ -622,7 +622,7 @@ async function main() {
     await page.getByTestId('tool-language').press('Enter');
     await page.getByTestId('language-en').press('Enter');
     await displayPanel();
-    check('A synthetic example ear is drawn with its cochlea, structures and overlap scores; a file that fails a check is refused with the reason, in English and Turkish');
+    check('The pane of a synthetic example ear names its cochlea, structures and overlap scores; a file that fails a check is refused with the reason, in English and Turkish');
     await researchSwitch('Cochlea measurement').uncheck();
     assert.equal(await examples.count(), 0, 'No example ears with the switch off.');
     await page.getByTestId('tool-inspector').click();
