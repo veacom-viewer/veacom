@@ -12,10 +12,12 @@
 // from arriving, so it never fetches or runs the model: Cancel must stop the first download in the main process, and the
 // panel must then say, in English and Turkish, that the download failed and why. The CT holds one
 // temporal bone, so the ear finder, which looks for both ears on wider CTs, is never asked for. The Research
-// section offers the example ears, and their pane says their files are not on this computer. At six window sizes a laptop really gives the app, in English and Turkish, nothing
+// section offers the example ears, and their pane says their files are not on this computer. A synthetic ear file
+// written into the profile is drawn with its values, names and overlap scores, and one with a value out of range is
+// refused with the reason, in English and Turkish. At six window sizes a laptop really gives the app, in English and Turkish, nothing
 // in the 3D view or the example ears' pane runs past its pane or the window, the status bar shows, the inner-ear panel
 // sits beside the scene where the two share 660 px (under it with the region editor open), and the scene keeps its
-// least size. The model's run and the ears' anatomy are not checked here. The panel holds only the failed download, so
+// least size. The model's run and the real ears' anatomy are not checked here. The panel holds only the failed download, so
 // what it holds with a result (A, B, the wall and the switches in view, the five angle marks in the scene) is checked by
 // hand with the model (docs/cochlear-view.md).
 // usage: node tools/check-cochlear-view.cjs TEMPORAL_STUDY [OUTPUT_DIR]
@@ -40,6 +42,21 @@ const tilt = (a, b) => Math.acos(Math.min(1, Math.abs(dot(unit(a), unit(b))))) *
  * Dock: 1280 × 800, 1352 × 878, 1440 × 900 and 1512 × 982 screens, a 1680 × 1050 one as the window opens and filled),
  * each with the least the scene's shorter side may be there, in px. */
 const LAYOUT_SIZES = [[1280, 686, 340], [1352, 764, 400], [1440, 786, 440], [1500, 868, 480], [1500, 936, 480], [1680, 936, 480]];
+/** A synthetic ear in the example ears' format (the ear of tests/exampleEar.test.ts): two tetrahedra for nerves and a
+ * recess line, no real ear's mesh. */
+function syntheticEar(change = {}) {
+  const tetra = x => ({ vertices_mm: [x, 0, 0, x + 1, 0, 0, x, 1, 0, x, 0, 1], triangles: [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3] });
+  return {
+    format: 'veacom-cochlea-anatomy-example/1', ear: 'GAMMA', side: 'L', cochlea: { A_mm: 8.8, B_mm: 7.4, first_turn_length_mm: 23.2 },
+    facial_recess_line: { target_mm: [0, 0, 0], entry_mm: [0, 0, -18], drill_diameter_mm: 1.8, centre_line_distance_mm: { facial_nerve: 1.47, chorda_tympani: 1.4 },
+      closest_points_mm: { facial_nerve: { on_line: [0, 0, -5], on_structure: [1.47, 0, -5] } } },
+    structures: [
+      { id: 'facial_nerve', label: 'Facial nerve', group: 'nerve', shown_at_start: true, certainty: 'solid', dice_this_ear: 0.66, dice_median_7_bones: 0.68, solid_triangle_count: 3, has_gaps: true, ...tetra(2) },
+      { id: 'chorda_tympani', label: 'Chorda tympani', group: 'nerve', shown_at_start: true, certainty: 'less_certain', dice_this_ear: 0.53, dice_median_7_bones: 0.4, ...tetra(-3) },
+    ],
+    ...change,
+  };
+}
 /** A line's screen angle folded to (-90°, 90°]: a line has no direction. */
 const fold = degrees => { const turned = ((degrees + 90) % 180 + 180) % 180 - 90; return turned === -90 ? 90 : turned; };
 
@@ -571,6 +588,41 @@ async function main() {
     await page.keyboard.press('Escape');
     await earPane.waitFor({ state: 'detached' });
     await page.waitForFunction(() => document.activeElement?.getAttribute('data-example-ear') === 'GAMMA');
+    // With a synthetic ear in the profile's own folder the pane draws it, and a file that fails a check is refused
+    // with the reason, in English and Turkish.
+    const earFolder = path.join(userData, 'example-ears'), earPanel = earPane.locator('.anatomy-panel');
+    await fs.mkdir(earFolder, { recursive: true });
+    await fs.writeFile(path.join(earFolder, 'ear_GAMMA.json'), JSON.stringify(syntheticEar()));
+    await fs.writeFile(path.join(earFolder, 'ear_ZETA.json'), JSON.stringify(syntheticEar({ ear: 'ZETA', side: 'R', cochlea: { A_mm: -1, B_mm: 7.4, first_turn_length_mm: 23.2 } })));
+    const exampleEar = async (language, values, refusal) => {
+      await examples.locator('[data-example-ear="GAMMA"]').click();
+      await earPanel.waitFor();
+      assert.deepEqual(await earPanel.locator('.v3d-inner-ear-values').first().locator('dd').allTextContents(), ['8.80 mm', '7.40 mm', '23.20 mm']);
+      assert.deepEqual(await earPanel.locator('.anatomy-group .anatomy-name').allTextContents(), values);
+      assert.deepEqual(await earPanel.locator('.anatomy-about tbody td').evaluateAll(cells => cells.map(cell => cell.textContent)), ['0.66', '0.68', '0.53', '0.40']);
+      await settled();
+      await page.screenshot({ path: path.join(output, `example-ear-synthetic-${language}.png`) });
+      await layoutAt(['.toolbar-region', '.anatomy-view', '.app-status'], `example-ear-synthetic-layout-${language}`);
+      await page.keyboard.press('Escape');
+      await earPane.waitFor({ state: 'detached' });
+      await examples.locator('[data-example-ear="ZETA"]').click();
+      await earPane.locator('[role="alert"]').waitFor();
+      assert.equal(await earPane.locator('[role="alert"]').textContent(), refusal);
+      assert.equal(await earPanel.count(), 0, 'A refused file draws nothing.');
+      await settled();
+      await page.screenshot({ path: path.join(output, `example-ear-refused-${language}.png`) });
+      await page.keyboard.press('Escape');
+      await earPane.waitFor({ state: 'detached' });
+    };
+    await exampleEar('en', ['Facial nervehas gaps', 'Chorda tympaniless certain'], 'The example ear’s file could not be read: a value is missing or out of range (cochlea.A_mm).');
+    await page.getByTestId('tool-language').press('Enter');
+    await page.getByTestId('language-tr').press('Enter');
+    await displayPanel();
+    await exampleEar('tr', ['Fasiyal sinirkesintili', 'Korda timpanidaha az kesin'], 'Örnek kulağın dosyası okunamadı: bir değer eksik ya da aralık dışında (cochlea.A_mm).');
+    await page.getByTestId('tool-language').press('Enter');
+    await page.getByTestId('language-en').press('Enter');
+    await displayPanel();
+    check('A synthetic example ear is drawn with its cochlea, structures and overlap scores; a file that fails a check is refused with the reason, in English and Turkish');
     await researchSwitch('Cochlea measurement').uncheck();
     assert.equal(await examples.count(), 0, 'No example ears with the switch off.');
     await page.getByTestId('tool-inspector').click();

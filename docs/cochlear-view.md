@@ -340,8 +340,10 @@ outlined. The files carry no scan, so their pane draws meshes only, under "Resea
 The files are not in this repository, and VEAcom never downloads them: the outlines have an open licence question. The
 desktop app reads `userData/example-ears/`, or for development the folder that `VEACOM_EXAMPLE_EAR_DIR` names
 (`ear_GAMMA.json`, `ear_ZETA.json`), and checks each file before drawing it: its format, every number, every triangle's
-indices, at most 32 MB, a rotation without a mirror. Without them the pane says the example ears are not on this
-computer. Code: `electron/example-ears.cjs`, `src/ui/exampleEar.ts`, `src/ui/anatomyScene.ts`, `src/ui/anatomyViews.ts`,
+indices, both overlap scores of every structure, at most 32 MB, a rotation without a mirror. A file that fails a check
+is not drawn: the pane says why in the reader's language (not JSON, another kind of file, another ear, too large, there
+but not opened, or a value missing or out of range, named as the file names it). Without the files the pane says the
+example ears are not on this computer. Code: `electron/example-ears.cjs`, `src/ui/exampleEar.ts`, `src/ui/anatomyScene.ts`, `src/ui/anatomyViews.ts`,
 `src/components/ExampleEarView.tsx` and `src/components/ElectrodeTable.tsx`. Tests: `tests/example-ears.test.ts`,
 `tests/exampleEar.test.ts`, `tests/anatomyScene.test.ts`, on a synthetic ear. `tools/check-cochlear-view.cjs` checks the
 way in and the missing files only.

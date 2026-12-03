@@ -11,6 +11,9 @@ const path = require('node:path');
 const EARS = { GAMMA: 'ear_GAMMA.json', ZETA: 'ear_ZETA.json' };
 /** The most an ear's file may hold: the two files are 9 and 10 MB. */
 const MAX_BYTES = 32 * 1024 * 1024;
+/** A file that is there and cannot be read, as the page is told: a word it puts into the reader's language
+ * (src/ui/exampleEar.ts earFileProblem, as it does `size`) and the system's error code, never the file's path. */
+const unreadable = error => (typeof error?.code === 'string' && /^[A-Z0-9_]+$/.test(error.code) ? new Error(`unreadable ${error.code}`, { cause: error }) : error);
 
 function createExampleEars({ userData, folder = process.env.VEACOM_EXAMPLE_EAR_DIR, ears = EARS, maxBytes = MAX_BYTES }) {
   return {
@@ -22,15 +25,15 @@ function createExampleEars({ userData, folder = process.env.VEACOM_EXAMPLE_EAR_D
         // Only a file that is not there is absent: one that cannot be read fails with its reason.
         const file = await fs.open(place, 'r').catch(error => {
           if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
-          throw error;
+          throw unreadable(error);
         });
         if (!file) continue;
         try {
           // Size and contents from the one open file, so a file that changes in between cannot slip past the limit.
-          const stat = await file.stat();
+          const stat = await file.stat().catch(error => { throw unreadable(error); });
           if (!stat.isFile()) continue;
-          if (stat.size > maxBytes) throw new Error('The example ear’s file is too large.');
-          return await file.readFile();
+          if (stat.size > maxBytes) throw new Error('size');
+          return await file.readFile().catch(error => { throw unreadable(error); });
         } finally { await file.close(); }
       }
       return null;

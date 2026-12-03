@@ -10,7 +10,7 @@ import type { Vec3 } from '../model';
 import { anatomyDrawing, anatomyPalette, structureKind, type AnatomyPalette, type RecessLabel } from '../ui/anatomyScene';
 import { EAR_FOV_DEG, EAR_VIEWS, earView, type EarView } from '../ui/anatomyViews';
 import { blendViews, cameraPosition, ease, orbit, type CameraView } from '../ui/cameraView';
-import { ANATOMY_SECTIONS, clearance, earFileReason, EXAMPLE_EAR_SIDES, readExampleEar, type ExampleEar, type ExampleEarName, type RecessNeighbour, type Structure } from '../ui/exampleEar';
+import { ANATOMY_SECTIONS, clearance, earFileProblem, EXAMPLE_EAR_SIDES, readExampleEar, type ExampleEar, type ExampleEarName, type RecessNeighbour, type Structure } from '../ui/exampleEar';
 import { focusOnMount } from '../ui/navigation';
 import { ElectrodeTable, electrodeNotes, electrodeResults, useElectrodeChoice } from './ElectrodeTable';
 import { X } from './icons';
@@ -67,8 +67,8 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
       setLoad({ phase: 'ready', ear, palette });
     }, (error: unknown) => {
       if (!live) return;
-      const reason = earFileReason(error);
-      setLoad({ phase: 'failed', message: reason ? t('anatomy.badFile', { detail: reason }) : error instanceof LocalizedError ? errorMessage(error) : t('anatomy.badFile', { detail: errorMessage(error) }) });
+      const problem = earFileProblem(error);
+      setLoad({ phase: 'failed', message: problem ? t('anatomy.badFile', { detail: t(`anatomy.reason.${problem.reason}`, problem) }) : errorMessage(error) });
     });
     return () => { live = false; };
   }, [name]);
@@ -277,7 +277,7 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
           <table>
             <thead><tr><th scope="col">{t('anatomy.aboutStructure')}</th><th scope="col">{t('anatomy.aboutThisEar')}</th><th scope="col">{t('anatomy.aboutMedian')}</th></tr></thead>
             <tbody>{ear.structures.map(item => <tr key={item.id}><th scope="row">{structureName(item)}</th>
-              <td>{item.overlap.thisEar?.toFixed(2) ?? '–'}</td><td>{item.overlap.median?.toFixed(2) ?? '–'}</td></tr>)}</tbody>
+              <td>{item.overlap.thisEar.toFixed(2)}</td><td>{item.overlap.median.toFixed(2)}</td></tr>)}</tbody>
           </table>
           <p>{t('anatomy.aboutLessCertain')}</p>
         </details>

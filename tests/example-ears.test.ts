@@ -42,7 +42,8 @@ describe('the example ears on the desktop', () => {
       const file = path.join(folder, 'ear_GAMMA.json');
       await writeFile(file, '{}');
       await chmod(file, 0);
-      await assert.rejects(createExampleEars({ userData, folder }).get('GAMMA'), { code: 'EACCES' });
+      // The page is told the system's error code and never the file's path.
+      await assert.rejects(createExampleEars({ userData, folder }).get('GAMMA'), { message: 'unreadable EACCES' });
     });
 
   it('takes no other name and no file over the limit', async () => {
@@ -50,6 +51,6 @@ describe('the example ears on the desktop', () => {
     const ears = createExampleEars({ userData, folder, maxBytes: 8 });
     for (const name of ['../ear_GAMMA', 'ear_GAMMA.json', 'toString', 7]) await assert.rejects(ears.get(name), /Unknown example ear/);
     await writeFile(path.join(folder, 'ear_ZETA.json'), '0123456789');
-    await assert.rejects(ears.get('ZETA'), /too large/);
+    await assert.rejects(ears.get('ZETA'), { message: 'size' });
   });
 });
