@@ -372,6 +372,7 @@ fn handle(core: &App, request: &pipe::Request) -> Reply {
             "register" => {
                 register_series(core, cancelled, body(call.body)?).and_then(|result| ok(&result))
             }
+            "cochlea" => measure_cochlea(body(call.body)?).and_then(|result| ok(&result)),
             "export" => {
                 export_series(core, request, body(call.body)?).and_then(|result| ok(&result))
             }
@@ -1048,6 +1049,21 @@ struct RegisterRequest {
     moving_id: String,
     fixed_revision: u64,
     moving_revision: u64,
+}
+/// The research cochlea measurement on the inner-ear outline the app's model drew (veacom_core::cochlea): a request it
+/// cannot take is 400, an outline it finds no cochlea in 422.
+fn measure_cochlea(
+    request: veacom_core::cochlea::MeasureRequest,
+) -> ApiResult<veacom_core::cochlea::SceneInputs> {
+    use veacom_core::cochlea::{MeasureError, measure_request};
+    measure_request(&request).map_err(|error| match error {
+        MeasureError::Invalid(reason) => {
+            ApiError(400, format!("Invalid cochlea request: {reason}").into())
+        }
+        MeasureError::Failed(reason) => {
+            ApiError(422, format!("No cochlea measured: {reason}").into())
+        }
+    })
 }
 /// Lays the moving series over the fixed one (registration.rs): both volumes are decoded as `volume` decodes them, and
 /// neither is changed. A series an import replaced meanwhile is refused, as `sample` refuses it.
@@ -2225,6 +2241,11 @@ mod protocol_tests {
             engine.json(json!({"op": "import"})).0,
             400,
             "a body the operation cannot read"
+        );
+        assert_eq!(
+            engine.json(json!({"op": "cochlea", "body": {"shape": [8, 8, 8], "affine": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]], "mask": "00", "roundWindow": [0, 0, 0], "apex": [0, 0, 0]}})).0,
+            400,
+            "a cochlea outline that does not fill its grid"
         );
         let (status, imported) =
             engine.json(json!({"op": "import", "body": {"paths": [path], "requestId": "r1"}}));

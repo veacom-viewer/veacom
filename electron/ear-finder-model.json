@@ -1,0 +1,8 @@
+{
+  "name": "veacom-ear-finder-otolocate-head-v5",
+  "repository": "ainergiz/veacom-ear-finder",
+  "revision": "27562137d42f5c28e5e6b4c6abb79c7059a7c41b",
+  "files": {
+    "head": { "file": "otolocate_head_v5_ccby_fp16.onnx", "bytes": 6084895, "sha256": "4c214a47dd09aa02b0d75cf17f30ff615366acfc3c0ff20c1b14ff13fb46ed0e" }
+  }
+}

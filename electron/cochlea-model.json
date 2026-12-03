@@ -1,0 +1,9 @@
+{
+  "name": "veacom-inner-ear-f0s0",
+  "repository": "ainergiz/veacom-inner-ear",
+  "revision": "6a2575e3e92d3e33f653b2f4c1d0fec4616c8ffe",
+  "files": {
+    "loc": { "file": "f0s0_loc.onnx", "bytes": 3298721, "sha256": "77c753eb13d27c8be589a3a83d999e3da4b21a2776ed771faf7bc0ac93ad914d" },
+    "fine": { "file": "f0s0_fine.onnx", "bytes": 13149039, "sha256": "f4694215585875ca0d584a27b2f0f46795dfbb4b4afdd8d8b0e536539cac04aa" }
+  }
+}

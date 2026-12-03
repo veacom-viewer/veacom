@@ -199,6 +199,8 @@ export type EngineRequest =
   | { id: number; op: 'frame'; seriesId: string; index: number; revision?: number }
   | { id: number; op: 'tags'; seriesId: string; frame?: number; revision?: number }
   | { id: number; op: 'sample'; seriesId: string; revision: number; operation: string; seed?: { bytes: Uint8Array; pixelType: string; catalogRevision?: number } }
+  // The research cochlea measurement on the outline the page's model drew (src/model.ts, `cochlea`), as JSON.
+  | { id: number; op: 'cochlea'; request: string }
   // `reviewed`: the catalog revision of each series whose pixels the reader reviewed (a full cleanup needs it).
   | { id: number; op: 'export'; ids: string[]; frame?: number; options: { anonymize: boolean; full?: boolean; dicomdir: boolean; decompress?: boolean }; reviewed: Record<string, number> };
 
@@ -365,6 +367,7 @@ async function answer(data: EngineRequest): Promise<void> {
         value = JSON.parse(engine.sample(data.seriesId, data.revision, data.operation));
         break;
       }
+      case 'cochlea': value = JSON.parse(engine.measureCochlea(data.request)); break;
       case 'export': {
         const exported = engine.exportDicom(data.ids, data.frame, JSON.stringify(data.options), JSON.stringify(data.reviewed)) as { result: string; files: { name: string; bytes: Uint8Array }[] };
         value = { result: JSON.parse(exported.result), files: exported.files };

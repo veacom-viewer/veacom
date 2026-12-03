@@ -60,8 +60,10 @@ On macOS and Linux, every tool here that opens the desktop app keeps its window 
 and keyboard (`tools/lib/outside-input.cjs`): the desktop checks in `tools/verify.sh`, the other `check-*.cjs` and the
 `profile-*.cjs`. Only `windows-vm/ui-windows-checks.cjs`, which needs real Windows input, goes without. The window shows
 without making the app the active one, so typing goes to the app in front, clicks and scrolls go through to the window
-below, and it keeps drawing while covered. On macOS, if the app becomes active all the same, it is hidden at once and
-keeps drawing, and `capturePage()` still returns the current frame. The checks' own input comes through Playwright, which
+below, and it keeps drawing while covered. On macOS the window is also fully transparent, so it never covers the screen;
+screenshots and measurements come from the page. If the app becomes active all the same, it is hidden at once and keeps
+drawing, and `capturePage()` still returns the current frame. A check that needs a window size sets the page's
+viewport (`page.setViewportSize`), never a window larger than the screen. The checks' own input comes through Playwright, which
 needs neither. A new desktop check calls `ignoreOutsideInput(desktop)` straight after `firstWindow()`. On Windows the
 windows still take real input, as when the Windows checks last passed.
 
@@ -237,7 +239,26 @@ itself. The check:
 - copies for the report, then changes the language and unticks the switch: "Copied" goes each time, because Copy now
   gives another text;
 - starts a caliper from a cochlea row and unticks the switch: the caliper ends, and the left button has its tool back;
-- takes screenshots in English and Turkish, the switch's among them.
+- takes screenshots in English and Turkish, the switch's among them;
+- in the 3D view, finds the Inner ear button only with the switch on. Cancel during the model's first download stops
+  it in the main process and leaves no failure; pressed again, the panel says in English and Turkish that the download
+  from viewer.veacom.app failed and why. The check keeps the download from arriving, so the model's own run is checked
+  by hand ([cochlear view](../docs/cochlear-view.md#the-inner-ear-in-3d)). The CT holds one temporal bone, so the app
+  asks only for the model's own files, never for the ear finder;
+- in the Research section, finds the example ears only with the switch on, opens one, and finds its pane saying the
+  ears are not on this computer; Esc closes it and gives focus back;
+- writes a synthetic ear file (two tetrahedra, made-up values) into the profile's `example-ears` folder and opens it in
+  English and Turkish: the pane names the cochlea's values, the structures with their marks and the overlap scores,
+  and stays inside its pane at the six sizes below; the drawing itself is not looked at. A second file with one value out of range is refused with the
+  reason and the field's name, in both languages. The real ears' anatomy needs their files and is checked by hand;
+- at the sizes a window really has on a laptop, the screen less the menu bar and Dock (1280 × 686, 1352 × 764,
+  1440 × 786, 1500 × 868, 1500 × 936 and 1680 × 936, as an emulated viewport, so exact on any screen), with the inner-ear
+  panel open in English and Turkish and with the example ears' pane, finds nothing running past its pane or the window,
+  the status bar inside it, the panel beside the scene where the two share 660 px, and the scene's shorter side at least
+  340, 400, 440 and then 480 px; with the region editor open at 1280 × 686, the panel under the scene, the scene keeping
+  65% of the height or more (`lib/layout-edges.cjs`). The panel here holds only the failed download, so what it
+  holds with a result (A, B, the wall and the switches in view, the angle marks in the scene) is checked by hand with
+  the model.
 
 CI's desktop job (screens shard) and `tools/verify.sh` run it.
 

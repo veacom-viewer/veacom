@@ -84,3 +84,9 @@
 .cochlea-estimate { margin-right: 2px; color: var(--warning); }
 .cochlea-empty { margin: 6px 0 0; color: var(--text-tertiary); font-size: var(--text-sm); }
 .geometry-warnings.cochlea-cautions { margin: 8px 0 0; }
+/* A maker's array under the estimates: its pickers, then where each contact lands, in the same columns. */
+.electrode-choice { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px 10px; margin: 10px 0 4px; }
+.electrode-choice label { display: grid; gap: 3px; min-width: 0; color: var(--text-secondary); font-size: var(--text-xs); font-weight: 500; }
+.electrode-choice select { min-width: 0; height: var(--control-sm); }
+.electrode-none { margin: 6px 0 0; color: var(--text-secondary); font-size: var(--text-sm); line-height: 1.4; }
+.cochlea-readout .electrode-contacts { margin-top: 2px; }

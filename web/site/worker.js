@@ -7,25 +7,28 @@
 // Nothing else is fetched: a name that is not in a manifest is not found. The Worker keeps each file it fetched in
 // Cloudflare's cache under its own address, so Hugging Face is asked rarely and never sees who asked; only a whole file
 // is kept, never Hugging Face's short-lived redirect or an error. The page still connects only to this site.
+import innerEar from '../../electron/cochlea-model.json' with { type: 'json' };
+import earFinder from '../../electron/ear-finder-model.json' with { type: 'json' };
 import landmarks from '../../electron/landmark-model.json' with { type: 'json' };
 
-/** Each model file the site hands out, by its name under /models/, and where it lives on Hugging Face. When a manifest
- * moves on to a new file, the old one stays listed here (as a manifest of retired files), because app releases that
- * pinned it still ask for it. */
-const MODEL_FILES = new Map([landmarks].flatMap(manifest => Object.values(manifest.files).map(entry =>
-  [entry.file, `https://huggingface.co/${manifest.repository}/resolve/${manifest.revision}/${entry.file}`])));
+/** Each model file the site hands out, by its name under /models/: the revision its manifest pins and where it lives
+ * on Hugging Face. When a manifest moves on to a new file, the old one stays listed here (as a manifest of retired
+ * files), because app releases that pinned it still ask for it. */
+const MODEL_FILES = new Map([landmarks, innerEar, earFinder].flatMap(manifest => Object.values(manifest.files).map(entry =>
+  [entry.file, { revision: manifest.revision, source: `https://huggingface.co/${manifest.repository}/resolve/${manifest.revision}/${entry.file}` }])));
 
 /** A model file, from Cloudflare's cache or from Hugging Face, streamed as it arrives; the reader checks its size and
  * SHA-256 against the manifest. `waitUntil` lets the copy for the cache finish after the answer. */
 async function modelFile(name, request, policy, waitUntil) {
-  const source = MODEL_FILES.get(name);
-  if (!source) return new Response('Not found', { status: 404, headers: policy });
+  const listed = MODEL_FILES.get(name);
+  if (!listed) return new Response('Not found', { status: 404, headers: policy });
   const headers = new Headers(policy);
   headers.set('Content-Type', 'application/octet-stream');
   headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-  // Kept under the site's own address (the revision is fixed, so the file never changes). Cloudflare has the cache;
+  // Kept under the site's own address with the pinned revision, so a manifest that moves to a new revision under the
+  // same file name is fetched again and never answered with the old revision's bytes. Cloudflare has the cache;
   // elsewhere, as in the checks run by Node, every request goes to Hugging Face.
-  const cache = globalThis.caches?.default, key = new Request(new URL(`/models/${name}`, request.url).href);
+  const cache = globalThis.caches?.default, key = new Request(new URL(`/models/${name}?revision=${listed.revision}`, request.url).href);
   let body, length;
   const kept = await cache?.match(key);
   if (kept?.body) {
@@ -33,7 +36,7 @@ async function modelFile(name, request, policy, waitUntil) {
     length = kept.headers.get('Content-Length');
   } else {
     // No caching of the request itself: Hugging Face answers with a redirect to an address that expires.
-    const upstream = await fetch(source, { headers: { Accept: 'application/octet-stream' }, cache: 'no-store' });
+    const upstream = await fetch(listed.source, { headers: { Accept: 'application/octet-stream' }, cache: 'no-store' });
     if (!upstream.ok || !upstream.body) {
       await upstream.body?.cancel();
       return new Response(`The model file is not available (HTTP ${upstream.status}).`, { status: 502, headers: policy });

@@ -5,9 +5,21 @@
 // axis; two Shift-snapped handle drags turn the coronal plane into the plane of the basal turn; the slab menu gives it a
 // 1 mm MinIP; A and B are measured from the checklist by clicking the outer wall where the fixture's manifest puts it;
 // and the readout under them gives the estimates the manifest computed independently. Screenshots in English and Turkish.
-// Last: a line whose two points are moved onto each other says Unavailable in its cell and does not count as measured.
+// Then: a line whose two points are moved onto each other says Unavailable in its cell and does not count as measured.
 // "Copied" holds only while Copy would give the copied text, so it goes with the language and with the switch.
 // Turning the feature off ends a caliper under way for one of its rows.
+// Last, the 3D view offers the research inner-ear model only with the switch on. The check keeps the model's download
+// from arriving, so it never fetches or runs the model: Cancel must stop the first download in the main process, and the
+// panel must then say, in English and Turkish, that the download failed and why. The CT holds one
+// temporal bone, so the ear finder, which looks for both ears on wider CTs, is never asked for. The Research
+// section offers the example ears, and their pane says their files are not on this computer. A synthetic ear file
+// written into the profile is read, its pane naming its values, structures and overlap scores, and one with a value out of range is
+// refused with the reason, in English and Turkish. At six window sizes a laptop really gives the app, in English and Turkish, nothing
+// in the 3D view or the example ears' pane runs past its pane or the window, the status bar shows, the inner-ear panel
+// sits beside the scene where the two share 660 px (under it with the region editor open), and the scene keeps its
+// least size. The model's run and the real ears' anatomy are not checked here. The panel holds only the failed download, so
+// what it holds with a result (A, B, the wall and the switches in view, the five angle marks in the scene) is checked by
+// hand with the model (docs/cochlear-view.md).
 // usage: node tools/check-cochlear-view.cjs TEMPORAL_STUDY [OUTPUT_DIR]
 const { _electron: electron } = require('playwright');
 const fs = require('node:fs/promises');
@@ -17,6 +29,7 @@ const os = require('node:os');
 const { ignoreOutsideInput } = require('./lib/outside-input.cjs');
 const { closeDesktop } = require('./lib/close-desktop.cjs');
 const { toggleMpr } = require('./lib/mpr.cjs');
+const { layoutProblems, scenePanelProblems } = require('./lib/layout-edges.cjs');
 const privileged = require('./privileged-imaging.cjs');
 
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -25,6 +38,25 @@ const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a
 const unit = a => { const size = Math.hypot(...a); return a.map(value => value / size); };
 /** Degrees between two plane normals, whichever way each points. */
 const tilt = (a, b) => Math.acos(Math.min(1, Math.abs(dot(unit(a), unit(b))))) * 180 / Math.PI;
+/** The window sizes the layout is checked at, the ones a window really has on a laptop (the screen less the menu bar and
+ * Dock: 1280 × 800, 1352 × 878, 1440 × 900 and 1512 × 982 screens, a 1680 × 1050 one as the window opens and filled),
+ * each with the least the scene's shorter side may be there, in px. */
+const LAYOUT_SIZES = [[1280, 686, 340], [1352, 764, 400], [1440, 786, 440], [1500, 868, 480], [1500, 936, 480], [1680, 936, 480]];
+/** A synthetic ear in the example ears' format (the ear of tests/exampleEar.test.ts): two tetrahedra for nerves and a
+ * recess line, no real ear's mesh. */
+function syntheticEar(change = {}) {
+  const tetra = x => ({ vertices_mm: [x, 0, 0, x + 1, 0, 0, x, 1, 0, x, 0, 1], triangles: [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3] });
+  return {
+    format: 'veacom-cochlea-anatomy-example/1', ear: 'GAMMA', side: 'L', cochlea: { A_mm: 8.8, B_mm: 7.4, first_turn_length_mm: 23.2 },
+    facial_recess_line: { target_mm: [0, 0, 0], entry_mm: [0, 0, -18], drill_diameter_mm: 1.8, centre_line_distance_mm: { facial_nerve: 1.47, chorda_tympani: 1.4 },
+      closest_points_mm: { facial_nerve: { on_line: [0, 0, -5], on_structure: [1.47, 0, -5] } } },
+    structures: [
+      { id: 'facial_nerve', label: 'Facial nerve', group: 'nerve', shown_at_start: true, certainty: 'solid', dice_this_ear: 0.66, dice_median_7_bones: 0.68, solid_triangle_count: 3, has_gaps: true, ...tetra(2) },
+      { id: 'chorda_tympani', label: 'Chorda tympani', group: 'nerve', shown_at_start: true, certainty: 'less_certain', dice_this_ear: 0.53, dice_median_7_bones: 0.4, ...tetra(-3) },
+    ],
+    ...change,
+  };
+}
 /** A line's screen angle folded to (-90°, 90°]: a line has no direction. */
 const fold = degrees => { const turned = ((degrees + 90) % 180 + 180) % 180 - 90; return turned === -90 ? 90 : turned; };
 
@@ -42,7 +74,7 @@ async function main() {
   /** Starts VEAcom on this check's own profile, which keeps its settings from one start to the next. */
   const launch = async () => {
     desktop = await electron.launch({ args: [path.resolve(__dirname, '..')], timeout: 90_000,
-      env: { ...process.env, VEACOM_USER_DATA: userData, VEACOM_LOCALE: 'en', VEACOM_TELEMETRY_CONSENT: 'denied', VEACOM_USAGE_CHECK_LOCAL: '1', VEACOM_TEST_MODE: '1' } });
+      env: { ...process.env, VEACOM_USER_DATA: userData, VEACOM_LOCALE: 'en', VEACOM_TELEMETRY_CONSENT: 'denied', VEACOM_USAGE_CHECK_LOCAL: '1', VEACOM_TEST_MODE: '1', VEACOM_COCHLEA_MODEL_DIR: '', VEACOM_EXAMPLE_EAR_DIR: '' } });
     page = await desktop.firstWindow();
     await ignoreOutsideInput(desktop);
     // The copy goes to a clipboard in memory, so the check neither reads nor changes the machine's own.
@@ -51,7 +83,22 @@ async function main() {
       clipboard.writeText = text => { memory.text = String(text); };
       clipboard.readText = () => memory.text;
     });
-    await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1680, 1000));
+    // The models' downloads never arrive (electron/model-files.cjs looks fetch up when it downloads): while holdModels is
+    // set each waits, as a slow one would, until the app stops it, and after that each fails as it would offline. The
+    // check fetches no model and runs none.
+    await desktop.evaluate(() => {
+      const real = globalThis.fetch;
+      globalThis.askedModels = []; globalThis.stoppedModels = 0; globalThis.holdModels = true;
+      globalThis.fetch = (input, init) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (!url.startsWith('https://viewer.veacom.app/models/')) return real(input, init);
+        globalThis.askedModels.push(url);
+        if (!globalThis.holdModels) return Promise.reject(new Error('offline in this check'));
+        return new Promise((_resolve, reject) => init.signal.addEventListener('abort', () => { globalThis.stoppedModels++; reject(init.signal.reason); }, { once: true }));
+      };
+    });
+    // The page's own size, not the window's: a window larger than the screen would run past it.
+    await page.setViewportSize({ width: 1680, height: 1000 });
     page.on('pageerror', error => errors.push(error.message));
     page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   };
@@ -264,6 +311,38 @@ async function main() {
     assert.ok(await readout.locator('thead tr').evaluate(row => row.getBoundingClientRect().height) < 1, 'The header row takes no room.');
     check('The readout names its Right and Left columns for a screen reader, in a header row that takes no room');
 
+    // A maker's array: where each contact lands on the right side, from the same A and B; the left is not measured yet.
+    const arraySelect = readout.locator('.electrode-choice select').first(), depthSelect = readout.locator('.electrode-choice select').nth(1);
+    const contactCell = (row, which) => readout.locator(`.electrode-contacts [data-row="${row}"] [data-side="${which}"]`);
+    await arraySelect.selectOption('ab_slimj');
+    await readout.locator('.electrode-contacts').waitFor();
+    assert.equal(await readout.locator('.electrode-contacts tbody tr[data-row]').count(), 17, 'SlimJ: the tip and 16 contacts.');
+    assert.equal(await readout.locator('.electrode-contacts [data-row="contact-1"] th').textContent(), '1 (apex)');
+    for (const row of ['tip', 'contact-1', 'contact-16']) assert.match((await contactCell(row, 'right').textContent()).trim(), /^≈\d+°\d+–\d+°$/, `${row}: an estimate with its range`);
+    assert.equal((await contactCell('contact-1', 'left').textContent()).trim(), '–');
+    assert.match(await box.textContent(), /Contact angles: Schurzig 2018.*HiFocus SlimJ Electrode/s);
+    assert.match(await box.textContent(), /the range is a lower bound/);
+    assert.match(await box.textContent(), /HiFocus SlimJ: the formula was built with a MED-EL FLEX array’s radius/);
+    await readout.locator('.electrode-choice').scrollIntoViewIfNeeded();
+    await settled();
+    await page.screenshot({ path: path.join(output, 'electrode-slimj-en.png') });
+    await depthSelect.selectOption('out_3');
+    assert.match((await contactCell('contact-16', 'right').textContent()).trim(), /^(Outside the cochlea|At the round window)$/, 'Three contacts outside: the last ones read so.');
+    await arraySelect.selectOption('medel_flex26');
+    assert.equal(await depthSelect.inputValue(), 'full', 'A new array starts at the marker.');
+    assert.match(await readout.locator('.electrode-contacts .cochlea-group th').textContent(), /MED-EL does not publish where the first channel sits behind the tip/);
+    assert.match((await contactCell('channel-1', 'right').textContent()).trim(), /^≈\d+°–\d+°$/, 'FLEX: each channel at its two extremes.');
+    await readout.locator('.electrode-contacts').scrollIntoViewIfNeeded();
+    await settled();
+    await page.screenshot({ path: path.join(output, 'electrode-flex26-en.png') });
+    await depthSelect.selectOption('out_1');
+    assert.equal((await contactCell('tip', 'right').textContent()).trim(), 'Not placed', 'With a contact outside, the FLEX tip is not placed.');
+    await arraySelect.selectOption('cochlear_slim_modiolar');
+    assert.equal(await readout.locator('.electrode-contacts').count(), 0);
+    assert.match(await readout.locator('.electrode-none').textContent(), /^No estimate for Slim Modiolar \(CI632\): pre-curved array/);
+    await arraySelect.selectOption('');
+    check('A maker’s array: every SlimJ contact with its range, FLEX channels at two extremes, an untipped FLEX, and no estimate for a pre-curved array');
+
     // The left side: A and B turned 45° in the plane, off the right side's lines, and scaled in about the axis to a
     // cochlea smaller than any normal one, so that 28 and 31.5 mm reach past the fitted 900°.
     const normal = unit(coronal.frame.normal), centre = cochlea.view.centre;
@@ -303,6 +382,13 @@ async function main() {
     await turkishSwitch.scrollIntoViewIfNeeded();
     await settled();
     await page.screenshot({ path: path.join(output, 'research-switch-on-tr.png') });
+    await readout.locator('.electrode-choice select').first().selectOption('ab_slimj');
+    await readout.locator('.electrode-contacts').waitFor();
+    assert.equal(await readout.locator('.electrode-contacts [data-row="contact-1"] th').textContent(), '1 (apeks)');
+    await readout.locator('.electrode-choice').scrollIntoViewIfNeeded();
+    await settled();
+    await page.screenshot({ path: path.join(output, 'electrode-slimj-tr.png') });
+    await readout.locator('.electrode-choice select').first().selectOption('');
     await page.getByTestId('notice-dismiss').click();
     await page.getByTestId('tool-inspector').click();
     await readout.waitFor();
@@ -417,6 +503,135 @@ async function main() {
     await page.getByTestId('notice-dismiss').click();
     await page.getByTestId('tool-inspector').click();
     check('Turning the feature off ends a caliper under way for one of its rows');
+
+    // The 3D view offers the research inner-ear model with the switch on. Cancel during its first download stops the
+    // download in the main process and leaves no failure behind.
+    const innerEarButton = page.locator('.v3d-toolbar button', { hasText: 'Inner ear' }), innerEarPanel = page.getByTestId('volume-view').locator('.anatomy-panel');
+    const mainProcessHas = async (read, wanted, what) => {
+      for (let tries = 0; tries < 100 && await desktop.evaluate(read) !== wanted; tries++) await new Promise(resolve => setTimeout(resolve, 50));
+      assert.equal(await desktop.evaluate(read), wanted, what);
+    };
+    await page.getByTestId('tool-3d').click();
+    await page.getByTestId('volume-view').waitFor();
+    await innerEarButton.click();
+    await mainProcessHas(() => globalThis.askedModels.length, 2, 'The first press asks for the model\'s two files.');
+    assert.equal(await innerEarPanel.locator('[role="status"]').textContent(), 'Loading the research model…Cancel');
+    await innerEarPanel.getByRole('button', { name: 'Cancel' }).click();
+    await innerEarPanel.waitFor({ state: 'detached' });
+    await mainProcessHas(() => globalThis.stoppedModels, 2, 'Cancel stops both downloads in the main process.');
+    check('Cancel during the inner-ear model\'s first download stops it in the main process and shows no failure');
+    // When the download fails the panel says so and why, under the research notice, and does not suggest a crop: the
+    // model never ran.
+    await desktop.evaluate(() => { globalThis.holdModels = false; });
+    await innerEarButton.click();
+    await innerEarPanel.locator('[role="alert"]').waitFor();
+    assert.equal(await innerEarPanel.locator('.anatomy-notice').textContent(), 'Research only, not for clinical use');
+    assert.equal(await innerEarPanel.locator('[role="alert"]').textContent(), 'The research inner-ear model could not be downloaded from viewer.veacom.app: no answer came. Check the connection and try again.');
+    // This CT holds one temporal bone, 30 mm across: it goes straight to the model's own locator, without the ear finder.
+    const asked = await desktop.evaluate(() => globalThis.askedModels);
+    assert.ok(asked.length === 4 && asked.every(url => /\/models\/f0s0_(loc|fine)\.onnx$/.test(url)), `The check asked for ${asked.join(', ')}.`);
+    await settled();
+    await page.screenshot({ path: path.join(output, 'inner-ear-no-model-en.png') });
+    // At each size nothing runs past its pane or the window, the status bar stays in it, the panel sits beside the scene
+    // where the two share 660 px (tools/lib/layout-edges.cjs), and the scene's shorter side keeps its least size. The
+    // viewport is emulated, so each size is exact on any screen; the 3D view takes 55% of it, beside the series list and
+    // the panes.
+    const layoutAt = async (panes, name) => {
+      for (const [width, height, least] of LAYOUT_SIZES) {
+        await page.setViewportSize({ width, height });
+        await settled();
+        assert.deepEqual([...await page.evaluate(layoutProblems, panes), ...await page.evaluate(scenePanelProblems)], [], `${name} at ${width} × ${height}`);
+        const scene = await page.locator('.scene-split > .v3d-host, .scene-split > .anatomy-stage').first().boundingBox();
+        assert.ok(Math.min(scene.width, scene.height) >= least, `${name} at ${width} × ${height}: the scene is ${Math.round(scene.width)} × ${Math.round(scene.height)} px, under ${least} on its shorter side`);
+        await page.screenshot({ path: path.join(output, `${name}-${width}x${height}.png`) });
+      }
+    };
+    const panes3d = ['.toolbar-region', '.series-browser', '.imaging-workspace', '.volume-view', '.app-status'];
+    await layoutAt(panes3d, 'inner-ear-layout-en');
+    // With the region editor open at 1280 × 686 the scene and the panel share 373 px, and the panel goes under the scene.
+    await page.setViewportSize({ width: 1280, height: 686 });
+    await page.locator('[data-action="volume-select"]').click();
+    await settled();
+    assert.deepEqual([...await page.evaluate(layoutProblems, panes3d), ...await page.evaluate(scenePanelProblems)], [], 'with the region editor at 1280 × 686');
+    assert.ok(await page.evaluate(() => {
+      const scene = document.querySelector('.volume-view .scene-split > .v3d-host').getBoundingClientRect();
+      return document.querySelector('.volume-view .scene-split > .anatomy-panel').getBoundingClientRect().top >= scene.bottom - 1;
+    }), 'The panel is under the scene with the region editor open.');
+    await page.screenshot({ path: path.join(output, 'inner-ear-layout-editor-en-1280x686.png') });
+    await page.locator('[data-action="volume-select"]').click();
+    await page.setViewportSize({ width: 1680, height: 1000 });
+    await page.getByTestId('volume-close').click();
+    await page.getByTestId('tool-language').press('Enter');
+    await page.getByTestId('language-tr').press('Enter');
+    await page.getByTestId('tool-3d').click();
+    await page.locator('.v3d-toolbar button', { hasText: 'İç kulak' }).click();
+    await innerEarPanel.locator('[role="alert"]').waitFor();
+    assert.equal(await innerEarPanel.locator('[role="alert"]').textContent(), 'Araştırma iç kulak modeli viewer.veacom.app adresinden indirilemedi: yanıt gelmedi. Bağlantıyı kontrol edip yeniden deneyin.');
+    await settled();
+    await page.screenshot({ path: path.join(output, 'inner-ear-no-model-tr.png') });
+    await layoutAt(panes3d, 'inner-ear-layout-tr');
+    await page.getByTestId('volume-close').click();
+    await page.getByTestId('tool-language').press('Enter');
+    await page.getByTestId('language-en').press('Enter');
+    await displayPanel();
+    // The example ears open from the Research section; without their files the pane says so, and Esc gives focus back.
+    const examples = page.locator('#inspector-panel-display .research-examples');
+    assert.equal((await examples.innerText()).replace(/\s+/g, ' ').trim(), 'Open example ear GAMMA, left ZETA, right');
+    await examples.locator('[data-example-ear="GAMMA"]').click();
+    const earPane = page.locator('.anatomy-view');
+    await earPane.locator('[role="alert"]').waitFor();
+    assert.equal(await earPane.locator('[role="alert"]').textContent(), 'The example ears are not on this computer.');
+    assert.equal(await earPane.locator('.anatomy-notice').textContent(), 'Research preview. Not for clinical use.');
+    await settled();
+    await page.screenshot({ path: path.join(output, 'example-ear-no-files-en.png') });
+    await layoutAt(['.toolbar-region', '.anatomy-view', '.app-status'], 'example-ear-layout-en');
+    await page.keyboard.press('Escape');
+    await earPane.waitFor({ state: 'detached' });
+    await page.waitForFunction(() => document.activeElement?.getAttribute('data-example-ear') === 'GAMMA');
+    // With a synthetic ear in the profile's own folder the pane draws it, and a file that fails a check is refused
+    // with the reason, in English and Turkish.
+    const earFolder = path.join(userData, 'example-ears'), earPanel = earPane.locator('.anatomy-panel');
+    await fs.mkdir(earFolder, { recursive: true });
+    await fs.writeFile(path.join(earFolder, 'ear_GAMMA.json'), JSON.stringify(syntheticEar()));
+    await fs.writeFile(path.join(earFolder, 'ear_ZETA.json'), JSON.stringify(syntheticEar({ ear: 'ZETA', side: 'R', cochlea: { A_mm: -1, B_mm: 7.4, first_turn_length_mm: 23.2 } })));
+    const exampleEar = async (language, values, refusal) => {
+      await examples.locator('[data-example-ear="GAMMA"]').click();
+      await earPanel.waitFor();
+      assert.deepEqual(await earPanel.locator('.v3d-inner-ear-values').first().locator('dd').allTextContents(), ['8.80 mm', '7.40 mm', '23.20 mm']);
+      assert.deepEqual(await earPanel.locator('.anatomy-group .anatomy-name').allTextContents(), values);
+      assert.deepEqual(await earPanel.locator('.anatomy-about tbody td').evaluateAll(cells => cells.map(cell => cell.textContent)), ['0.66', '0.68', '0.53', '0.40']);
+      await settled();
+      await page.screenshot({ path: path.join(output, `example-ear-synthetic-${language}.png`) });
+      await layoutAt(['.toolbar-region', '.anatomy-view', '.app-status'], `example-ear-synthetic-layout-${language}`);
+      await page.keyboard.press('Escape');
+      await earPane.waitFor({ state: 'detached' });
+      await examples.locator('[data-example-ear="ZETA"]').click();
+      await earPane.locator('[role="alert"]').waitFor();
+      assert.equal(await earPane.locator('[role="alert"]').textContent(), refusal);
+      assert.equal(await earPanel.count(), 0, 'A refused file draws nothing.');
+      await settled();
+      await page.screenshot({ path: path.join(output, `example-ear-refused-${language}.png`) });
+      await page.keyboard.press('Escape');
+      await earPane.waitFor({ state: 'detached' });
+    };
+    await exampleEar('en', ['Facial nervehas gaps', 'Chorda tympaniless certain'], 'The example ear’s file could not be read: a value is missing or out of range (cochlea.A_mm).');
+    await page.getByTestId('tool-language').press('Enter');
+    await page.getByTestId('language-tr').press('Enter');
+    await displayPanel();
+    await exampleEar('tr', ['Fasiyal sinirkesintili', 'Korda timpanidaha az kesin'], 'Örnek kulağın dosyası okunamadı: bir değer eksik ya da aralık dışında (cochlea.A_mm).');
+    await page.getByTestId('tool-language').press('Enter');
+    await page.getByTestId('language-en').press('Enter');
+    await displayPanel();
+    check('The pane of a synthetic example ear names its cochlea, structures and overlap scores; a file that fails a check is refused with the reason, in English and Turkish');
+    await researchSwitch('Cochlea measurement').uncheck();
+    assert.equal(await examples.count(), 0, 'No example ears with the switch off.');
+    await page.getByTestId('tool-inspector').click();
+    await page.getByTestId('tool-3d').click();
+    await page.getByTestId('volume-view').waitFor();
+    assert.equal(await innerEarButton.count(), 0, 'No inner ear with the switch off.');
+    await page.getByTestId('volume-close').click();
+    check('The 3D view offers the inner ear and the Research section the example ears only with the switch on; each says why it has nothing to show');
+    check('At the six sizes a laptop window has, 1280 × 686 to 1680 × 936, in English and Turkish, nothing runs past its pane or the window, the status bar shows, the inner-ear panel sits beside the scene from 660 px and under it with the region editor open, and the scene keeps its least size');
 
     assert.deepEqual(errors, [], 'No page errors.');
     await fs.writeFile(path.join(output, 'cochlear-view-checks.json'), JSON.stringify({ checks, errors }, null, 2));

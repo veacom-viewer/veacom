@@ -3,6 +3,7 @@ import { useTranslation } from '../i18n/react';
 import type { MessageKey } from '../i18n';
 import { cochleaReading, type CochleaReading } from '../ui/cochleaReading';
 import type { Notes } from '../ui/preopChecklist';
+import { ElectrodeTable, electrodeNotes, electrodeResults, useElectrodeChoice, type ElectrodeSide } from './ElectrodeTable';
 import { WarningBox } from './WarningBox';
 
 const SIDES = ['right', 'left'] as const;
@@ -37,6 +38,10 @@ export function CochleaReadout({ notes, study }: { notes: Notes; study: string }
     return lines;
   });
   const estimated = readings.some(({ reading }) => reading.estimate);
+  // A maker's array, placed from the same A and B; the reader drew them, so the range takes a reader's spread.
+  const choice = useElectrodeChoice();
+  const sides: ElectrodeSide[] = readings.map(({ side, reading }) => ({ side, ...(reading.estimate ? { a: reading.estimate.a, b: reading.estimate.b } : {}), unavailable: reading.why === 'plane' || reading.why === 'size' }));
+  const { contacts, placed } = electrodeResults(choice, sides, 'hand'), arrayNotes = electrodeNotes(t, choice, placed, 'hand');
   return <div className="cochlea-readout">
     <table aria-label={t('cochlea.title')}>
       <colgroup><col /><col className="cochlea-side" /><col className="cochlea-side" /></colgroup>
@@ -58,13 +63,16 @@ export function CochleaReadout({ notes, study }: { notes: Notes; study: string }
           {readings.map(({ side, reading }) => cell(side, reading, estimate => reach(estimate.reach[row].reach)))}</tr>)}
       </tbody>
     </table>
+    {/* A maker's array: where each contact lands, from the same A and B (src/imaging/electrodes.ts). */}
+    <ElectrodeTable choice={choice} sides={sides} contacts={contacts} placed={placed} notes={arrayNotes} inputs="hand" />
     {!estimated && !reasons.length && <p className="cochlea-empty">{t('cochlea.empty')}</p>}
     {(estimated || reasons.length > 0) && <WarningBox title={t('cochlea.cautionTitle')} className="cochlea-cautions"
-      dismissKey={`cochlea:${study}:${reasons.join('|')}:${spread ? one(spread.firstTurn) : ''}`}>
+      dismissKey={`cochlea:${study}:${reasons.join('|')}:${spread ? one(spread.firstTurn) : ''}:${choice.arrayId}`}>
       {reasons.map(reason => <p key={reason}>{reason}</p>)}
       <p>{t('cochlea.source', { one: LENGTH_ERROR_MM[360], two: LENGTH_ERROR_MM[720] })}</p>
       {spread && <p>{t('cochlea.spread', { spread: READER_SPREAD_A_MM, first: one(spread.firstTurn), two: one(spread.twoTurns) })}</p>}
       <p>{t('cochlea.angles', { error: ANGLE_ERROR_DEGREES })}</p>
+      {choice.array?.estimate.available && arrayNotes.map(note => <p key={note}>{note}</p>)}
     </WarningBox>}
   </div>;
 }

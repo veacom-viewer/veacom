@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld('veacom', {
   cancelExport: () => invoke('dicom:cancel'),
   measure: (id, generation, revision, operation) => invoke('imaging:measure', id, generation, revision, operation),
   register: request => invoke('imaging:register', request),
+  cochlea: request => invoke('imaging:cochlea', request),
   getTags: (seriesId, generation, frame, revision) => invoke('imaging:tags', seriesId, generation, frame, revision),
   removeSeries: (ids, generation) => invoke('imaging:remove', ids, generation),
   getPixels: request => invoke('imaging:pixels', request),
@@ -60,6 +61,9 @@ contextBridge.exposeInMainWorld('veacom', {
       .finally(() => ipcRenderer.removeListener('landmarks:progress', notify));
   },
   cancelLandmarkModel: () => invoke('landmarks:cancel'),
+  cochleaModel: part => invoke('cochlea:model', part).then(bytes => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)),
+  cancelCochleaModel: () => invoke('cochlea:cancel'),
+  exampleEar: name => invoke('cochlea:exampleEar', name).then(bytes => bytes && bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)),
   labelFolder: { open: () => invoke('label:open'), film: (token, index) => invoke('label:film', token, index), write: (token, index, text) => invoke('label:write', token, index, text) },
   exportDicom: (seriesId, options) => invoke('dicom:export', seriesId, options),
   sendFeedback: payload => invoke('feedback:send', payload),

@@ -5,6 +5,8 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it, mock } from 'node:test';
+import innerEar from '../electron/cochlea-model.json';
+import earFinder from '../electron/ear-finder-model.json';
 import landmarks from '../electron/landmark-model.json';
 
 const require = createRequire(import.meta.url);
@@ -68,6 +70,19 @@ describe('model files on the site (web/site/worker.js)', () => {
   const ask = (pathname: string, method = 'GET') => site.fetch(new Request(`https://viewer.veacom.app${pathname}`, { method }),
     { ASSETS: { fetch: async () => new Response('asset') } });
 
+  it('hands out every manifest\'s files, each from the commit its manifest pins', async () => {
+    const upstream = mock.fn(async (_input: string | URL | Request, _init?: RequestInit) => new Response('x'));
+    globalThis.fetch = upstream;
+    for (const manifest of [landmarks, innerEar, earFinder]) {
+      // A branch name would hand out whatever is pushed to it next.
+      assert.match(manifest.revision, /^[0-9a-f]{40}$/, `${manifest.name} pins a commit`);
+      for (const entry of Object.values(manifest.files)) {
+        assert.equal((await ask(`/models/${entry.file}`)).status, 200, entry.file);
+        assert.equal(upstream.mock.calls.at(-1)?.arguments[0], `https://huggingface.co/${manifest.repository}/resolve/${manifest.revision}/${entry.file}`);
+      }
+    }
+  });
+
   it('hands out a manifest file from its pinned Hugging Face revision, kept a year, under the site\'s headers', async () => {
     const { bytes } = file();
     const upstream = mock.fn(async (_input: string | URL | Request, _init?: RequestInit) => new Response(new Uint8Array(bytes), { headers: { 'Content-Length': String(bytes.length) } }));
@@ -96,7 +111,7 @@ describe('model files on the site (web/site/worker.js)', () => {
     assert.equal((await ask(`/models/${landmarks.files.stageA.file}`, 'POST')).status, 405);
   });
 
-  it('keeps a whole file in Cloudflare\'s cache under its own address, and nothing that failed', async () => {
+  it('keeps a whole file in Cloudflare\'s cache under its own address and pinned revision, and nothing that failed', async () => {
     const { bytes } = file();
     const stored = new Map<string, Response>(), pending: Promise<unknown>[] = [];
     const cache = {
@@ -118,7 +133,8 @@ describe('model files on the site (web/site/worker.js)', () => {
       globalThis.fetch = upstream;
       assert.deepEqual(Buffer.from(await (await askKept(`/models/${landmarks.files.stageA.file}`)).arrayBuffer()), bytes);
       await Promise.all(pending);
-      assert.deepEqual([...stored.keys()], [`https://viewer.veacom.app/models/${landmarks.files.stageA.file}`]);
+      // The revision is part of the key: the same name at a new revision is fetched again, not answered from the old one.
+      assert.deepEqual([...stored.keys()], [`https://viewer.veacom.app/models/${landmarks.files.stageA.file}?revision=${landmarks.revision}`]);
       assert.deepEqual(Buffer.from(await (await askKept(`/models/${landmarks.files.stageA.file}`)).arrayBuffer()), bytes);
       assert.equal(upstream.mock.callCount(), 1, 'The kept file needs no second fetch.');
     } finally { delete (globalThis as { caches?: unknown }).caches; }
