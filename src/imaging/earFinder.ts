@@ -13,9 +13,12 @@ import { invertAffine, normalise, regionBounds, toWorld, volumeAffine, type Regi
 /** The network's input: 128 voxels of 2 mm a side, a 256 mm cube. Its output is the same cube in 64 voxels of 4 mm. */
 export const FINDER = { n: 128, mm: 2 } as const;
 const OUT_N = FINDER.n / 2;
-/** The finder runs on a region at least this wide from the patient's right to left, mm: a whole head or both temporal
- * bones. A narrower region holds one ear at most and goes to the inner-ear model's own locator, as before. The research
- * card's rule: full-head or bilateral CTs, a field of view of 120 mm or more. */
+/** The finder runs on a region at least this wide from the patient's right to left, mm. The research card's rule
+ * (OTOLOCATE_HEAD_V5_PROVENANCE.md): the finder only on full-head or bilateral CTs, a field of view of 120 mm or more,
+ * and a volume cropped to one temporal bone, about 36 to 60 mm, straight to the inner-ear model's own locator. The card
+ * names no rule for the widths between, and they go to the locator too. Such a region can still hold both ears: width
+ * alone cannot tell a reconstruction of one ear from a crop of both, and the locator's cube about its middle then lies
+ * between them. */
 const BOTH_EARS_MM = 120;
 /** Each output voxel's offset reaches at most 1.5 output voxels (1.5 tanh); the peak is the mean of the voxels within 3
  * of it, each moved by its offset, weighted by a softmax of 2.5 times its logit. */
@@ -41,7 +44,7 @@ export function rightToLeftMm(volume: Volume, crop?: Region): number {
   }
   return high - low;
 }
-/** Whether the region is wide enough to hold both ears, so the ear finder looks for them. */
+/** Whether the region is as wide as the CTs the ear finder is for, so it looks for both ears. */
 export const holdsBothEars = (volume: Volume, crop?: Region) => rightToLeftMm(volume, crop) >= BOTH_EARS_MM;
 
 /** numpy's percentile (method 'linear'): `sorted` ascending, `q` in percent. */
