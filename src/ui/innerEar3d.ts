@@ -6,7 +6,7 @@
 import { measureCochlea } from '../api';
 import { errorMessage, LocalizedError } from '../i18n';
 import { cochleaScene, type CochleaScene } from '../imaging/cochleaScene';
-import { finderInput, frameCentre, trusted, type FoundEars } from '../imaging/earFinder';
+import { AGREEMENT_MM, finderInput, frameCentre, strayMm, trusted, type FoundEars } from '../imaging/earFinder';
 import { LOCATOR, MEASURER, modelBlock, type Affine, type Region, type Vec3 } from '../imaging/innerEar';
 import type { FinderTimings, InnerEarMessage, InnerEarReply, InnerEarRequest, InnerEarStep, Timings } from '../imaging/innerEar.worker';
 import type { Volume } from '../model';
@@ -143,6 +143,9 @@ export async function runInnerEar(volume: Volume, options: { signal: AbortSignal
   loaded = true;
   if (reply.kind !== 'run') throw new LocalizedError('innerEar.modelFailed', { detail: 'unexpected reply' });
   const { output } = reply;
+  // An outline is no check that the locator found the finder's cochlea: the measurer draws one even on a crop of air.
+  const stray = options.ear ? strayMm(options.ear, output.centre) : null;
+  if (stray !== null) throw new LocalizedError('innerEar.stray', { distance: stray.toFixed(1), limit: AGREEMENT_MM });
   if (!output.maskVoxels) throw new LocalizedError('innerEar.noOutline');
   onStage?.('measurement');
   const measuring = performance.now();

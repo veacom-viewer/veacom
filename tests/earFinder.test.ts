@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import vectors from './fixtures/ear-finder-vectors.json';
-import { decodePass, finderInput, frameCentre, holdsBothEars, joinViews, mirrored, rightToLeftMm, trusted, FINDER, type FoundEars } from '../src/imaging/earFinder';
+import { decodePass, finderInput, frameCentre, holdsBothEars, joinViews, mirrored, rightToLeftMm, strayMm, trusted, AGREEMENT_MM, FINDER, type FoundEars } from '../src/imaging/earFinder';
 import { toWorld, volumeAffine, type Vec3 } from '../src/imaging/innerEar';
 import type { Series, Volume } from '../src/model';
 
@@ -108,6 +108,20 @@ describe('the research ear finder (OtoLocate-Head v5 port)', () => {
     assert.ok(!trusted(pair({}, {}, false)), 'An implausible pair.');
     // What the finder gave on a CT of the brain above the ears: a plausible pair 70 mm apart that is no pair.
     assert.ok(!trusted(pair({ confidence: 0.314, disagreementMm: 13.19 }, { confidence: 0.174, disagreementMm: 88.1 })));
+  });
+
+  it('measures nothing when the inner-ear model finds its cochlea more than 5 mm from the finder\'s point', () => {
+    assert.equal(AGREEMENT_MM, 5);
+    const ear: Vec3 = [-47, -189, -200];
+    const at = (offset: Vec3) => strayMm(ear, ear.map((value, axis) => value + offset[axis]) as Vec3);
+    // The finder's 2.28 mm on its test and the locator's 2.04 mm on Wimmer F11, added.
+    assert.equal(at([0, 2.28 + 2.04, 0]), null);
+    assert.equal(at([0, 0, 5]), null, 'At the limit.');
+    const beyond = at([0, 3, 4.01]);
+    assert.ok(beyond !== null && Math.abs(beyond - Math.hypot(3, 4.01)) < 1e-9, `${beyond}`);
+    // On the 1.5 mm CT the locator found its cochlea 10 to 25 mm from the finder's points.
+    const coarse = at([6, -8, 2.9]);
+    assert.ok(coarse !== null && coarse > 10, `${coarse}`);
   });
 
   it('mirrors the input from the patient\'s right to left', () => {

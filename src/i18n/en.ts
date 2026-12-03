@@ -1270,6 +1270,7 @@ export const en = {
   'innerEar.noOutline': 'The model found no inner ear in this CT.',
   'innerEar.noCochlea': 'The cochlea could not be measured on the model’s outline: {detail}',
   'innerEar.noValues': 'The measurement on the model’s outline gave no value for {names}.',
+  'innerEar.stray': 'The inner-ear model and the ear finder put this cochlea {distance} mm apart, more than {limit} mm, so one of them is wrong. Nothing was measured. Crop around this ear and try again.',
   'innerEar.button': 'Inner ear',
   'innerEar.panel': 'Inner ear (research)',
   'innerEar.notice': 'Research only, not for clinical use',

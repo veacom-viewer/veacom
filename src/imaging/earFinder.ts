@@ -197,3 +197,16 @@ export function joinViews(image: FinderPass, mirror: FinderPass, centre: Vec3): 
  * again, within 3.5 mm, in the mirror image. */
 export const trusted = (ears: FoundEars) => ears.plausible
   && [ears.left, ears.right].every(ear => ear.confidence >= SURE.confidence && ear.disagreementMm <= SURE.mirrorMm);
+
+/** The farthest apart the finder's point and the inner-ear model's cochlea may lie, mm. On its 13 test patients the
+ * finder lay at most 2.28 mm from the centroid of the contoured cochlea (otolocate_head_v5_results.json), and the
+ * locator within 2.04 mm of Wimmer F11's point C, on the modiolus at the basal turn, down to 1 mm voxels and in any
+ * voxel order (docs/cochlear-view.md). Those are two different points, so this is no strict bound. On a 1.5 mm CT, too
+ * coarse for the locator, they lay 10 to 25 mm apart. */
+export const AGREEMENT_MM = 5;
+/** How far the inner-ear model's cochlea lies from the finder's point (both patient mm) when that is more than
+ * AGREEMENT_MM, so the app measures nothing; null when the two agree. */
+export function strayMm(ear: Vec3, found: Vec3): number | null {
+  const apart = Math.hypot(...found.map((value, axis) => value - ear[axis]));
+  return apart > AGREEMENT_MM ? apart : null;
+}

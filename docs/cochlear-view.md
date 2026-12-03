@@ -183,6 +183,12 @@ and goes straight to the locator, as above. The 120 mm is the research card's ru
   cochlea, and the model outlines that ear; the switch outlines the other. Cancel goes back to the choice. The panel's
   About section says how far apart the finder put the cochleae, how far its mirror image moved this one, and how far
   from the finder's point the locator found the cochlea.
+- **The two must agree.** When the locator finds the cochlea more than 5 mm from the finder's point, the panel says so
+  and nothing is measured (`earFinder.strayMm`). On its test the finder lay at most 2.28 mm from the centroid of the
+  contoured cochlea, and the locator within 2.04 mm of Wimmer F11's point C, on the modiolus at the basal turn, down to
+  1 mm voxels and in any voxel order. Those are two different points, so the limit is no strict bound, and how often it
+  refuses a good CT is unmeasured. The outline cannot tell a lost locator: the measurer draws one even on a crop of air
+  (the hand checks below).
 
 **Measured and estimated.** Solid means measured on this scan's model outline: the axis, the round window, A, B and the
 outer wall from 0° to 360°, coloured by angle. On clinical CT only the first turn is measured, so the wall past 360° is
@@ -205,11 +211,11 @@ that the volume comes from. The demo also draws a coarser, smoother display mesh
 baked shadows and a physical material. None of these is ported, so the outline's edge can still show the 0.1 mm grid.
 
 **When it fails.** As the research code's failure rule says: no outline, a measurement that raises, or no A, B or
-first-turn length. The panel gives the reason. The locator looks only within 25.6 mm of its canvas' middle, so where the
-ear finder does not run or finds no pair, the reader crops the 3D view around one ear (Crop, or Around point). On the
-synthetic temporal-bone CT the measurement gives no first-turn length, and the panel says so. The measurer sees a
-19.2 mm cube, so the semicircular canals end in a flat cut at its edges (3 to 8% of the labelled labyrinth on six Wimmer
-CTs).
+first-turn length; after the ear finder, also a locator that disagrees with it (Both ears). The panel gives the reason.
+The locator looks only within 25.6 mm of its canvas' middle, so where the ear finder does not run or finds no pair, the
+reader crops the 3D view around one ear (Crop, or Around point). On the synthetic temporal-bone CT the measurement gives
+no first-turn length, and the panel says so. The measurer sees a 19.2 mm cube, so the semicircular canals end in a flat
+cut at its edges (3 to 8% of the labelled labyrinth on six Wimmer CTs).
 
 **The models' files** are not in the repository. They live on Hugging Face, each with a model card:
 [ainergiz/veacom-inner-ear](https://huggingface.co/ainergiz/veacom-inner-ear) holds the f0s0 copy, trained on simulated
@@ -232,9 +238,10 @@ scans of the Stebani set (CC BY 4.0) and exported with `view3d/onnx_check.py`;
 scene with the hand-over's vectors (`tests/innerEarMesh.test.ts`, `tests/cochleaScene.test.ts`), and check the drawing
 (`tests/innerEarScene.test.ts`) and the file loader (`tests/cochlea-model.test.ts`). `tests/earFinder.test.ts` compares
 the ear finder's framing, input, decoding and joining with the research functions' own output on formula scans and
-logits, and checks the rule for a pair and the 120 mm routing. `tools/check-cochlear-view.cjs` checks the button and
-the message of a failed download only: it keeps the download offline and never runs the model, and on its CT of one
-temporal bone the app asks only for the model's own files. With the files, in the desktop app on 30 Nov 2026:
+logits, and checks the rule for a pair, the 5 mm agreement limit and the 120 mm routing. `tools/check-cochlear-view.cjs`
+checks the button and the message of a failed download only: it keeps the download offline and never runs the model, and
+on its CT of one temporal bone the app asks only for the model's own files. With the files, in the desktop app on
+30 Nov 2026:
 
 - The hand-over's model vectors: the locator's channel sums within 2.6 × 10⁻⁵ of torch, the measurer's within
   3.6 × 10⁻⁴. That misses the hand-over's 10⁻⁴ mark. ONNX Runtime on the CPU meets it on the same inputs (1.2 × 10⁻⁵),
@@ -261,24 +268,28 @@ The ear finder, on 3 Dec 2026, on a whole-body CT of the TotalSegmentator set (C
   crop gave the same points within 0.3 to 1.6 mm.
 - The finder's two passes took 1.9 s in the app, after 0.6 s to load it; the framing and its input 0.1 s.
 - In the browser version (`dist-web` served by `web/serve.mjs` with the three files under `models/`, headless Chrome):
-  the same points and peaks as the desktop app, and the same failure on each ear (below). The page is cross-origin
+  the same points and peaks as the desktop app, and the same refusal on each ear (below). The page is cross-origin
   isolated, so onnxruntime-web runs threaded there: both passes took 0.4 s, after 0.4 s to load the finder. The page
   kept the three files in Cache Storage and fetched none of them again after a reload.
-- f0s0's locator, on canvases about these points, found its cochlea 10.3 and 25 mm away, and the measurement then
-  failed on both ears. Resolution alone explains it. On the Wimmer F11 CT, blurred to a point spread as wide as the new
-  voxels and resampled, the locator found the cochlea within 1.4 mm at 0.4, 0.6 and 1.0 mm, and the outline kept 93 to
-  99% of its volume (A, B and the first turn were not measured on these). At 1.5 mm its peak fell to 0.27, 37 mm away,
-  where the measurer's crop held only air and still gave a 193 mm³ outline: an outline alone is no check, and on s0224
-  the measurement's refusal is what stopped the run. On F11 as shipped, canvases moved 2 to 5 mm in 22 directions moved
-  the locator's peak by 0.29 mm at most.
+- f0s0's locator, on canvases about these points, found its cochlea 18.4 mm away on both ears, so the panel says the two
+  disagree and measures nothing (before that check, the measurement failed on both ears). On the CT as the research code
+  stores it, rows and columns the other way round, the distances were 10.3 and 25 mm: the locator lays its canvas along
+  the scan's own axes, as the research code does. Rounding HU to whole numbers changed neither. Resolution explains the
+  failure, and the voxel order only moves a locator that is already lost. On the Wimmer F11 CT, blurred to a point
+  spread as wide as the new voxels and resampled, the locator found the cochlea within 1.4 mm at 0.4, 0.6 and 1.0 mm,
+  and the outline kept 93 to 99% of its volume (A, B and the first turn were not measured on these). In each of the 48
+  voxel orders a file may use (the axes in any order, each forward or reversed), it stayed within 1.5 mm of C as shipped
+  and 2.04 mm at 1.0 mm. At 1.5 mm its peak fell to 0.27, 37 mm away (32 to 43 mm with each axis forward or reversed),
+  where the measurer's crop held only air and still gave a 193 mm³ outline: an outline alone is no check. On F11 as
+  shipped, canvases moved 2 to 5 mm in 22 directions moved the locator's peak by 0.29 mm at most.
 
 **Before a release:** the vectors' gap needs a look, and a run needs threads to be fast. Nothing here has been tried on
 a patient's CT, and the two networks have not run together on a CT of both ears at 1 mm or finer: the locator is known
 to work on crops of one temporal bone, and whether it finds the cochlea on a canvas full of head is unmeasured. So no
-ear has yet been outlined after the finder. A CT coarser than 1 mm gets no warning before the run, and a locator that
-lands far from the finder's point is not refused (the panel's About gives the distance). The files are published, CC BY
-4.0, with the Stebani set and the DeepMind TCIA set credited on the model cards; the ear finder's card also says that
-TCIA now lists the images of both TCIA collections under its Restricted licence.
+ear has yet been outlined after the finder, and how often the 5 mm agreement limit refuses a good CT is unknown. A CT
+coarser than 1 mm gets no warning before the run. The files are published, CC BY 4.0, with the Stebani set and the
+DeepMind TCIA set credited on the model cards; the ear finder's card also says that TCIA now lists the images of both
+TCIA collections under its Restricted licence.
 
 ## Example ears: surrounding anatomy (preview)
 

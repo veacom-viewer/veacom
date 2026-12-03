@@ -1273,6 +1273,7 @@ export const tr: Record<keyof typeof en, string> = {
   'innerEar.noOutline': 'Model bu BT’de iç kulak bulamadı.',
   'innerEar.noCochlea': 'Koklea, modelin konturunda ölçülemedi: {detail}',
   'innerEar.noValues': 'Modelin konturundaki ölçüm {names} için değer vermedi.',
+  'innerEar.stray': 'İç kulak modeli ile kulak bulucu bu kokleayı {distance} mm arayla buldu; bu {limit} mm’den fazla, yani biri yanılıyor. Ölçüm yapılmadı. Bu kulağın çevresini kırpıp yeniden deneyin.',
   'innerEar.button': 'İç kulak',
   'innerEar.panel': 'İç kulak (araştırma)',
   'innerEar.notice': 'Yalnızca araştırma içindir, klinik kullanım için değildir',
