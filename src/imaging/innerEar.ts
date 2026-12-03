@@ -24,16 +24,16 @@ export interface Grid { data: ArrayLike<number>; shape: Vec3; strides: Vec3; aff
 /** A C-ordered grid's strides: the last axis fastest. */
 export const cOrder = (shape: Vec3): Vec3 => [shape[1] * shape[2], shape[2], 1];
 
-export const spacingOf = (affine: Affine): Vec3 => [0, 1, 2].map(column => Math.hypot(affine[0][column], affine[1][column], affine[2][column])) as Vec3;
+const spacingOf = (affine: Affine): Vec3 => [0, 1, 2].map(column => Math.hypot(affine[0][column], affine[1][column], affine[2][column])) as Vec3;
 const unitAxes = (affine: Affine) => { const spacing = spacingOf(affine); return [0, 1, 2].map(row => [0, 1, 2].map(column => affine[row][column] / spacing[column])); };
 
 /** The affine of a grid with unit axes (the columns of `axes`), a spacing, and its middle at `centre`. */
-export function makeAffine(axes: number[][], spacing: Vec3, centre: Vec3, shape: Vec3): Affine {
+function makeAffine(axes: number[][], spacing: Vec3, centre: Vec3, shape: Vec3): Affine {
   const rows = [0, 1, 2].map(row => [0, 1, 2].map(column => axes[row][column] * spacing[column]));
   return [...rows.map((row, index) => [...row, centre[index] - row.reduce((sum, value, column) => sum + value * (shape[column] - 1) / 2, 0)]), [0, 0, 0, 1]];
 }
 /** The affine of the grid that splits every voxel in k × k × k. */
-export function nestedAffine(affine: Affine, k: number): Affine {
+function nestedAffine(affine: Affine, k: number): Affine {
   return [...[0, 1, 2].map(row => [affine[row][0] / k, affine[row][1] / k, affine[row][2] / k,
     affine[row][3] + (0.5 / k - 0.5) * (affine[row][0] + affine[row][1] + affine[row][2])]), [0, 0, 0, 1]];
 }
@@ -55,7 +55,7 @@ const multiplyAffine = (a: Affine, b: Affine): Affine => [0, 1, 2, 3].map(r => [
 export const normalise = (hu: number) => (Math.min(HU_HI, Math.max(HU_LO, hu)) - HU_LO) / (HU_HI - HU_LO) * 2 - 1;
 
 /** A separable Gaussian, edge values repeated; an axis with sigma under 0.15 voxel is left alone (sim.gaussian_blur). */
-export function gaussianBlur(grid: Grid, sigma: Vec3): Grid {
+function gaussianBlur(grid: Grid, sigma: Vec3): Grid {
   const [nx, ny, nz] = grid.shape, strides = cOrder(grid.shape);
   let values = new Float32Array(nx * ny * nz);
   for (let i = 0; i < nx; i++) for (let j = 0; j < ny; j++) for (let k = 0; k < nz; k++) {
@@ -81,7 +81,7 @@ export function gaussianBlur(grid: Grid, sigma: Vec3): Grid {
 
 /** `grid` resampled trilinearly onto the grid (`affine`, `shape`), C-ordered. Beyond the grid's array it reads `pad`,
  * so it fades to `pad` over one voxel (sim.resample: grid_sample with zeros around the values minus `pad`). */
-export function resample(grid: Grid, affine: Affine, shape: Vec3, pad: number): Float32Array {
+function resample(grid: Grid, affine: Affine, shape: Vec3, pad: number): Float32Array {
   const m = multiplyAffine(invertAffine(grid.affine), affine), [sx, sy, sz] = grid.shape, out = new Float32Array(shape[0] * shape[1] * shape[2]);
   const value = (i: number, j: number, k: number) => i < 0 || j < 0 || k < 0 || i >= sx || j >= sy || k >= sz ? pad : grid.data[i * grid.strides[0] + j * grid.strides[1] + k * grid.strides[2]];
   let flat = 0;

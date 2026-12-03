@@ -11,7 +11,7 @@ import type { Vec3 } from '../model';
 
 /** The estimate colour: what is estimated, not measured, is drawn in it. It is the theme's --warning, the caution colour
  * that marks an estimate ("≈") everywhere else in the readout. */
-export const ESTIMATE_COLOUR = 0xf0c674;
+const ESTIMATE_COLOUR = 0xf0c674;
 /** The wall's colour by angle from the round window, 0 to 360° (the demo's legend). */
 export const ANGLE_STOPS: ReadonlyArray<readonly [number, number]> = [[0, 0x4dd0e1], [90, 0x9ccc65], [180, 0xffd54f], [270, 0xff8a65], [360, 0xf06292]];
 const SURFACE_COLOUR = 0xf1e8d8, AXIS_COLOUR = 0x8fb4d9, ROUND_WINDOW_COLOUR = 0xff5a5f;
@@ -84,7 +84,7 @@ export function axisView(axis: Vec3): { azimuth: number; elevation: number } {
 }
 
 /** Where the view writes words beside the drawing, patient mm. */
-export interface InnerEarAnchors { roundWindow: Vec3; A: Vec3 | null; B: Vec3 | null; wall: Partial<Record<typeof WALL_MARKS[number], Vec3>> }
+interface InnerEarAnchors { roundWindow: Vec3; A: Vec3 | null; B: Vec3 | null; wall: Partial<Record<typeof WALL_MARKS[number], Vec3>> }
 
 export interface InnerEarDrawing {
   group: THREE.Group;

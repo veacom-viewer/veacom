@@ -31,7 +31,7 @@ export function borrowedNote(name: string, change: NonNullable<ArrayPoint['radiu
 /** One row of the contacts table and what it reads on a side: one point, the two extremes of a bracketed channel (last
  * channel at the marker, first channel at the tip), or a tip whose offset is not public. */
 export type RowValue = { point: ArrayPoint } | { bracket: [ArrayPoint, ArrayPoint] } | { unplaced: true };
-export interface ElectrodeRow { key: string; label: { key: MessageKey; params?: Record<string, string | number> }; value: (result: Extract<ContactResult, { status: 'ok' }>) => RowValue | null }
+interface ElectrodeRow { key: string; label: { key: MessageKey; params?: Record<string, string | number> }; value: (result: Extract<ContactResult, { status: 'ok' }>) => RowValue | null }
 
 /** The rows for a result, the tip first, then the contacts from the apex. Both sides of one array and depth have the
  * same rows. */

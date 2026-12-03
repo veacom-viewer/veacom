@@ -8,6 +8,7 @@
 // Unlike the inner-ear model, this network learned one patient frame: RAS+, a cube whose array axes run to the patient's
 // superior, anterior and right. DICOM's patient frame is LPS, so x and y change sign on the way in and on the way out.
 import type { Volume } from '../model';
+import { percentile } from './deformity/suggest';
 import { invertAffine, normalise, regionBounds, toWorld, volumeAffine, type Region, type Vec3 } from './innerEar';
 
 /** The network's input: 128 voxels of 2 mm a side, a 256 mm cube. Its output is the same cube in 64 voxels of 4 mm. */
@@ -47,12 +48,6 @@ export function rightToLeftMm(volume: Volume, crop?: Region): number {
 /** Whether the region is as wide as the CTs the ear finder is for, so it looks for both ears. */
 export const holdsBothEars = (volume: Volume, crop?: Region) => rightToLeftMm(volume, crop) >= BOTH_EARS_MM;
 
-/** numpy's percentile (method 'linear'): `sorted` ascending, `q` in percent. */
-function percentile(sorted: Float64Array, q: number): number {
-  const at = q / 100 * (sorted.length - 1), below = Math.floor(at), above = Math.min(sorted.length - 1, below + 1), t = at - below;
-  const a = sorted[below], b = sorted[above];
-  return t >= 0.5 ? b - (b - a) * (1 - t) : a + (b - a) * t;
-}
 /** numpy's median: the middle value, or the mean of the two middle values. */
 function median(values: Float64Array): number {
   const sorted = Float64Array.from(values).sort(), middle = sorted.length >> 1;

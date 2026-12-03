@@ -7,7 +7,7 @@
 //   no progress.
 
 /** A manifest in electron/: each file's name, size and SHA-256 by its part. */
-export interface SiteModelManifest { files: Record<string, { file: string; bytes: number; sha256: string }> }
+interface SiteModelManifest { files: Record<string, { file: string; bytes: number; sha256: string }> }
 export interface SiteModelOptions { fetchImpl?: typeof fetch; store?: CacheStorage; base?: string }
 
 const hex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map(byte => byte.toString(16).padStart(2, '0')).join('');

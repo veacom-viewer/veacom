@@ -79,7 +79,7 @@ export function ElectrodeTable({ choice, sides, contacts, placed, notes, inputs 
       const [last, first] = value.bracket, both = last.status === 'estimate' && first.status === 'estimate';
       const end = (point: ArrayPoint) => { const range = rangeWord(point.range); return range ? `${angleWord(point)} (${range})` : angleWord(point); };
       return <td key={side} data-side={side} data-tooltip={t('electrode.bracketTip', { last: end(last), first: end(first) })}>
-        {both ? <><span className="cochlea-estimate" aria-label={t('cochlea.estimated')}>≈</span>{`${Math.round(last.degrees ?? 0)}°–${Math.round(first.degrees ?? 0)}°`}</>
+        {both ? <><span className="cochlea-estimate" aria-label={t('cochlea.estimated')}>≈</span>{`${angleWord(last)}–${angleWord(first)}`}</>
           : [last, first].map((point, index) => <span key={index}>{index > 0 && ' – '}{point.status === 'estimate' && <span className="cochlea-estimate" aria-label={t('cochlea.estimated')}>≈</span>}{angleWord(point)}</span>)}</td>;
     }
     const point = value.point, estimate = point.status === 'estimate', range = estimate ? rangeWord(point.range) : null;

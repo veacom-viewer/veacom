@@ -55,7 +55,4 @@ function scenePanelProblems() {
   return problems;
 }
 
-/** The parts of the main window: the toolbar, the series list, the panes, the 3D view and the status bar. */
-const WINDOW_PANES = ['.toolbar-region', '.app-status'];
-
-module.exports = { layoutProblems, scenePanelProblems, WINDOW_PANES };
+module.exports = { layoutProblems, scenePanelProblems };

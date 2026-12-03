@@ -25,8 +25,8 @@ export interface SceneInputs {
   round_window: Vec3;
 }
 
-export interface SceneLine { value_mm: number; ends: [Vec3, Vec3]; radii_mm: [number, number]; from_deg: number; to_deg: number; plane_height_mm: number; wall_points: [Vec3, Vec3]; status: 'measured' }
-export interface Bead { depth_mm: number; deg: number; fit_status: 'estimate' | 'beyond_fit'; xyz: Vec3; wall: 'traced' | 'extrapolated' }
+interface SceneLine { value_mm: number; ends: [Vec3, Vec3]; radii_mm: [number, number]; from_deg: number; to_deg: number; plane_height_mm: number; wall_points: [Vec3, Vec3]; status: 'measured' }
+interface Bead { depth_mm: number; deg: number; fit_status: 'estimate' | 'beyond_fit'; xyz: Vec3; wall: 'traced' | 'extrapolated' }
 export interface CochleaScene {
   notice: 'Research only, not for clinical use';
   frame: { origin: Vec3; x: Vec3; y: Vec3; z: Vec3; ccw: boolean; r_rw_mm: number };

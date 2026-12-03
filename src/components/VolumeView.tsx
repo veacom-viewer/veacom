@@ -1102,22 +1102,17 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       });
       if (signal.aborted) return;
       if (data.byteLength === 84) { setStatus(t('view3d.noSurface')); return; }
-      await saveStl(`veacom-${volume.series.modality.toLowerCase()}-surface.stl`, data);
+      const filename = `veacom-${volume.series.modality.toLowerCase()}-surface.stl`;
+      if (window.veacom) {
+        const path = await window.veacom.saveFile(filename, data);
+        setStatus(path ? t('view3d.saved', { count: (data.byteLength - 84) / 50 }) : t('view3d.exportCancelled'));
+      } else {
+        const url = URL.createObjectURL(new Blob([data], { type: 'model/stl' }));
+        const link = document.createElement('a'); link.href = url; link.download = filename; link.click();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setStatus(t('view3d.exported', { count: (data.byteLength - 84) / 50 }));
+      }
     });
-  };
-
-  /** Saves an STL in the desktop's dialog, or downloads it in the browser, and says how many triangles it holds. */
-  const saveStl = async (filename: string, data: ArrayBuffer) => {
-    const count = (data.byteLength - 84) / 50;
-    if (window.veacom) {
-      const path = await window.veacom.saveFile(filename, data);
-      setStatus(path ? t('view3d.saved', { count }) : t('view3d.exportCancelled'));
-    } else {
-      const url = URL.createObjectURL(new Blob([data], { type: 'model/stl' }));
-      const link = document.createElement('a'); link.href = url; link.download = filename; link.click();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setStatus(t('view3d.exported', { count }));
-    }
   };
 
   /** Runs the research model on the crop (the whole volume unless cropped), then draws what it found, down the axis. On a
@@ -1179,7 +1174,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
     if (innerEar.phase !== 'ready') return '';
     const { scene } = innerEar.result;
     if (key === 'roundWindow') return t('innerEar.roundWindow');
-    if (key === 'A' || key === 'B') return t('innerEar.line', { name: key, value: (scene[key]?.value_mm ?? 0).toFixed(2) });
+    // A line the scene does not hold has no anchor to name (ui/innerEarScene.ts), and no length is made up for it.
+    if (key === 'A' || key === 'B') { const line = scene[key]; return line ? t('innerEar.line', { name: key, value: line.value_mm.toFixed(2) }) : ''; }
     return `${key.slice(4)}°`;
   };
 

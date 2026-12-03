@@ -52,7 +52,7 @@ export interface ElectrodeArray {
   radius_base_mm?: Fact<number>;
   alternative_readings?: Readonly<Record<string, { shift_mm?: number; first_from_tip_mm?: number; spacing_mm?: number }>>;
 }
-export interface ArrayTable { sources: Readonly<Partial<Record<string, { title: string }>>>; arrays: readonly ElectrodeArray[] }
+interface ArrayTable { sources: Readonly<Partial<Record<string, { title: string }>>>; arrays: readonly ElectrodeArray[] }
 /** The table as shipped. */
 export const ARRAY_TABLE: ArrayTable = table;
 
@@ -70,7 +70,7 @@ export function electrodeTurnLength(a: number, b: number, offset = OFFSET_MM): n
 
 /** Where a length along the path ends: before the fit's start (3.7% of the turn at 0°, about 0.8 mm), an estimate, or
  * past the fitted 900°. */
-export type PointStatus = 'estimate' | 'beyond_fit' | 'before_fit_start' | 'outside';
+type PointStatus = 'estimate' | 'beyond_fit' | 'before_fit_start' | 'outside';
 function angleAt(turn: number, length: number): { status: PointStatus; degrees: number | null } {
   const reach = angleAtLength(turn, length);
   if ('unavailable' in reach) return { status: 'before_fit_start', degrees: null };
@@ -88,7 +88,7 @@ function angleForRange(turn: number | null, length: number): number | null {
 }
 
 /** The range of the angle `length` mm along the path, A and B shifted by the inputs' spread with the depth held. */
-export function angleRange(a: number, b: number, length: number, inputs: Inputs, offset = OFFSET_MM): AngleRange | null {
+function angleRange(a: number, b: number, length: number, inputs: Inputs, offset = OFFSET_MM): AngleRange | null {
   const turn = electrodeTurnLength(a, b, offset);
   if (turn === null) return null;
   const theta = angleAt(turn, length).degrees;
@@ -103,9 +103,9 @@ export function angleRange(a: number, b: number, length: number, inputs: Inputs,
 }
 
 /** Anchored arrays: each channel's centre from the tip, mm, the most apical first; else null. */
-export const contactPositions = (array: ElectrodeArray): readonly number[] | null => array.contacts_from_tip_mm?.value ?? null;
+const contactPositions = (array: ElectrodeArray): readonly number[] | null => { const value = array.contacts_from_tip_mm?.value; return value?.length ? value : null; };
 /** Bracketed arrays: the two extreme placements the public facts allow, each like contactPositions; else null. */
-export const bracketPositions = (array: ElectrodeArray): Readonly<Record<string, readonly number[]>> | null => array.bracket_from_tip_mm?.value ?? null;
+const bracketPositions = (array: ElectrodeArray): Readonly<Record<string, readonly number[]>> | null => { const value = array.bracket_from_tip_mm?.value; return value && Object.keys(value).length ? value : null; };
 
 /** How deep the tip lies past the centre of the round window in each named scenario, mm (FIT_PROTOCOL.md section 5):
  * `full` (tip to the marker), `marker:<label>` for each further marker, and `out_k`, the round window midway between
@@ -161,7 +161,7 @@ function arrayPoint(a: number, b: number, turn: number, depth: number, fromTip: 
   return { fromTipMm: fromTip, pathMm, status: here.status, degrees: here.degrees, range, radiusChange };
 }
 
-export type ContactCaution = 'research_only' | 'range_shared_by_all_contacts' | 'borrowed_formula' | 'anchor_not_from_maker'
+type ContactCaution = 'research_only' | 'range_shared_by_all_contacts' | 'borrowed_formula' | 'anchor_not_from_maker'
   | 'tip_unplaced' | 'bracket_tip_offset_not_public' | 'contact_positions_not_public' | 'input_range_A_only' | 'beyond_fit';
 export type ContactResult =
   | { status: 'no_estimate'; array: ElectrodeArray; reason: string; scenario?: string }
@@ -209,9 +209,13 @@ export function contactAngles(a: number, b: number, array: ElectrodeArray, depth
     tip: arrayPoint(a, b, btlI, tipDepth, 0, inputs, radii), cautions: [],
   };
   const groups: ArrayPoint[][] = [];
-  const brackets = bracketPositions(array);
+  // fit.py raises where the table lacks what an array's mode needs; so does this, and no position is made up.
+  const need = <T>(value: T | null | undefined, what: string): T => {
+    if (value === null || value === undefined) throw new Error(`The array table gives ${array.id} no ${what}.`);
+    return value;
+  };
   if (mode === 'anchored') {
-    const positions = contactPositions(array) ?? [];
+    const positions = need(contactPositions(array), 'contact positions');
     result.contacts = channels(positions);
     groups.push(result.contacts);
     const readings = Object.entries(array.alternative_readings ?? {});
@@ -220,21 +224,22 @@ export function contactAngles(a: number, b: number, array: ElectrodeArray, depth
       result.readingChanges = {};
       for (const [name, reading] of readings) {
         const shifted = positions.map((fromTip, index) => reading.shift_mm !== undefined ? fromTip + reading.shift_mm
-          : (reading.first_from_tip_mm ?? 0) + index * (reading.spacing_mm ?? 0));
+          : need(reading.first_from_tip_mm, `first contact for the reading ${name}`) + index * need(reading.spacing_mm, `spacing for the reading ${name}`));
         result.readingChanges[name] = result.contacts.map((contact, index) => {
           const path = tipDepth - shifted[index], moved = path >= 0 ? angleAt(btlI, path).degrees : null;
           return contact.degrees === null || moved === null ? null : moved - contact.degrees;
         });
       }
     }
-  } else if (mode === 'bracket' && scenario.startsWith('out_') && brackets?.first_at_tip) {
-    result.contacts = channels(brackets.first_at_tip);
+  } else if (mode === 'bracket' && scenario.startsWith('out_')) {
+    result.contacts = channels(need(bracketPositions(array)?.first_at_tip, 'placement with the first channel at the tip'));
     result.tip = null;
     groups.push(result.contacts);
-  } else if (mode === 'bracket' && brackets) {
-    result.placements = Object.fromEntries(Object.entries(brackets).map(([name, positions]) => [name, channels(positions)]));
-    groups.push(...Object.values(result.placements).filter((group): group is Contact[] => group !== undefined));
-  } else if (mode === 'tip_only') {
+  } else if (mode === 'bracket') {
+    const placements = Object.entries(need(bracketPositions(array), 'bracket placements')).map(([name, positions]): [string, Contact[]] => [name, channels(positions)]);
+    result.placements = Object.fromEntries(placements);
+    groups.push(...placements.map(([, group]) => group));
+  } else {
     const last = array.last_contact_from_tip_mm?.value ?? null;
     result.points = last === null ? [] : [arrayPoint(a, b, btlI, tipDepth, last, inputs, radii)];
     groups.push(result.points);

@@ -21,6 +21,8 @@ export interface InnerEarResult {
   /** Voxels of 0.1 mm inside the outline the engine measured. */
   maskVoxels: number;
   scene: CochleaScene;
+  /** A, B and the first turn's length on the outline, mm. A run without all three fails, so each is a number here. */
+  measured: { a: number; b: number; firstTurn: number };
   /** The measurer's grid: its 0.5-voxel border is where the outline is cut. */
   cropAffine: Affine;
   /** The middle of the cube the locator searched, the cochlea it found and each heat-map's peak height (0 to 1). */
@@ -48,7 +50,7 @@ function end(reason: unknown): void {
   pending.clear();
 }
 /** Ends a model run under way. */
-export function stopInnerEar(): void { end(abortError()); }
+function stopInnerEar(): void { end(abortError()); }
 
 function innerEarWorker(): Worker {
   if (worker) return worker;
@@ -171,11 +173,13 @@ export async function runInnerEar(volume: Volume, options: { signal: AbortSignal
     inputs = await measureCochlea(volume.series.engineGeneration, { shape: output.shape, affine: output.affine, mask: output.mask, roundWindow: output.roundWindow, apex: output.apex });
   } catch (error) { throw new LocalizedError('innerEar.noCochlea', { detail: errorMessage(error) }); }
   signal.throwIfAborted();
-  const scene = cochleaScene(inputs);
-  const missing = (['A', 'B', 'L360'] as const).filter(key => scene.measures[`${key}_mm`] === null);
-  if (missing.length) throw new LocalizedError('innerEar.noValues', { names: missing.join(', ') });
+  const scene = cochleaScene(inputs), { A_mm: a, B_mm: b, L360_mm: firstTurn } = scene.measures;
+  if (a === null || b === null || firstTurn === null) {
+    const missing = ([['A', a], ['B', b], ['L360', firstTurn]] as const).filter(([, value]) => value === null).map(([name]) => name);
+    throw new LocalizedError('innerEar.noValues', { names: missing.join(', ') });
+  }
   const measurement = performance.now() - measuring;
-  return { surface: output.surface, maskVoxels: output.maskVoxels, scene, cropAffine: output.cropAffine, searched: centre, found: output.centre,
+  return { surface: output.surface, maskVoxels: output.maskVoxels, scene, measured: { a, b, firstTurn }, cropAffine: output.cropAffine, searched: centre, found: output.centre,
     heights: output.heights, threads: reply.threads, isolated: reply.isolated,
     timings: { ...reply.timings, measurement, total: performance.now() - started, cold } };
 }

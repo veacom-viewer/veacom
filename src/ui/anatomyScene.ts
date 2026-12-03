@@ -35,7 +35,7 @@ const TRANSLUCENT_OPACITY = 0.3;
 const HATCH = 'if (mod(gl_FragCoord.x + gl_FragCoord.y, 6.0) < 2.0) discard;';
 
 /** A structure's kind, which alone sets its colour: the cast for the inner ear, or a palette entry. */
-export type StructureKind = 'cast' | Exclude<keyof AnatomyPalette, 'line'>;
+type StructureKind = 'cast' | Exclude<keyof AnatomyPalette, 'line'>;
 export function structureKind(structure: Structure): StructureKind {
   switch (structure.group) {
     case 'inner_ear': return 'cast';
@@ -54,10 +54,10 @@ export function structureLook(structure: Structure, palette: AnatomyPalette): { 
 }
 
 /** The two neighbours the recess line's labels name. */
-export const RECESS_LABELS = ['facial_nerve', 'chorda_tympani'] as const;
+const RECESS_LABELS = ['facial_nerve', 'chorda_tympani'] as const;
 export type RecessLabel = typeof RECESS_LABELS[number];
 
-export interface AnatomyDrawing {
+interface AnatomyDrawing {
   group: THREE.Group;
   setShown: (id: string, shown: boolean) => void;
   setRecess: (shown: boolean) => void;

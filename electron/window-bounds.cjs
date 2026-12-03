@@ -20,4 +20,4 @@ function windowBounds(workArea, preferred = PREFERRED, minimum = MINIMUM) {
   };
 }
 
-module.exports = { windowBounds, PREFERRED, MINIMUM };
+module.exports = { windowBounds };

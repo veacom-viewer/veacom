@@ -119,6 +119,22 @@ describe('electrode contacts (fit.py port)', () => {
       if (array.estimate.available) assert.ok(scenarioDepths(array).some(([name]) => name === 'full'), `${array.id}: a full insertion`);
     }
   });
+
+  it('fails, as fit.py raises, on a table without what an array’s mode needs, and makes up no position', () => {
+    // The table shipped has all of it: every array at every depth and input.
+    for (const array of ARRAY_TABLE.arrays) for (const [depth] of scenarioDepths(array)) for (const inputs of Object.keys(INPUTS) as Inputs[]) {
+      assert.doesNotThrow(() => contactAngles(8.8, 6.8, array, depth, inputs), `${array.id} at ${depth}`);
+    }
+    const anchored = arrayById('ab_slimj')!, bracket = arrayById('medel_flex26')!;
+    assert.throws(() => contactAngles(8.8, 6.8, { ...anchored, contacts_from_tip_mm: undefined }), /ab_slimj no contact positions/);
+    assert.throws(() => contactAngles(8.8, 6.8, { ...anchored, contacts_from_tip_mm: { ...anchored.contacts_from_tip_mm!, value: [] } }), /no contact positions/, 'As fit.py takes an empty list.');
+    assert.throws(() => contactAngles(8.8, 6.8, { ...anchored, alternative_readings: { other: { spacing_mm: 1 } } }), /no first contact for the reading other/);
+    assert.throws(() => contactAngles(8.8, 6.8, { ...anchored, alternative_readings: { other: { first_from_tip_mm: 1 } } }), /no spacing for the reading other/);
+    assert.throws(() => contactAngles(8.8, 6.8, { ...bracket, bracket_from_tip_mm: undefined }), /medel_flex26 no bracket placements/);
+    const { first_at_tip: _first, ...others } = bracket.bracket_from_tip_mm!.value!;
+    // Without the placement that puts the first channel at the tip, no depth leaves contacts outside.
+    assert.equal(contactAngles(8.8, 6.8, { ...bracket, bracket_from_tip_mm: { ...bracket.bracket_from_tip_mm!, value: others } }, 'out_1').status, 'no_estimate');
+  });
 });
 
 describe('electrode contacts on the screen', async () => {

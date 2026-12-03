@@ -16,9 +16,9 @@ export function InnerEarPanel({ result, ears, boneShown, onBone, glass, onGlass 
   result: InnerEarResult; ears?: Ears; boneShown: boolean; onBone: (shown: boolean) => void; glass: boolean; onGlass: (glass: boolean) => void;
 }) {
   const { t } = useTranslation();
-  const { measures } = result.scene;
+  const { measured } = result;
   const choice = useElectrodeChoice();
-  const sides: ElectrodeSide[] = measures.A_mm !== null && measures.B_mm !== null ? [{ side: 'one', a: measures.A_mm, b: measures.B_mm }] : [];
+  const sides: ElectrodeSide[] = [{ side: 'one', a: measured.a, b: measured.b }];
   const { contacts, placed } = electrodeResults(choice, sides, null), notes = electrodeNotes(t, choice, placed, null), rangeLine = t('electrode.rangeNone');
   const { timings } = result, seconds = (ms: number) => (ms / 1000).toFixed(1);
   const model = timings.sessions + timings.locatorInput + timings.locator + timings.measurerInput + timings.measurer + timings.outline;
@@ -29,9 +29,9 @@ export function InnerEarPanel({ result, ears, boneShown, onBone, glass, onGlass 
     <section>
       <h3>{t('innerEar.fromOutline')}</h3>
       <dl className="v3d-inner-ear-values">
-        <dt>A</dt><dd>{measures.A_mm?.toFixed(2)} mm</dd>
-        <dt>B</dt><dd>{measures.B_mm?.toFixed(2)} mm</dd>
-        <dt>{t('cochlea.firstTurn')}</dt><dd>{measures.L360_mm?.toFixed(2)} mm</dd>
+        <dt>A</dt><dd>{measured.a.toFixed(2)} mm</dd>
+        <dt>B</dt><dd>{measured.b.toFixed(2)} mm</dd>
+        <dt>{t('cochlea.firstTurn')}</dt><dd>{measured.firstTurn.toFixed(2)} mm</dd>
       </dl>
       <p className="field-help">{t('innerEar.firstTurnNote')}</p>
     </section>
