@@ -66,6 +66,8 @@ let zipModule: Promise<typeof import('./zip')> | null = null;
 const loadZip = () => (zipModule ??= import('./zip').catch(error => { zipModule = null; throw error; }));
 let landmarkModule: Promise<typeof import('./landmarkModel')> | null = null;
 const loadLandmarkModel = () => (landmarkModule ??= import('./landmarkModel').catch(error => { landmarkModule = null; throw error; }));
+let cochleaModule: Promise<typeof import('./cochleaModel')> | null = null;
+const loadCochleaModel = () => (cochleaModule ??= import('./cochleaModel').catch(error => { cochleaModule = null; throw error; }));
 
 function pixelTypeOf(data: Volume['data']): string | null {
   if (data instanceof Int16Array) return 'int16';
@@ -719,6 +721,14 @@ export function createWebBridge(): DesktopBridge {
     async saveFile(suggestedName, data) { download(suggestedName, new Blob([data])); return suggestedName; },
     landmarkModel: (part, onProgress) => loadLandmarkModel().then(module => module.landmarkModel(part, onProgress)),
     async cancelLandmarkModel() { if (landmarkModule) await landmarkModule.then(module => module.cancelLandmarkModel(), () => {}); },
+    // The research inner ear (docs/cochlear-view.md): its model from this site, and the measurement on the outline it
+    // draws in the engine, as the desktop's engine measures it.
+    cochleaModel: part => loadCochleaModel().then(module => module.cochleaModel(part)),
+    async cochlea(request) {
+      requireGeneration(request.generation);
+      const { shape, affine, mask, roundWindow, apex } = request;
+      return call({ op: 'cochlea', request: JSON.stringify({ shape, affine, mask, roundWindow, apex }) });
+    },
     copyText: text => navigator.clipboard.writeText(text),
 
     // Exports end in the browser's downloads: DICOM (with a DICOMDIR when asked) and pictures as one ZIP, video as MP4.

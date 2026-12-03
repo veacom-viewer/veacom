@@ -133,7 +133,7 @@ Copy for the report and the theatre card do not give it.
 
 ## The inner ear in 3D
 
-With the switch on, the desktop app's 3D view of a CT has an **Inner ear** button. It runs the research model f0s0 of the
+With the switch on, the 3D view of a CT has an **Inner ear** button, in the desktop app and in the browser version. It runs the research model f0s0 of the
 cochlea research repository (`cochlea-autoresearch/view3d`), measures the cochlea on the model's outline, and draws both
 in front of the volume. Its panel says "Research only, not for clinical use" while it is open. The scene's height sets
 how large the model is drawn (a perspective camera with a fixed vertical angle), so the panel takes width, not height:
@@ -152,7 +152,8 @@ Each step is a port of the research code:
    fixtures), from the round window heat-map's raw peak.
 5. The scene: the axis, the round window, A and B, the first turn's outer wall by angle, and the wall past 360°.
 
-The networks run in onnxruntime-web's WebAssembly build, in a worker. It does not use the research repository's head
+The networks run in onnxruntime-web's WebAssembly build, in a worker; the measurement runs in the engine, natively on
+the desktop and as WebAssembly in the browser (`web/engine`, `measureCochlea`). It does not use the research repository's head
 finder, whose training marks have an open licence question. Code: `src/imaging/innerEar.ts` (inputs and outputs),
 `src/imaging/innerEar.worker.ts` (the networks, the outline and its surface), `src/imaging/innerEarMesh.ts`,
 `src/imaging/cochleaScene.ts`, `src/ui/innerEar3d.ts` (the run), `src/ui/innerEarScene.ts` and
@@ -192,6 +193,8 @@ trained on simulated scans of the Stebani set (CC BY 4.0) and exported with `vie
   `viewer.veacom.app/models/`, whose Worker hands out exactly those files (`electron/model-files.cjs`,
   `web/site/worker.js`).
 - **Kept:** each file is checked and kept in `userData/cochlea-model/<sha256>.onnx`.
+- **In the browser version:** the page reads the same files from its own site's `models/` (`src/web/cochleaModel.ts`),
+  checks them and keeps them in Cache Storage.
 - **Development:** they are also read from the folder that `VEACOM_COCHLEA_MODEL_DIR` names (`f0s0_loc.onnx`,
   `f0s0_fine.onnx`).
 - **When the download fails,** the panel says so and why.

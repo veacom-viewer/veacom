@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { afterEach, describe, it, mock } from 'node:test';
+import manifest from '../electron/cochlea-model.json';
+import { cochleaModel } from '../src/web/cochleaModel';
 
 const require = createRequire(import.meta.url);
 const { FILES, createCochleaModel } = require('../electron/cochlea-model.cjs');
@@ -53,5 +55,32 @@ describe('the research inner-ear model on the desktop', () => {
     assert.deepEqual(await readdir(path.join(userData, 'cochlea-model')), [`${files.loc.sha256}.onnx`]);
     assert.deepEqual(Buffer.from(await model.get('loc')), bytes);
     assert.equal(fetchImpl.mock.callCount(), 1, 'The kept file needs no download.');
+  });
+});
+
+describe('the research inner-ear model in the browser', () => {
+  it('reads each graph from the site\'s models/, checks it, and keeps it in a cache of its own', async () => {
+    const bytes = Buffer.from(Array.from({ length: 1024 }, (_, i) => (i * 7 + 3) % 256));
+    const entry = { file: 'f0s0_loc.onnx', bytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+    const original = { ...manifest.files.loc };
+    Object.assign(manifest.files.loc, entry);
+    try {
+      const entries = new Map<string, Response>(), opened: string[] = [];
+      const cache = {
+        keys: async () => [...entries.keys()].map(url => new Request(url)),
+        match: async (url: string) => entries.get(url)?.clone(),
+        put: async (url: string, response: Response) => { entries.set(url, response); },
+        delete: async (request: string | Request) => entries.delete(typeof request === 'string' ? request : request.url),
+      };
+      const store = { open: async (name: string) => { opened.push(name); return cache; } } as unknown as CacheStorage;
+      const fetchImpl = mock.fn(async (_input: string | URL | Request, _init?: RequestInit) => new Response(new Uint8Array(bytes)));
+      const base = 'https://viewer.example/';
+      assert.deepEqual(Buffer.from(await cochleaModel('loc', { fetchImpl, store, base })), bytes);
+      assert.equal(fetchImpl.mock.calls[0].arguments[0], `${base}models/f0s0_loc.onnx`);
+      assert.deepEqual(opened, ['veacom-cochlea-model']);
+      assert.deepEqual([...entries.keys()], [`${base}models/f0s0_loc.onnx`]);
+      const forged = mock.fn(async (_input: string | URL | Request, _init?: RequestInit) => new Response(new Uint8Array(bytes.length)));
+      await assert.rejects(cochleaModel('loc', { fetchImpl: forged, store: undefined, base }), /checksum/);
+    } finally { Object.assign(manifest.files.loc, original); }
   });
 });
