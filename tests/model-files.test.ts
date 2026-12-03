@@ -9,7 +9,7 @@ import landmarks from '../electron/landmark-model.json';
 
 const require = createRequire(import.meta.url);
 /** The site's Worker (plain JavaScript, deployed by wrangler), as the tests call it. */
-type SiteWorker = { fetch: (request: Request, env: { ASSETS: { fetch: (request: Request) => Promise<Response> } }) => Promise<Response> };
+type SiteWorker = { fetch: (request: Request, env: { ASSETS: { fetch: (request: Request) => Promise<Response> } }, context?: { waitUntil: (promise: Promise<unknown>) => void }) => Promise<Response> };
 const workerModule = '../web/site/worker.js';
 const site = (await import(workerModule) as { default: SiteWorker }).default;
 const { createModelStore, modelUrl } = require('../electron/model-files.cjs') as {
@@ -94,5 +94,33 @@ describe('model files on the site (web/site/worker.js)', () => {
     assert.equal(failed.status, 502);
     assert.match(await failed.text(), /HTTP 503/);
     assert.equal((await ask(`/models/${landmarks.files.stageA.file}`, 'POST')).status, 405);
+  });
+
+  it('keeps a whole file in Cloudflare\'s cache under its own address, and nothing that failed', async () => {
+    const { bytes } = file();
+    const stored = new Map<string, Response>(), pending: Promise<unknown>[] = [];
+    const cache = {
+      match: async (request: Request) => stored.get(request.url)?.clone(),
+      put: async (request: Request, response: Response) => { stored.set(request.url, new Response(await response.arrayBuffer(), { headers: response.headers })); },
+    };
+    Object.defineProperty(globalThis, 'caches', { value: { default: cache }, configurable: true, writable: true });
+    try {
+      const context = { waitUntil: (promise: Promise<unknown>) => { pending.push(promise); } };
+      const askKept = (pathname: string) => site.fetch(new Request(`https://viewer.veacom.app${pathname}`), { ASSETS: { fetch: async () => new Response('asset') } }, context);
+      globalThis.fetch = async () => new Response('busy', { status: 503 });
+      assert.equal((await askKept(`/models/${landmarks.files.stageA.file}`)).status, 502);
+      await Promise.all(pending);
+      assert.equal(stored.size, 0, 'An error is not kept.');
+      const upstream = mock.fn(async (_input: string | URL | Request, init?: RequestInit) => {
+        assert.equal(init?.cache, 'no-store', 'Hugging Face\'s answer itself is not cached: its redirect expires.');
+        return new Response(new Uint8Array(bytes), { headers: { 'Content-Length': String(bytes.length) } });
+      });
+      globalThis.fetch = upstream;
+      assert.deepEqual(Buffer.from(await (await askKept(`/models/${landmarks.files.stageA.file}`)).arrayBuffer()), bytes);
+      await Promise.all(pending);
+      assert.deepEqual([...stored.keys()], [`https://viewer.veacom.app/models/${landmarks.files.stageA.file}`]);
+      assert.deepEqual(Buffer.from(await (await askKept(`/models/${landmarks.files.stageA.file}`)).arrayBuffer()), bytes);
+      assert.equal(upstream.mock.callCount(), 1, 'The kept file needs no second fetch.');
+    } finally { delete (globalThis as { caches?: unknown }).caches; }
   });
 });

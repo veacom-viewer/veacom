@@ -39,8 +39,10 @@ downloads.
   caching for the hashed files under `/assets/`, `no-cache` for the rest) and answers only GET and HEAD.
 - `worker.js` also hands out the models' files under `/models/`, for the page and the desktop app (docs/landmark-model.md).
   It fetches each from the Hugging Face repository and revision its manifest in `electron/` pins, and fetches nothing
-  else. Cloudflare keeps a copy for a year, and the reader checks every file's SHA-256. So the models live on Hugging
-  Face while the page still connects only to its own site.
+  else. It keeps each whole file in Cloudflare's cache under its own address, never Hugging Face's short-lived redirect
+  or an error, and the reader checks every file's SHA-256. So the models live on Hugging Face while the page still
+  connects only to its own site. A file stays listed after its manifest moves on, because app releases that pinned it
+  still ask for it.
 - `wrangler.jsonc`: the Worker `veacom-viewer` on the custom domain viewer.veacom.app, with no workers.dev address.
 - `package.json` and `pnpm-lock.yaml`: wrangler, pinned and installed apart from the root, under the root's
   supply-chain policy (`pnpm-workspace.yaml`).
