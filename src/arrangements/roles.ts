@@ -3,7 +3,7 @@ import { comparisonTracer } from '../imaging/petTracer';
 // Roles: which series of a study fill an arrangement, said as data (src/arrangements/builtin.ts). A role is a filter and
 // a ranking over a few shared primitives, never code of its own.
 import type { Series } from '../model';
-import type { SequenceRole } from '../domain/clinical';
+import type { SequenceRole } from '../domain/sequenceInference';
 import { indexToWorld } from '../imaging/geometry';
 import { samePatient, shareFrame } from '../imaging/linking';
 import { sequenceGuess } from '../ui/seriesNames';

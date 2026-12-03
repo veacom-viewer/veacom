@@ -5,7 +5,8 @@
 import { useSyncExternalStore } from 'react';
 import type { LabelFilm, LabelFolder } from '../model';
 import type { Side } from '../imaging/deformity/measure';
-import { isPlanVersion, PLAN_SCHEMA, type PlanTiming } from './deformityFile';
+import type { PlanTiming } from './deformityFile';
+import { isPlanVersion, PLAN_SCHEMA } from './deformitySchema';
 
 /** Idle intervals longer than 60 s between activity events are not counted towards a film's active seconds. */
 export const ACTIVE_GAP_LIMIT_MS = 60_000;

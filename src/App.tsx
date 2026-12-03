@@ -7,7 +7,7 @@ import {
   Move, PanelRightClose, PanelRightOpen, Pause, Play, Plus, Redo2, RotateCcw, RotateCcwSquare, RotateCwSquare,
   Ruler, ScanText, Stethoscope, SlidersHorizontal, Tag, Trash2, Undo2, Upload, X, ZoomIn,
 } from './components/icons';
-import { ASSESSMENT_AVAILABLE } from './domain/clinical';
+import { ASSESSMENT_AVAILABLE } from './domain/assessmentAvailable';
 import { bridgeCan, importEarly, importPaths, listSeries, loadVolume, getProgress, cancelOperation, prioritiseImport, removeSeries, type CoreProgress, type EarlyImport, registerSeries } from './api';
 import { PICK_MEASUREMENT } from './components/Viewport';
 import { ViewportCell } from './components/ViewportCell';
@@ -57,7 +57,7 @@ import { nameLesions } from './imaging/lesions';
 import { LesionTable } from './components/LesionTable';
 import { PetReportCopy } from './components/PetReportCopy';
 import { priorLesions } from './imaging/priorLesions';
-import type { Annotation, CaliperKind, FusionSettings, Joined, Plane, SegmentationOverlay, Series, SuvNormalization, Tool, Vec3, ViewportProps, ViewState, Volume, WheelAction } from './model';
+import type { Annotation, CaliperKind, FusionSettings, Joined, Plane, SegmentationOverlay, Series, SuvNormalization, Tool, UpdateStatus, Vec3, ViewportProps, ViewState, Volume, WheelAction } from './model';
 import { chooseLocale, errorMessage, LOCALES, t, type MessageKey, type MessageParams } from './i18n';
 import { useTranslation } from './i18n/react';
 import { warningTexts } from './i18n/core';
@@ -891,11 +891,28 @@ export default function App() {
       window.removeEventListener('veacom-gpu-restored', restored);
     };
   }, [hasSeries]);
-  useEffect(() => window.veacom?.onUpdateStatus(status => {
-    if (status.phase === 'available') setNotice(current => current?.kind === 'error' ? current : {
-      message: t('notice.updateAvailable', { version: status.version ?? '' }), kind: 'info', key: 'notice.updateAvailable', params: { version: status.version ?? '' },
-    });
-  }), []);
+  useEffect(() => {
+    const bridge = window.veacom;
+    if (!bridge) return;
+    const handle = (status: UpdateStatus) => {
+      if (status.phase === 'available') setNotice(current => current?.kind === 'error' ? current : {
+        message: t('notice.updateAvailable', { version: status.version ?? '' }), kind: 'info', key: 'notice.updateAvailable', params: { version: status.version ?? '' },
+      });
+      else if (bridge.web && status.phase === 'ready' && status.canInstall) setNotice(current => current?.kind === 'error' ? current : {
+        message: t('notice.browserUpdateReady'), kind: 'info', key: 'notice.browserUpdateReady',
+        action: { label: 'notice.reload', run: () => { void bridge.installUpdate(); } },
+      });
+    };
+    let active = true;
+    const unsubscribe = bridge.onUpdateStatus(handle);
+    if (bridge.web) {
+      void bridge.getUpdateStatus().then(
+        status => { if (active) handle(status); },
+        () => { /* Live update notifications still arrive through onUpdateStatus. */ },
+      );
+    }
+    return () => { active = false; unsubscribe(); };
+  }, []);
   useEngineRecovery({ setConnectionError, setNotice, onInterrupted: () => {
     setBusy(null); setProgress(null); setCancelledId(null);
     for (const id of pending.current.keys()) volumeGenerations.current.set(id, (volumeGenerations.current.get(id) ?? 0) + 1);

@@ -28,3 +28,18 @@ codegen-units = 1
 [profile.browser-release]
 inherits = "release"
 lto = true
+opt-level = "s"
+panic = "abort"
+
+# Keep pixel codec inner loops at full speed while shrinking metadata, dictionary and serialization code.
+[profile.browser-release.package.openjp2]
+opt-level = 3
+
+[profile.browser-release.package.jpeg-decoder]
+opt-level = 3
+
+[profile.browser-release.package.jpeg2k]
+opt-level = 3
+
+[profile.browser-release.package.zlib-rs]
+opt-level = 3

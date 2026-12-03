@@ -2,7 +2,7 @@
 // it was taken in, and the order a study named only by site codes is listed in. Used by the series list and menu.
 import type { Plane, Series } from '../model';
 import { acquiredPlane } from '../imaging/geometry';
-import { inferSequence, ROLE_NAMES, type SequenceRole } from '../domain/clinical';
+import { inferSequence, ROLE_NAMES, type SequenceRole } from '../domain/sequenceInference';
 import { t } from '../i18n';
 import { phaseLabel } from './overlayCorners';
 

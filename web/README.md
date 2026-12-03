@@ -30,13 +30,18 @@ downloads.
 
 `site/` holds what Cloudflare serves:
 
-- `prepare.mjs` makes `site/public` from the browser build (`dist-web`): `web.html` as the home page and only the
-  files it uses, with the licenses of the fonts and icons, of the bundled JavaScript packages
-  (`THIRD_PARTY_JAVASCRIPT_LICENSES.md`) and of the engine's Rust crates (`engine/RUST_LICENSES.txt`). Help links
-  to both, and to the source. When browser dependencies change in the workspace `Cargo.lock`, regenerate the Rust
-  notices with cargo-about 0.9.3 (the command is in `engine/about.toml`).
-- `worker.js` adds the headers to every response (cross-origin isolation for the threads, the content policy, a year's
-  caching for the hashed files under `/assets/`, `no-cache` for the rest) and answers only GET and HEAD.
+- `prepare.mjs` makes `site/public` from the browser build (`dist-web`): `web.html` as the home page (with
+  `<meta name="veacom-sw">`), the Web App Manifest (`manifest.webmanifest`) and PWA icons, the subsetted fonts, and only
+  the files the page uses, together with the licenses of the fonts and icons, of the bundled JavaScript packages
+  (`THIRD_PARTY_JAVASCRIPT_LICENSES.md`) and of the engine's Rust crates (`engine/RUST_LICENSES.txt`). Help links to
+  both, and to the source. When browser dependencies change in the workspace `Cargo.lock`, regenerate the Rust notices
+  with cargo-about 0.9.3 (the command is in `engine/about.toml`). `prepare.mjs` also generates `/assets/sw.js` from
+  `site/sw.js` with a build-hashed Cache Storage name (`veacom-app-<hash>`), pre-caching the app shell, critical startup
+  bundles and engine worker scripts while caching the active WebAssembly engine and active locale selectively on first
+  load so repeat visits work offline.
+- `worker.js` adds the headers to every response (cross-origin isolation for the threads, the content policy including
+  `manifest-src 'self'`, `Service-Worker-Allowed: /` and `no-cache` for `/assets/sw.js`, a year's caching for the other
+  hashed files under `/assets/`, `no-cache` for the rest) and answers only GET and HEAD.
 - `worker.js` also hands out the models' files under `/models/`, for the page and the desktop app (docs/landmark-model.md).
   It fetches each from the Hugging Face repository and revision its manifest in `electron/` pins, and fetches nothing
   else. It keeps each whole file in Cloudflare's cache under its own address, never Hugging Face's short-lived redirect

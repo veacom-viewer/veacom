@@ -161,6 +161,8 @@ export const tr: Record<keyof typeof en, string> = {
   'common.cancel': 'İptal',
 
   'notice.updateAvailable': 'VEAcom {version} yayımlandı. İncelemek için Yardım → Güncellemeler.',
+  'notice.browserUpdateReady': 'VEAcom\'un yeni bir sürümü hazır.',
+  'notice.reload': 'Yeniden yükle',
   'notice.noDicomFound': 'Seçilen yerde desteklenen DICOM görüntüsü bulunamadı.',
   'notice.desktopToOpen': 'Çalışma dosyalarını seçmek için VEAcom masaüstü uygulamasını açın.',
   'notice.dropNeedsDesktop': 'Sürükleyip bırakarak içe aktarma yalnızca VEAcom masaüstü uygulamasında çalışır.',
@@ -927,6 +929,7 @@ export const tr: Record<keyof typeof en, string> = {
   'help.zoomPan': 'Yakınlaştır / kaydır (pan)',
   'help.zoomPanKeys': 'Sağ / orta tuşla sürükleme',
   'help.checkUpdates': 'Güncellemeler…',
+  'help.offlineReady': 'Çevrimdışı kullanılabilir',
   'help.group.file': 'Dosya',
   'help.group.tools': 'Araçlar',
   'help.group.navigate': 'Gezinme',

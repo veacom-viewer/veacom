@@ -1,10 +1,10 @@
 // The interface language. Turkish is the default, as in VEAcom 1.x; English is the alternative.
 // This module has no React or DOM dependency of its own, so workers and tests can use it.
-import { en } from './en';
-import { tr } from './tr';
+import type { en as EnDictionary } from './en';
+import { dictionaries, hasLocale, loadLocale, type Locale } from './dictionaries';
 
-export type Locale = 'tr' | 'en';
-export type MessageKey = keyof typeof en;
+export type { Locale };
+export type MessageKey = keyof typeof EnDictionary;
 export type MessageParams = Record<string, string | number>;
 
 export const LOCALES: readonly Locale[] = ['tr', 'en'];
@@ -12,11 +12,11 @@ export const DEFAULT_LOCALE: Locale = 'tr';
 export const LOCALE_STORAGE_KEY = 'veacom:locale';
 // Read as partial: a key that reached `t` through a cast (a place name from the main process) may be missing, and
 // shows as itself. No English fallback: tr.ts is typed to carry every key.
-const dictionaries: Record<Locale, Partial<Record<string, string>>> = { tr, en };
 const listeners = new Set<() => void>();
 
 export const isLocale = (value: unknown): value is Locale => value === 'tr' || value === 'en';
-export const isMessageKey = (value: unknown): value is MessageKey => typeof value === 'string' && Object.hasOwn(en, value);
+export const isMessageKey = (value: unknown): value is MessageKey =>
+  typeof value === 'string' && (Object.hasOwn(dictionaries[current], value) || Object.hasOwn(dictionaries.en, value) || Object.hasOwn(dictionaries.tr, value));
 
 function initialLocale(): Locale {
   if (typeof window !== 'undefined') {
@@ -38,6 +38,9 @@ if (typeof document !== 'undefined') document.documentElement.lang = current;
 
 export function getLocale(): Locale { return current; }
 
+/** Loads a locale's dictionary before use (immediate on desktop/tests; dynamic chunk import in the browser build). */
+export { loadLocale as ensureLocale } from './dictionaries';
+
 /** Switches the language for this context (window, worker or test) and notifies subscribers. */
 export function setLocale(next: Locale): void {
   if (!isLocale(next) || next === current) return;
@@ -47,13 +50,22 @@ export function setLocale(next: Locale): void {
   for (const listener of [...listeners]) listener();
 }
 
-/** The user's choice: switches, then remembers it locally and in the desktop app's settings. */
+let switchSequence = 0;
+
+/** The user's choice: loads the language if needed, switches, then remembers it locally and in desktop settings. */
 export function chooseLocale(next: Locale): void {
-  setLocale(next);
-  if (typeof window === 'undefined') return;
-  try { window.localStorage.setItem(LOCALE_STORAGE_KEY, next); } catch { /* Storage may be disabled by the host. */ }
-  const desktop = (window as { veacom?: { setLocale?: (locale: Locale) => Promise<void> } }).veacom;
-  void desktop?.setLocale?.(next).catch(() => { /* The interface still switches; the next start uses the default. */ });
+  if (!isLocale(next)) return;
+  const sequence = ++switchSequence;
+  const apply = () => {
+    if (sequence !== switchSequence) return;
+    setLocale(next);
+    if (typeof window === 'undefined') return;
+    try { window.localStorage.setItem(LOCALE_STORAGE_KEY, next); } catch { /* Storage may be disabled by the host. */ }
+    const desktop = (window as { veacom?: { setLocale?: (locale: Locale) => Promise<void> } }).veacom;
+    void desktop?.setLocale?.(next).catch(() => { /* The interface still switches; the next start uses the default. */ });
+  };
+  if (hasLocale(next)) { apply(); return; }
+  void loadLocale(next).then(loaded => { if (loaded) apply(); });
 }
 
 export function subscribeLocale(listener: () => void): () => void {

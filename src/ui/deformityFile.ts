@@ -15,10 +15,11 @@ import { planView } from './deformityPlan';
 import { UNCHECKED } from '../imaging/deformity/suggest';
 import { MODEL } from './landmarkSuggestions';
 
+import { isPlanVersion, PLAN_SCHEMA } from './deformitySchema';
+
 const sameModel = (a: ModelRef, b: ModelRef) => a.model === b.model && a.sha256.stageA === b.sha256.stageA && a.sha256.stageB === b.sha256.stageB;
 
-export const PLAN_SCHEMA = 'veacom.deformity-plan';
-export const isPlanVersion = (value: unknown): value is 1 | 2 => value === 1 || value === 2;
+export { isPlanVersion, PLAN_SCHEMA };
 /** The kernel's version: a change to what a value means (src/imaging/deformity) raises it. */
 export const KERNEL_VERSION = 1;
 const MAX_BYTES = 2_000_000;
