@@ -7,7 +7,7 @@ import { errorMessage, LocalizedError } from '../i18n';
 import { useTranslation } from '../i18n/react';
 import type { MessageKey } from '../i18n';
 import type { Vec3 } from '../model';
-import { anatomyDrawing, anatomyPalette, structureKind, type RecessLabel } from '../ui/anatomyScene';
+import { anatomyDrawing, anatomyPalette, structureKind, type AnatomyPalette, type RecessLabel } from '../ui/anatomyScene';
 import { EAR_FOV_DEG, EAR_VIEWS, earView, type EarView } from '../ui/anatomyViews';
 import { blendViews, cameraPosition, ease, orbit, type CameraView } from '../ui/cameraView';
 import { ANATOMY_SECTIONS, clearance, earFileReason, EXAMPLE_EAR_SIDES, readExampleEar, type ExampleEar, type ExampleEarName, type RecessNeighbour, type Structure } from '../ui/exampleEar';
@@ -15,7 +15,7 @@ import { focusOnMount } from '../ui/navigation';
 import { ElectrodeTable, electrodeNotes, electrodeResults, useElectrodeChoice } from './ElectrodeTable';
 import { X } from './icons';
 
-type Load = { phase: 'loading' } | { phase: 'failed'; message: string } | { phase: 'ready'; ear: ExampleEar };
+type Load = { phase: 'loading' } | { phase: 'failed'; message: string } | { phase: 'ready'; ear: ExampleEar; palette: AnatomyPalette };
 interface Session { show: (id: string, shown: boolean) => void; recess: (shown: boolean) => void; goTo: (view: EarView) => void }
 /** A word on the scene: a recess neighbour's clearance, or the round window while its view is chosen. */
 interface SceneWord { key: RecessNeighbour | 'round_window'; x: number; y: number; below: boolean }
@@ -49,7 +49,8 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
   const side = EXAMPLE_EAR_SIDES[name], earName = t('anatomy.ear', { ear: name, side: t(side === 'left' ? 'anatomy.left' : 'anatomy.right') });
   const structureName = (item: Structure) => { const key = STRUCTURE_WORDS[item.id]; return key ? t(key) : item.label; };
 
-  // The file, from this computer only (electron/example-ears.cjs), read and checked before anything is drawn.
+  // The file, from this computer only (electron/example-ears.cjs), read and checked before anything is drawn, and the
+  // theme's colours for it.
   useEffect(() => {
     let live = true;
     setLoad({ phase: 'loading' }); setRecess(false); setView('whole'); setWords([]);
@@ -57,12 +58,13 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
       if (!window.veacom?.exampleEar) throw new LocalizedError('anatomy.desktopOnly');
       const bytes = await window.veacom.exampleEar(name);
       if (!bytes) throw new LocalizedError('anatomy.noFile');
-      return readExampleEar(bytes, name);
+      const styles = getComputedStyle(document.documentElement);
+      return { ear: readExampleEar(bytes, name), palette: anatomyPalette(token => styles.getPropertyValue(token)) };
     };
-    read().then(ear => {
+    read().then(({ ear, palette }) => {
       if (!live) return;
       setShown(new Set(ear.structures.filter(item => item.shownAtStart).map(item => item.id)));
-      setLoad({ phase: 'ready', ear });
+      setLoad({ phase: 'ready', ear, palette });
     }, (error: unknown) => {
       if (!live) return;
       const reason = earFileReason(error);
@@ -71,18 +73,17 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
     return () => { live = false; };
   }, [name]);
 
-  const ear = load.phase === 'ready' ? load.ear : null;
+  const ear = load.phase === 'ready' ? load.ear : null, palette = load.phase === 'ready' ? load.palette : null;
 
   // The scene: the anatomy, lit as the inner-ear view lights its ear, seen by a camera eased between the three views.
   useEffect(() => {
     const canvas = canvasRef.current, host = hostRef.current;
-    if (!ear || !canvas || !host) return;
+    if (!ear || !palette || !canvas || !host) return;
     const drawingEar = ear, renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
     renderer.setClearColor(new THREE.Color().setRGB(...BACKGROUND_RGB, THREE.SRGBColorSpace), 1);
     const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(EAR_FOV_DEG, 1, 0.05, 2000);
     const keyLight = new THREE.DirectionalLight(0xffffff, 1.35), rimLight = new THREE.DirectionalLight(0xbcd4ff, 0.55);
-    const styles = getComputedStyle(document.documentElement);
-    const drawing = anatomyDrawing(ear, anatomyPalette(token => styles.getPropertyValue(token)));
+    const drawing = anatomyDrawing(ear, palette);
     scene.add(new THREE.HemisphereLight(0xffffff, 0x30343c, 1.15), keyLight, keyLight.target, rimLight, rimLight.target, drawing.group);
     // The scene starts with what the file shows at start, as the list does.
     let visible = new Set(ear.structures.filter(item => item.shownAtStart).map(item => item.id)), recessShown = false, chosen: EarView | null = 'whole';
@@ -188,7 +189,7 @@ export function ExampleEarView({ name, onClose }: { name: ExampleEarName; onClos
       canvas.removeEventListener('pointercancel', release); canvas.removeEventListener('wheel', wheel); canvas.removeEventListener('contextmenu', contextMenu);
       drawing.dispose(); renderer.dispose();
     };
-  }, [ear]);
+  }, [ear, palette]);
 
   const toggle = (id: string, on: boolean) => {
     setShown(previous => { const next = new Set(previous); if (on) next.add(id); else next.delete(id); return next; });

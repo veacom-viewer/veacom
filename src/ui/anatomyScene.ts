@@ -6,6 +6,7 @@
 // certain outline is hatched, whatever its kind, and so are a structure's stray pieces. A structure is built the first
 // time it shows.
 import * as THREE from 'three';
+import { LocalizedError } from '../i18n';
 import type { Vec3 } from '../model';
 import type { ExampleEar, Structure } from './exampleEar';
 import { castMaterial, tubeGeometry } from './innerEarScene';
@@ -17,10 +18,16 @@ export const PALETTE_TOKENS: Readonly<Record<keyof AnatomyPalette, string>> = {
   ossicle: '--anatomy-ossicle', nerve: '--anatomy-nerve', chorda: '--anatomy-chorda', artery: '--anatomy-artery',
   vein: '--anatomy-vein', neutral: '--anatomy-neutral', line: '--anatomy-line',
 };
-/** The palette from the tokens, as `read` gives them ("#rrggbb"); a token that is missing reads as the neutral grey. */
+/** The palette from the tokens, as `read` gives them ("#rrggbb"). A token that is not one is an error: a structure drawn
+ * in another kind's colour would be mistaken for it. */
 export function anatomyPalette(read: (token: string) => string): AnatomyPalette {
-  const colour = (token: string) => { const value = read(token).trim(); return /^#[0-9a-f]{6}$/i.test(value) ? Number.parseInt(value.slice(1), 16) : 0x9ba1ab; };
-  return Object.fromEntries(Object.entries(PALETTE_TOKENS).map(([key, token]) => [key, colour(token)])) as unknown as AnatomyPalette;
+  const colour = (key: keyof AnatomyPalette) => {
+    const token = PALETTE_TOKENS[key], value = read(token).trim();
+    if (!/^#[0-9a-f]{6}$/i.test(value)) throw new LocalizedError('anatomy.noColour', { token });
+    return Number.parseInt(value.slice(1), 16);
+  };
+  return { ossicle: colour('ossicle'), nerve: colour('nerve'), chorda: colour('chorda'), artery: colour('artery'), vein: colour('vein'),
+    neutral: colour('neutral'), line: colour('line') };
 }
 /** How much of what lies behind a layer (the sinus and dura, the canal, the drum) shows through it. */
 const TRANSLUCENT_OPACITY = 0.3;

@@ -215,6 +215,14 @@ pub fn trace(
     let sub = volume::largest_component(&sub);
     let surface = volume::surface_points(&sub, &aff, p.normal_sigma_vox)?;
     let (frame, fit) = axis::fit_axis(&surface, round_window, apex, p)?;
+    // Not in the Python. The cylinder grid grows with the round window's distance from the axis (1000 mm would ask for
+    // 1.5e9 samples), and twice the top of its plausible range is no cochlea.
+    ensure!(
+        frame.r_rw <= 2.0 * p.r_rw_hi_mm,
+        "the round window lies {:.1} mm from the axis, more than {} mm",
+        frame.r_rw,
+        2.0 * p.r_rw_hi_mm
+    );
     let cyl = wall::cyl_sample(&sub, &aff, &frame, p)?;
     let vox_mm = volume::spacing(&aff)
         .into_iter()

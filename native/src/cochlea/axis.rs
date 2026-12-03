@@ -222,9 +222,10 @@ fn pick(selected: Vec<usize>, max_points: usize) -> Vec<usize> {
     if selected.len() <= max_points {
         return selected;
     }
-    let n = selected.len();
+    let n = selected.len() as u64;
+    // In u64: the browser engine's usize has 32 bits, and i * n would pass its top from 71,584 points.
     (0..max_points)
-        .map(|i| selected[i * n / max_points])
+        .map(|i| selected[(i as u64 * n / max_points as u64) as usize])
         .collect()
 }
 

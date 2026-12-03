@@ -19,8 +19,6 @@ export const ANATOMY_SECTIONS = [
 /** What the recess line's distances are measured to: the surfaces drawn in the file, nearest point on any triangle. */
 export const RECESS_NEIGHBOURS = ['facial_nerve', 'chorda_tympani', 'ear_canal', 'incus', 'tympanic_membrane', 'sinus_dura'] as const;
 export type RecessNeighbour = typeof RECESS_NEIGHBOURS[number];
-/** The drill a clearance is given for when the file names none, mm: the hand-over's 1.8 mm. */
-export const DRILL_MM = 1.8;
 /** Bounds that keep a broken or hostile file from exhausting memory: the largest mesh of the two ears holds 61,876 vertices. */
 const MAX_STRUCTURES = 32, MAX_VERTICES = 400_000, MAX_TRIANGLES = 800_000;
 
@@ -124,7 +122,7 @@ export function readExampleEar(bytes: ArrayBuffer, name: ExampleEarName): Exampl
       const pair = points[neighbour];
       if (isRecord(pair)) closest[neighbour] = { onLine: turn(matrix, point(pair.on_line, `the line’s point nearest ${neighbour}`)), onStructure: turn(matrix, point(pair.on_structure, `${neighbour}’s point nearest the line`)) };
     }
-    const drill = line.drill_diameter_mm === undefined ? DRILL_MM : finite(line.drill_diameter_mm, 'the drill');
+    const drill = line.drill_diameter_mm === undefined ? fail('the line names no drill') : finite(line.drill_diameter_mm, 'the drill');
     if (drill <= 0 || drill > 10) fail('the drill is out of range');
     recess = { target: turn(matrix, point(line.target_mm, 'the line’s target')), entry: turn(matrix, point(line.entry_mm, 'the line’s entry')), drillMm: drill, distances, closest };
   }
@@ -137,7 +135,7 @@ export function readExampleEar(bytes: ArrayBuffer, name: ExampleEarName): Exampl
 }
 
 /** The clearance a drill of `drill` mm leaves around the line's centre: the distance less the drill's radius. */
-export const clearance = (distance: number, drill = DRILL_MM) => distance - drill / 2;
+export const clearance = (distance: number, drill: number) => distance - drill / 2;
 
 /** Why the file could not be read, for the reader: the checks' own words, else nothing. */
 export const earFileReason = (error: unknown): string | null => error instanceof EarFileError ? error.message : null;

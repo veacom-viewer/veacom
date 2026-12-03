@@ -226,10 +226,42 @@ mod tests {
         assert!(reply["measures"]["r_at_deg"]["180"].is_f64());
     }
 
+    /// Every value of `got` against `want`: numbers within 1e-6, everything else exactly. The vectors write numpy's
+    /// booleans as 0 and 1.
+    fn assert_same(got: &serde_json::Value, want: &serde_json::Value, at: &str) {
+        use serde_json::Value;
+        match (got, want) {
+            (Value::Number(a), Value::Number(b)) => {
+                let (a, b) = (a.as_f64().unwrap(), b.as_f64().unwrap());
+                assert!((a - b).abs() < 1e-6, "{at}: {a} against {b}");
+            }
+            (Value::Bool(a), Value::Number(b)) => {
+                assert_eq!(Some(u64::from(*a)), b.as_u64(), "{at}");
+            }
+            (Value::Array(a), Value::Array(b)) => {
+                assert_eq!(a.len(), b.len(), "{at}: length");
+                for (i, (a, b)) in a.iter().zip(b).enumerate() {
+                    assert_same(a, b, &format!("{at}[{i}]"));
+                }
+            }
+            (Value::Object(a), Value::Object(b)) => {
+                let mut keys: Vec<_> = a.keys().collect();
+                let mut wanted: Vec<_> = b.keys().collect();
+                keys.sort();
+                wanted.sort();
+                assert_eq!(keys, wanted, "{at}: keys");
+                for (key, value) in a {
+                    assert_same(value, &b[key], &format!("{at}.{key}"));
+                }
+            }
+            _ => assert_eq!(got, want, "{at}"),
+        }
+    }
+
     #[test]
     fn answers_what_the_apps_scene_takes() {
         // The app's scene test feeds these inputs (written by the research repository's reference.py on the same
-        // phantom) to src/imaging/cochleaScene.ts: the reply must have their keys and, to rounding, their values.
+        // phantom) to src/imaging/cochleaScene.ts: the reply must hold the same values, to rounding.
         let vectors: serde_json::Value = serde_json::from_slice(
             &std::fs::read(concat!(
                 env!("CARGO_MANIFEST_DIR"),
@@ -240,31 +272,9 @@ mod tests {
         .unwrap();
         let wanted = &vectors["inputs"];
         let reply = serde_json::to_value(measure_request(&phantom()).unwrap()).unwrap();
-        let keys =
-            |v: &serde_json::Value| v.as_object().unwrap().keys().cloned().collect::<Vec<_>>();
-        for part in ["frame", "curve", "measures"] {
-            assert_eq!(keys(&reply[part]), keys(&wanted[part]), "{part}");
+        for part in ["frame", "curve", "measures", "round_window"] {
+            assert_same(&reply[part], &wanted[part], part);
         }
-        let close = |a: &serde_json::Value, b: &serde_json::Value| {
-            (a.as_f64().unwrap() - b.as_f64().unwrap()).abs() < 1e-6
-        };
-        for axis in ["origin", "x", "y", "z"] {
-            for i in 0..3 {
-                assert!(
-                    close(&reply["frame"][axis][i], &wanted["frame"][axis][i]),
-                    "frame {axis}"
-                );
-            }
-        }
-        let (r, want_r) = (
-            reply["curve"]["r"].as_array().unwrap(),
-            wanted["curve"]["r"].as_array().unwrap(),
-        );
-        assert_eq!(r.len(), want_r.len());
-        assert!(
-            r.iter().zip(want_r).all(|(a, b)| close(a, b)),
-            "wall radius by degree"
-        );
     }
 
     #[test]
@@ -275,14 +285,21 @@ mod tests {
             change(&mut request);
             measure_request(&request).err()
         };
-        assert!(matches!(
-            with(&|r| r.shape = [300, 10, 10]),
-            Some(MeasureError::Invalid(_))
-        ));
-        assert!(matches!(
-            with(&|r| r.shape = [4, 4, 4]),
-            Some(MeasureError::Invalid(_))
-        ));
+        // A grid out of range, with a mask that fills it, so only the grid's size can refuse it.
+        for shape in [[300, 10, 10], [4, 4, 4]] {
+            let refused = with(&|r| {
+                let voxels: usize = shape.iter().product();
+                let mut packed = vec![0u8; voxels.div_ceil(8)];
+                packed[0] = 0x80;
+                r.shape = shape;
+                r.mask = packed.iter().map(|b| format!("{b:02x}")).collect();
+            });
+            assert_eq!(
+                refused,
+                Some(invalid("the outline's grid is out of range")),
+                "{shape:?}"
+            );
+        }
         assert!(matches!(
             with(&|r| {
                 r.mask.pop();

@@ -122,7 +122,7 @@ describe('electrode contacts (fit.py port)', () => {
 });
 
 describe('electrode contacts on the screen', async () => {
-  const { arraysByMaker, depthName, electrodeRows, NO_ESTIMATE_REASONS, positionSources } = await import('../src/ui/electrodeReading');
+  const { arraysByMaker, borrowedNote, depthName, electrodeRows, NO_ESTIMATE_REASONS, positionSources } = await import('../src/ui/electrodeReading');
   const { translate } = await import('../src/i18n');
   const ok = (id: string, depth = 'full') => {
     const result = contactAngles(9.08, 7.28, arrayById(id)!, depth, 'hand');
@@ -164,6 +164,22 @@ describe('electrode contacts on the screen', async () => {
     assert.deepEqual(electrodeRows(outside)[0].value(outside), { unplaced: true }, 'With contacts outside, a FLEX tip is not placed.');
     const straight = ok('cochlear_slim_straight', 'marker:20 mm'), tipOnly = electrodeRows(straight);
     assert.deepEqual(tipOnly.map(row => [row.key, row.label.key, row.label.params?.mm]), [['tip', 'electrode.tip', undefined], ['point-0', 'electrode.lastContact', 19.1]]);
+  });
+
+  it('says how far a borrowed formula’s apical contact moves, or that it cannot be computed, never 0°', () => {
+    const apical = (a: number) => {
+      const result = contactAngles(a, a, arrayById('medel_standard')!, 'full', 'hand');
+      assert.equal(result.status, 'ok');
+      return result.contacts![0].radiusChange!;
+    };
+    const usual = borrowedNote('Standard', apical(9));
+    assert.equal(usual.key, 'electrode.borrowed');
+    assert.ok(typeof usual.params.tip === 'number' && typeof usual.params.base === 'number');
+    // Its 0.65 mm base radius needs A and B above 1.3 mm; the estimate itself needs them above 0.7 mm.
+    const small = apical(1.2);
+    assert.equal(small.base, null);
+    assert.equal(typeof small.tip, 'number');
+    assert.deepEqual(borrowedNote('Standard', small), { key: 'electrode.borrowedNoChange', params: { name: 'Standard' } });
   });
 
   it('names where each array’s contact positions come from', () => {

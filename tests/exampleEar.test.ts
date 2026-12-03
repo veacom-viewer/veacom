@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { clearance, DRILL_MM, earFileReason, readExampleEar } from '../src/ui/exampleEar';
+import { clearance, earFileReason, readExampleEar } from '../src/ui/exampleEar';
 
 /** A synthetic ear in the hand-over's format: two tetrahedra, a recess line along x. No real ear's mesh. */
 function earFile(change: (file: Record<string, unknown>) => void = () => {}): ArrayBuffer {
@@ -63,11 +63,10 @@ describe('example ears (the surrounding-anatomy preview’s files)', () => {
     assert.match(reason(earFile(file => { (file.structures as Array<Record<string, unknown>>)[0].has_gaps = 'yes'; })) ?? '', /gaps/);
   });
 
-  it('gives a drill’s clearance as the distance less its radius, for the file’s drill or else 1.8 mm', () => {
-    assert.equal(DRILL_MM, 1.8);
-    assert.ok(Math.abs(clearance(1.471) - 0.571) < 1e-12);
+  it('gives a drill’s clearance as the distance less its radius, for the file’s drill, and refuses a line with none', () => {
+    assert.ok(Math.abs(clearance(1.471, 1.8) - 0.571) < 1e-12);
     assert.ok(Math.abs(clearance(1.246, 2.2) - 0.146) < 1e-12);
-    assert.equal(readExampleEar(earFile(file => { delete (file.facial_recess_line as Record<string, unknown>).drill_diameter_mm; }), 'GAMMA').recess?.drillMm, 1.8);
+    assert.match(reason(earFile(file => { delete (file.facial_recess_line as Record<string, unknown>).drill_diameter_mm; })) ?? '', /names no drill/);
     assert.match(reason(earFile(file => { (file.facial_recess_line as Record<string, unknown>).drill_diameter_mm = 0; })) ?? '', /drill is out of range/);
   });
 });

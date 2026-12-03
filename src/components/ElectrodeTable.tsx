@@ -7,7 +7,7 @@ import { READER_SPREAD_A_MM } from '../imaging/cochlea';
 import { arrayById, contactAngles, type AngleRange, type ArrayPoint, type ContactResult, type Inputs } from '../imaging/electrodes';
 import type { Translator } from '../i18n';
 import { useTranslation } from '../i18n/react';
-import { arraysByMaker, depthName, depthsOf, electrodeRows, NO_ESTIMATE_REASONS, positionSources, type RowValue } from '../ui/electrodeReading';
+import { arraysByMaker, borrowedNote, depthName, depthsOf, electrodeRows, NO_ESTIMATE_REASONS, positionSources, type RowValue } from '../ui/electrodeReading';
 // The table's styles (.cochlea-readout, .electrode-*) live with the checklist's; the 3D view and the example ears need them too.
 import './PreopChecklist.css';
 
@@ -47,6 +47,7 @@ export function electrodeNotes(t: Translator, choice: ElectrodeChoice, placed: P
   if (!array) return [];
   if (!array.estimate.available) return [t('electrode.noEstimate', { name: array.name, reason: t(NO_ESTIMATE_REASONS[array.id]) })];
   const apical = placed && (placed.contacts?.[0] ?? placed.placements?.first_at_tip?.[0] ?? placed.tip);
+  const borrowed = array.validated_with_formula !== true && apical?.radiusChange ? borrowedNote(array.name, apical.radiusChange) : null;
   return [
     t('electrode.source', { source: positionSources(array) }),
     inputs === 'hand' ? t('electrode.rangeNote', { spread: READER_SPREAD_A_MM }) : inputs === 'model' ? t('electrode.rangeNoteModel') : t('electrode.rangeNone'),
@@ -54,8 +55,7 @@ export function electrodeNotes(t: Translator, choice: ElectrodeChoice, placed: P
     ...(array.estimate.mode === 'bracket' ? [t('electrode.bracket', { name: array.name })] : []),
     ...(array.estimate.mode === 'tip_only' ? [t('electrode.tipOnly', { name: array.name, mm: array.last_contact_from_tip_mm?.value ?? '' })] : []),
     ...(array.anchor_status ? [t(anchorNote(array.id), { name: array.name })] : []),
-    ...(array.validated_with_formula !== true && apical?.radiusChange ? [t('electrode.borrowed', { name: array.name,
-      tip: Math.round(apical.radiusChange.tip ?? 0), base: Math.round(apical.radiusChange.base ?? 0) })] : []),
+    ...(borrowed ? [t(borrowed.key, borrowed.params)] : []),
   ];
 }
 

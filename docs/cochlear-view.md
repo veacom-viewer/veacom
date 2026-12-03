@@ -188,7 +188,10 @@ and goes straight to the locator, as above. The 120 mm is the research card's ru
   contoured cochlea, and the locator within 2.04 mm of Wimmer F11's point C, on the modiolus at the basal turn, down to
   1 mm voxels and in any voxel order. Those are two different points, so the limit is no strict bound, and how often it
   refuses a good CT is unmeasured. The outline cannot tell a lost locator: the measurer draws one even on a crop of air
-  (the hand checks below).
+  (the hand checks below). Nor can the finder's certainty: on a synthetic head (the formula head of
+  `tests/earFinder.test.ts`, with two 1800 HU spheres where the temporal bones lie, as a 0.8 mm DICOM series) it took a
+  pair inside the spheres at peaks of 0.83 and 0.81, found again within 1.3 mm in the mirror image, and the limit then
+  refused both ears (35.7 and 35.5 mm).
 
 **Measured and estimated.** Solid means measured on this scan's model outline: the axis, the round window, A, B and the
 outer wall from 0° to 360°, coloured by angle. On clinical CT only the first turn is measured, so the wall past 360° is

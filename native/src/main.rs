@@ -1050,8 +1050,6 @@ struct RegisterRequest {
     fixed_revision: u64,
     moving_revision: u64,
 }
-/// Lays the moving series over the fixed one (registration.rs): both volumes are decoded as `volume` decodes them, and
-/// neither is changed. A series an import replaced meanwhile is refused, as `sample` refuses it.
 /// The research cochlea measurement on the inner-ear outline the app's model drew (veacom_core::cochlea): a request it
 /// cannot take is 400, an outline it finds no cochlea in 422.
 fn measure_cochlea(
@@ -1067,6 +1065,8 @@ fn measure_cochlea(
         }
     })
 }
+/// Lays the moving series over the fixed one (registration.rs): both volumes are decoded as `volume` decodes them, and
+/// neither is changed. A series an import replaced meanwhile is refused, as `sample` refuses it.
 fn register_series(
     core: &App,
     cancelled: &AtomicBool,

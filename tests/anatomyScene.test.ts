@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
+import { LocalizedError } from '../src/i18n';
 import type { Vec3 } from '../src/model';
 import { anatomyDrawing, anatomyPalette, PALETTE_TOKENS, structureKind, structureLook } from '../src/ui/anatomyScene';
 import { earView, framePoints } from '../src/ui/anatomyViews';
@@ -24,13 +26,17 @@ function ear(change: Partial<ExampleEar> = {}): ExampleEar {
     ...change,
   };
 }
-const palette = anatomyPalette(token => ({ '--anatomy-nerve': '#c8a44e', '--anatomy-chorda': '#ddc98f' } as Record<string, string>)[token] ?? '');
+const theme = readFileSync(new URL('../src/theme.css', import.meta.url), 'utf8');
+/** The palette as src/theme.css defines it. */
+const palette = anatomyPalette(token => new RegExp(`${token}:\\s*([^;]+);`).exec(theme)?.[1] ?? '');
 
 describe('surrounding anatomy (the example ears’ drawing)', () => {
   it('colours a structure by its kind alone, hatches a less certain one, and lets the canal and drum show through', () => {
     assert.deepEqual(Object.keys(PALETTE_TOKENS), ['ossicle', 'nerve', 'chorda', 'artery', 'vein', 'neutral', 'line']);
+    for (const token of Object.values(PALETTE_TOKENS)) assert.match(theme, new RegExp(`${token}:\\s*#[0-9a-f]{6};`, 'i'), `${token} in src/theme.css`);
     assert.equal(palette.nerve, 0xc8a44e);
-    assert.equal(palette.artery, 0x9ba1ab, 'A missing token reads as the neutral grey.');
+    assert.throws(() => anatomyPalette(token => token === '--anatomy-artery' ? '' : '#000000'),
+      (error: unknown) => error instanceof LocalizedError && error.messageKey === 'anatomy.noColour', 'A missing token is an error, never another kind’s colour.');
     const [scala, nerve, chorda, incus, canal] = ear().structures;
     assert.deepEqual([scala, nerve, chorda, incus, canal].map(structureKind), ['cast', 'nerve', 'chorda', 'ossicle', 'neutral']);
     assert.deepEqual(structureLook(chorda, palette), { colour: 0xddc98f, translucent: false, hatched: true });

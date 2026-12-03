@@ -19,6 +19,15 @@ export function depthName(name: string, depthMm: number): { key: MessageKey; par
 }
 export const depthsOf = (array: ElectrodeArray) => array.estimate.available ? scenarioDepths(array) : [];
 
+/** The note on an array whose formula is borrowed: how far its apical contact moves with the array's own tip and base
+ * radius, or that this cannot be computed for these A and B (a radius they cannot hold gives no angle). */
+export function borrowedNote(name: string, change: NonNullable<ArrayPoint['radiusChange']>): { key: MessageKey; params: Record<string, string | number> } {
+  const { tip, base } = change;
+  return typeof tip === 'number' && typeof base === 'number'
+    ? { key: 'electrode.borrowed', params: { name, tip: Math.round(tip), base: Math.round(base) } }
+    : { key: 'electrode.borrowedNoChange', params: { name } };
+}
+
 /** One row of the contacts table and what it reads on a side: one point, the two extremes of a bracketed channel (last
  * channel at the marker, first channel at the tip), or a tip whose offset is not public. */
 export type RowValue = { point: ArrayPoint } | { bracket: [ArrayPoint, ArrayPoint] } | { unplaced: true };

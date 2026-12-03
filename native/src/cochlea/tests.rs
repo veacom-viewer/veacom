@@ -631,6 +631,26 @@ fn fixtures_come_from_the_frozen_module() {
 }
 
 #[test]
+fn refuses_a_round_window_beyond_twice_the_plausible_radius() {
+    // The cap is twice r_rw_hi_mm. With a top of 2 mm, this phantom's round window, 5.2 mm from its axis, lies beyond
+    // it; the fit itself only flags the radius as implausible, as the Python does, and would go on.
+    let case = load(DIR, "phantom_fine_r_cochlea");
+    let p = Params {
+        r_rw_hi_mm: 2.0,
+        ..Params::default()
+    };
+    let Err(error) = trace(&case.mask, &case.affine, case.rw, case.seed, &p) else {
+        panic!("a round window 5.2 mm from the axis was measured under a 4 mm cap");
+    };
+    assert!(
+        error
+            .to_string()
+            .contains("mm from the axis, more than 4 mm"),
+        "{error}"
+    );
+}
+
+#[test]
 fn phantom_fine_r_cochlea() {
     run(DIR, "phantom_fine_r_cochlea");
 }

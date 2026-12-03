@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -31,7 +31,19 @@ describe('the example ears on the desktop', () => {
     await writeFile(path.join(userData, 'example-ears', 'ear_GAMMA.json'), '{"from":"userData"}');
     assert.equal(String(await ears.get('GAMMA')), '{"from":"userData"}');
     assert.equal(await createExampleEars({ userData: folder, folder: '' }).get('ZETA'), null, 'No folder named: userData only.');
+    const plain = path.join(folder, 'plain-file');
+    await writeFile(plain, '');
+    assert.equal(await createExampleEars({ userData: plain, folder: '' }).get('GAMMA'), null, 'A path through a file holds no ear either.');
   });
+
+  it('says why it could not read an ear that is there, rather than that it is not there',
+    { skip: process.platform === 'win32' || process.getuid?.() === 0 ? 'chmod cannot deny reading here' : false }, async () => {
+      const { userData, folder } = await setup();
+      const file = path.join(folder, 'ear_GAMMA.json');
+      await writeFile(file, '{}');
+      await chmod(file, 0);
+      await assert.rejects(createExampleEars({ userData, folder }).get('GAMMA'), { code: 'EACCES' });
+    });
 
   it('takes no other name and no file over the limit', async () => {
     const { userData, folder } = await setup();

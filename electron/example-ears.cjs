@@ -19,7 +19,11 @@ function createExampleEars({ userData, folder = process.env.VEACOM_EXAMPLE_EAR_D
       if (typeof name !== 'string' || !Object.hasOwn(ears, name)) throw new Error('Unknown example ear.');
       const places = [path.join(userData, 'example-ears', ears[name]), ...(folder ? [path.join(folder, ears[name])] : [])];
       for (const place of places) {
-        const file = await fs.open(place, 'r').catch(() => null);
+        // Only a file that is not there is absent: one that cannot be read fails with its reason.
+        const file = await fs.open(place, 'r').catch(error => {
+          if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+          throw error;
+        });
         if (!file) continue;
         try {
           // Size and contents from the one open file, so a file that changes in between cannot slip past the limit.
