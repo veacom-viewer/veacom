@@ -72,6 +72,13 @@ describe('inner ear model inputs and outputs (sim.py and t1_post.py port)', () =
     const corner = toWorld(whole.affine, dims.map((n, axis) => (n - 1) / 2 + 25.2 / spacing[axis] * (axis === 1 ? -1 : 1)));
     const cropWhole = measurerInput(whole, corner).input, cropBlock = measurerInput(block.scan, corner).input;
     for (let index = 0; index < cropWhole.length; index += 997) assert.ok(Math.abs(cropWhole[index] - cropBlock[index]) < 1e-6);
+    // On a CT of both ears the canvas lies on the ear finder's point, off the middle and here over the scan's edge.
+    const ear = toWorld(whole.affine, [30.4, 70.2, 20.6]), onEar = modelBlock(volume, undefined, ear);
+    assert.deepEqual(onEar.centre, ear);
+    const earWhole = locatorInput(whole, ear).input, earBlock = locatorInput(onEar.scan, ear).input;
+    let earLargest = 0;
+    for (let index = 0; index < earWhole.length; index++) earLargest = Math.max(earLargest, Math.abs(earWhole[index] - earBlock[index]));
+    assert.ok(earLargest < 1e-6, `canvas on the ear differs by ${earLargest}`);
   });
 
   it('finds a heat-map’s peak to a fraction of a voxel', () => {

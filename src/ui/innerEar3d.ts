@@ -1,12 +1,14 @@
 // The inner ear in the 3D view (research, not for clinical use): the research model's outline of the labyrinth from the
 // CT and its surface (imaging/innerEar.worker.ts), the cochlea measured on that outline by the engine
-// (native/src/cochlea), and the scene drawn from that measurement (imaging/cochleaScene.ts). The model's two graphs are
-// read from this computer only (electron/cochlea-model.cjs). Desktop only: the measurement runs in the engine.
+// (native/src/cochlea), and the scene drawn from that measurement (imaging/cochleaScene.ts). On a CT of the whole head the
+// research ear finder first finds both cochleae (imaging/earFinder.ts), and the model is pointed at the one the reader
+// picks. The graphs are downloaded once and kept (electron/cochlea-model.cjs, web/cochleaModel.ts).
 import { measureCochlea } from '../api';
 import { errorMessage, LocalizedError } from '../i18n';
 import { cochleaScene, type CochleaScene } from '../imaging/cochleaScene';
-import { LOCATOR, MEASURER, modelBlock, type Affine, type Vec3 } from '../imaging/innerEar';
-import type { InnerEarMessage, InnerEarReply, InnerEarRequest, InnerEarStep, Timings } from '../imaging/innerEar.worker';
+import { finderInput, frameCentre, trusted, type FoundEars } from '../imaging/earFinder';
+import { LOCATOR, MEASURER, modelBlock, type Affine, type Region, type Vec3 } from '../imaging/innerEar';
+import type { FinderTimings, InnerEarMessage, InnerEarReply, InnerEarRequest, InnerEarStep, Timings } from '../imaging/innerEar.worker';
 import type { Volume } from '../model';
 
 /** Edge of the cube the locator searches about the scan's middle, and of the cube the outline can fill about the
@@ -27,16 +29,21 @@ export interface InnerEarResult {
   timings: Timings & { measurement: number; total: number; cold: boolean };
   threads: number; isolated: boolean;
 }
-export type InnerEarStage = 'model' | InnerEarStep | 'measurement';
+export type InnerEarStage = 'model' | 'ears' | InnerEarStep | 'measurement';
+/** Both cochleae the ear finder found, and how long it took, ms: its input (framed and sampled here), its graph's loading
+ * and its two views. */
+type FoundBoth = FoundEars & { timings: FinderTimings & { input: number } };
+/** On a CT of the whole head: both cochleae the ear finder found, and the side the model outlines or outlined. */
+export interface Ears { found: FoundBoth; side?: 'right' | 'left' }
 type Done = Extract<InnerEarReply, { ok: true }>;
 
 const abortError = () => new DOMException('Cancelled', 'AbortError');
-let worker: Worker | null = null, loaded = false, nextId = 0;
+let worker: Worker | null = null, loaded = false, finderLoaded = false, nextId = 0;
 const pending = new Map<number, { resolve: (reply: Done) => void; reject: (reason: unknown) => void; onStep?: (step: InnerEarStep) => void }>();
 
 /** Ends the worker and fails every request it holds; the next request starts a new one and loads the graphs again. */
 function end(reason: unknown): void {
-  worker?.terminate(); worker = null; loaded = false;
+  worker?.terminate(); worker = null; loaded = false; finderLoaded = false;
   for (const waiting of pending.values()) waiting.reject(reason);
   pending.clear();
 }
@@ -67,29 +74,63 @@ function ask(request: InnerEarRequest, signal?: AbortSignal, onStep?: (step: Inn
     pending.set(request.id, { resolve: reply => { settle(); resolve(reply); }, reject: reason => { settle(); reject(reason); }, onStep });
     const transfer: Transferable[] = request.models ? [request.models.loc, request.models.fine] : [];
     if (request.kind === 'run') transfer.push(request.scan.data.buffer);
+    if (request.kind === 'ears') transfer.push(request.input.buffer, ...(request.finder ? [request.finder] : []));
     target.postMessage(request, transfer);
   });
+}
+
+/** Why a download failed: the desktop's main process says why (electron/model-files.cjs), and Electron puts the
+ * channel's name before it. */
+const downloadDetail = (error: unknown) => (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']*': (Error: )?/, '');
+
+/** Where the graphs come from: the bridge, with the engine that measures the outline. */
+function modelFiles(): (part: 'loc' | 'fine' | 'head') => Promise<ArrayBuffer> {
+  const bridge = window.veacom;
+  if (!bridge?.cochleaModel || !bridge.cochlea) throw new LocalizedError('innerEar.desktopOnly');
+  return bridge.cochleaModel;
 }
 
 /** The two graphs, the first time this worker needs them. */
 async function models(): Promise<{ loc: ArrayBuffer; fine: ArrayBuffer } | undefined> {
   if (loaded) return undefined;
-  const bridge = window.veacom;
-  if (!bridge?.cochleaModel || !bridge.cochlea) throw new LocalizedError('innerEar.desktopOnly');
+  const get = modelFiles();
   try {
-    const [loc, fine] = await Promise.all([bridge.cochleaModel('loc'), bridge.cochleaModel('fine')]);
+    const [loc, fine] = await Promise.all([get('loc'), get('fine')]);
     return { loc, fine };
-  } catch (error) {
-    // The desktop's main process says why (electron/model-files.cjs); Electron puts the channel's name before it.
-    const detail = (error instanceof Error ? error.message : String(error)).replace(/^Error invoking remote method '[^']*': (Error: )?/, '');
-    throw new LocalizedError('innerEar.noModel', { detail });
-  }
+  } catch (error) { throw new LocalizedError('innerEar.noModel', { detail: downloadDetail(error) }); }
+}
+
+/** The ear finder's graph, the first time this worker needs it: only a scan of the whole head asks for it. */
+async function finderGraph(): Promise<ArrayBuffer | undefined> {
+  if (finderLoaded) return undefined;
+  const get = modelFiles();
+  try { return await get('head'); } catch (error) { throw new LocalizedError('innerEar.noFinder', { detail: downloadDetail(error) }); }
+}
+
+/** Both cochleae on a CT of the whole head or of both temporal bones (earFinder.holdsBothEars), or a reason the reader
+ * can read. The finder's cube is framed and sampled here, where the volume is; only its 128³ input goes to the worker. A
+ * pair the finder is not sure of (earFinder.trusted) is a failure: the model is never pointed at a guess. */
+export async function findEars(volume: Volume, options: { signal: AbortSignal; onStage?: (stage: InnerEarStage) => void; crop?: Region }): Promise<FoundBoth> {
+  const { signal, onStage } = options;
+  if (volume.series.modality !== 'CT' || volume.series.valueUnit !== 'HU') throw new LocalizedError('innerEar.needsCt');
+  onStage?.('model');
+  const graph = await finderGraph();
+  signal.throwIfAborted();
+  onStage?.('ears');
+  const started = performance.now(), centre = frameCentre(volume, options.crop), input = finderInput(volume, centre, options.crop);
+  const prepared = performance.now() - started;
+  const reply = await ask({ id: ++nextId, kind: 'ears', input, centre, ...(graph ? { finder: graph } : {}) }, signal);
+  finderLoaded = true;
+  if (reply.kind !== 'ears') throw new LocalizedError('innerEar.modelFailed', { detail: 'unexpected reply' });
+  if (!trusted(reply.ears)) throw new LocalizedError('innerEar.noEars');
+  return { ...reply.ears, timings: { ...reply.timings, input: prepared } };
 }
 
 /** The research model on `volume` (or on its `crop`, taken as the scan), its outline measured by the engine, and the scene
- * and surface from them. Fails with a reason the reader can read, as the research code's failure rule does (t1_post.run_reference): no outline, a
+ * and surface from them. The locator searches about the scan's middle, or about `ear` (patient mm), a cochlea the ear
+ * finder found. Fails with a reason the reader can read, as the research code's failure rule does (t1_post.run_reference): no outline, a
  * measurement that raises, or one without A, B or the first turn's length. */
-export async function runInnerEar(volume: Volume, options: { signal: AbortSignal; onStage?: (stage: InnerEarStage) => void; crop?: { min: readonly number[]; max: readonly number[] } }): Promise<InnerEarResult> {
+export async function runInnerEar(volume: Volume, options: { signal: AbortSignal; onStage?: (stage: InnerEarStage) => void; crop?: Region; ear?: Vec3 }): Promise<InnerEarResult> {
   const started = performance.now(), { signal, onStage } = options;
   if (volume.series.modality !== 'CT' || volume.series.valueUnit !== 'HU') throw new LocalizedError('innerEar.needsCt');
   const cold = !loaded;
@@ -97,7 +138,7 @@ export async function runInnerEar(volume: Volume, options: { signal: AbortSignal
   const graphs = await models();
   signal.throwIfAborted();
   // A fresh copy of the block the networks can reach: it is handed to the worker, never the volume's own pixels.
-  const { scan, centre } = modelBlock(volume, options.crop);
+  const { scan, centre } = modelBlock(volume, options.crop, options.ear);
   const reply = await ask({ id: ++nextId, kind: 'run', ...(graphs ? { models: graphs } : {}), scan: { ...scan, data: scan.data as Float32Array }, centre }, signal, onStage);
   loaded = true;
   if (reply.kind !== 'run') throw new LocalizedError('innerEar.modelFailed', { detail: 'unexpected reply' });

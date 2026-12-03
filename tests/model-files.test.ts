@@ -5,6 +5,8 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, it, mock } from 'node:test';
+import innerEar from '../electron/cochlea-model.json';
+import earFinder from '../electron/ear-finder-model.json';
 import landmarks from '../electron/landmark-model.json';
 
 const require = createRequire(import.meta.url);
@@ -67,6 +69,19 @@ describe('model files on the desktop (model-files.cjs)', () => {
 describe('model files on the site (web/site/worker.js)', () => {
   const ask = (pathname: string, method = 'GET') => site.fetch(new Request(`https://viewer.veacom.app${pathname}`, { method }),
     { ASSETS: { fetch: async () => new Response('asset') } });
+
+  it('hands out every manifest\'s files, each from the commit its manifest pins', async () => {
+    const upstream = mock.fn(async (_input: string | URL | Request, _init?: RequestInit) => new Response('x'));
+    globalThis.fetch = upstream;
+    for (const manifest of [landmarks, innerEar, earFinder]) {
+      // A branch name would hand out whatever is pushed to it next.
+      assert.match(manifest.revision, /^[0-9a-f]{40}$/, `${manifest.name} pins a commit`);
+      for (const entry of Object.values(manifest.files)) {
+        assert.equal((await ask(`/models/${entry.file}`)).status, 200, entry.file);
+        assert.equal(upstream.mock.calls.at(-1)?.arguments[0], `https://huggingface.co/${manifest.repository}/resolve/${manifest.revision}/${entry.file}`);
+      }
+    }
+  });
 
   it('hands out a manifest file from its pinned Hugging Face revision, kept a year, under the site\'s headers', async () => {
     const { bytes } = file();

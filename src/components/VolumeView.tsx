@@ -21,7 +21,8 @@ import { warningTexts } from '../i18n/core';
 import { usage, type GestureHandle } from '../usage/tracker';
 import { InnerEarPanel } from './InnerEarPanel';
 import type { CochleaScene } from '../imaging/cochleaScene';
-import { runInnerEar, SEARCH_MM, type InnerEarResult, type InnerEarStage } from '../ui/innerEar3d';
+import { findEars, runInnerEar, SEARCH_MM, type Ears, type InnerEarResult, type InnerEarStage } from '../ui/innerEar3d';
+import { holdsBothEars } from '../imaging/earFinder';
 import { axisView, innerEarDrawing, WALL_MARKS, type InnerEarDrawing } from '../ui/innerEarScene';
 import { ease } from '../ui/cameraView';
 
@@ -54,8 +55,10 @@ interface SurgerySession {
 }
 /** A word placed beside the inner ear's drawing, in canvas pixels. */
 interface EarLabel { key: string; x: number; y: number }
-/** The research inner-ear model in this view: not run, running, failed with a reason, or drawn (and shown or hidden). */
-type InnerEarState = { phase: 'idle' } | { phase: 'running'; stage: InnerEarStage } | { phase: 'failed'; message: string; searched: boolean } | { phase: 'ready'; result: InnerEarResult; shown: boolean };
+/** The research inner-ear model in this view: not run, running, waiting for the reader to pick an ear, failed with a
+ * reason, or drawn (and shown or hidden). */
+type InnerEarState = { phase: 'idle' } | { phase: 'running'; stage: InnerEarStage; ears?: Ears } | { phase: 'choosing'; ears: Ears }
+  | { phase: 'failed'; message: string; searched: boolean; ears?: Ears } | { phase: 'ready'; result: InnerEarResult; shown: boolean; ears?: Ears };
 const MAX_SEGMENT_COLORS = 64;
 /** The 3D view's background, as the ray march writes it. */
 const BACKGROUND_RGB = [0.025, 0.035, 0.045] as const;
@@ -1117,27 +1120,51 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
     }
   };
 
-  /** Runs the research model on the crop (the whole volume unless cropped), then draws what it found, down the axis. */
+  /** Runs the research model on the crop (the whole volume unless cropped), then draws what it found, down the axis. On a
+   * crop wide enough for both ears the ear finder looks for them first, and the reader picks the ear to outline. */
   const findInnerEar = async () => {
     const session = sessionRef.current;
     if (!session || innerEarRef.current) return;
+    if (!holdsBothEars(volume, session.crop)) { await outlineEar(session); return; }
     const controller = new AbortController();
     innerEarRef.current = controller;
+    session.setInnerEar(null);
     setInnerEar({ phase: 'running', stage: 'model' });
     try {
-      const result = await runInnerEar(volume, { signal: controller.signal, crop: session.crop,
+      const found = await findEars(volume, { signal: controller.signal, crop: session.crop,
         onStage: stage => { if (!controller.signal.aborted) setInnerEar({ phase: 'running', stage }); } });
+      if (sessionRef.current === session) setInnerEar({ phase: 'choosing', ears: { found } });
+    } catch (error) {
+      if (sessionRef.current === session) setInnerEar(controller.signal.aborted ? { phase: 'idle' } : { phase: 'failed', message: errorMessage(error), searched: false });
+    } finally {
+      if (innerEarRef.current === controller) innerEarRef.current = null;
+    }
+  };
+  /** Outlines the inner ear about the scan's middle, or about the cochlea of `ears` the reader picked. A Cancel goes back to
+   * the choice of ear, which the finder made once. */
+  const outlineEar = async (session: SurgerySession, ears?: Ears) => {
+    const controller = new AbortController();
+    innerEarRef.current = controller;
+    session.setInnerEar(null);
+    setInnerEar({ phase: 'running', stage: 'model', ears });
+    try {
+      const result = await runInnerEar(volume, { signal: controller.signal, crop: session.crop, ear: ears?.side && ears.found[ears.side].point,
+        onStage: stage => { if (!controller.signal.aborted) setInnerEar({ phase: 'running', stage, ears }); } });
       if (sessionRef.current !== session) return;
       session.innerEarLook({ shown: true, bone: boneShown ? EAR_BONE : 0, glass });
       session.setInnerEar(innerEarDrawing(result.surface, result.scene));
       session.lookDownAxis(result.scene.frame);
-      setInnerEar({ phase: 'ready', result, shown: true });
+      setInnerEar({ phase: 'ready', result, shown: true, ears });
     } catch (error) {
-      if (sessionRef.current === session) setInnerEar(controller.signal.aborted ? { phase: 'idle' }
-        : { phase: 'failed', message: errorMessage(error), searched: error instanceof LocalizedError && SEARCH_FAILURES.has(error.messageKey) });
+      if (sessionRef.current === session) setInnerEar(controller.signal.aborted ? (ears ? { phase: 'choosing', ears: { found: ears.found } } : { phase: 'idle' })
+        : { phase: 'failed', message: errorMessage(error), searched: !ears && error instanceof LocalizedError && SEARCH_FAILURES.has(error.messageKey), ears });
     } finally {
       if (innerEarRef.current === controller) innerEarRef.current = null;
     }
+  };
+  const chooseEar = (side: 'right' | 'left') => {
+    const session = sessionRef.current, ears = innerEar.phase === 'idle' ? undefined : innerEar.ears;
+    if (session && ears && !innerEarRef.current) void outlineEar(session, { found: ears.found, side });
   };
   const toggleInnerEar = () => {
     if (innerEar.phase === 'ready') {
@@ -1254,10 +1281,18 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       </div>
       {research && innerEar.phase !== 'idle' && <aside className="anatomy-panel" data-usage-ignore aria-label={t('innerEar.panel')}>
         <p className="anatomy-notice">{t('innerEar.notice')}</p>
+        {innerEar.ears && <div className="v3d-inner-ear-side">
+          <span className="anatomy-name">{t('innerEar.ear')}</span>
+          <div className="v3d-group" role="group" aria-label={t('innerEar.ear')}>
+            {(['right', 'left'] as const).map(side => <button key={side} type="button" className="secondary-button compact" aria-pressed={innerEar.ears?.side === side}
+              disabled={innerEar.phase === 'running'} onClick={() => chooseEar(side)}>{t(side === 'right' ? 'innerEar.right' : 'innerEar.left')}</button>)}
+          </div>
+        </div>}
+        {innerEar.phase === 'choosing' && <p>{t('innerEar.choose')}</p>}
         {innerEar.phase === 'running' && <p className="v3d-inner-ear-stage" role="status">{t(`innerEar.stage.${innerEar.stage}`)}
           <button type="button" className="secondary-button compact" onClick={() => innerEarRef.current?.abort()}>{t('common.cancel')}</button></p>}
         {innerEar.phase === 'failed' && <p role="alert" className="v3d-warning">{innerEar.message}{innerEar.searched && ` ${t('innerEar.searchHint', { radius: (SEARCH_MM / 2).toFixed(1) })}`}</p>}
-        {innerEar.phase === 'ready' && <InnerEarPanel result={innerEar.result} boneShown={boneShown} onBone={changeBone} glass={glass} onGlass={changeGlass} />}
+        {innerEar.phase === 'ready' && <InnerEarPanel result={innerEar.result} ears={innerEar.ears} boneShown={boneShown} onBone={changeBone} glass={glass} onGlass={changeGlass} />}
       </aside>}
       </div></div>
       </div>

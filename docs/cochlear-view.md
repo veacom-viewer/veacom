@@ -143,7 +143,8 @@ under the scene, the scene keeping at least 65% of the height and the panel scro
 panel follows the same rule.
 Each step is a port of the research code:
 
-1. The locator network finds the cochlea on a 64³ canvas of 0.8 mm at the middle of the scan, or of the 3D view's crop.
+1. The locator network finds the cochlea on a 64³ canvas of 0.8 mm at the middle of the scan or of the 3D view's crop,
+   or on the cochlea the ear finder found (Both ears, below).
 2. The measurer network reads a 96³ crop of 0.2 mm about it: the shares of cochlea and of the rest of the labyrinth, and
    heat-maps of the round window and the apex.
 3. The outline is the 0.5 level of the summed shares, upsampled to 0.1 mm. Its surface: marching tetrahedra, then Taubin
@@ -153,11 +154,35 @@ Each step is a port of the research code:
 5. The scene: the axis, the round window, A and B, the first turn's outer wall by angle, and the wall past 360°.
 
 The networks run in onnxruntime-web's WebAssembly build, in a worker; the measurement runs in the engine, natively on
-the desktop and as WebAssembly in the browser (`web/engine`, `measureCochlea`). It does not use the research repository's head
-finder, whose training marks have an open licence question. Code: `src/imaging/innerEar.ts` (inputs and outputs),
+the desktop and as WebAssembly in the browser (`web/engine`, `measureCochlea`). It does not use the research repository's
+earlier head finder (`p2_H_*`), whose training marks (CADS) have an open licence question; the ear finder's data and
+their terms are under Both ears. Code: `src/imaging/innerEar.ts` (inputs and outputs),
 `src/imaging/innerEar.worker.ts` (the networks, the outline and its surface), `src/imaging/innerEarMesh.ts`,
-`src/imaging/cochleaScene.ts`, `src/ui/innerEar3d.ts` (the run), `src/ui/innerEarScene.ts` and
-`src/components/InnerEarPanel.tsx` (the drawing and its panel), `electron/cochlea-model.cjs` (the model's files).
+`src/imaging/cochleaScene.ts`, `src/imaging/earFinder.ts` (the ear finder), `src/ui/innerEar3d.ts` (the run),
+`src/ui/innerEarScene.ts` and `src/components/InnerEarPanel.tsx` (the drawing and its panel),
+`electron/cochlea-model.cjs` (the models' files).
+
+**Both ears.** On a region 120 mm or more from the patient's right to left (the scan, or the 3D view's crop), which holds
+a whole head or both temporal bones, the ear finder finds both cochleae first. A narrower region holds one ear at most
+and goes straight to the locator, as above. The 120 mm is the research card's rule for this network.
+
+- **The network** is OtoLocate-Head v5 of the cochlea research repository (`otoworld`), trained on the DeepMind TCIA
+  head and neck CTs, released under CC BY 4.0, and on unmarked TotalSegmentator CTs (CC BY 4.0). As of December 2026,
+  TCIA lists the DeepMind set's source images (Head-Neck Cetuximab, TCGA-HNSC) under its Restricted licence. It reads a
+  256 mm cube of 2 mm voxels in the RAS frame and gives each cochlea a heat-map and offsets on a 4 mm grid.
+  `src/imaging/earFinder.ts` ports the steps around it: the cube framed on the skull, the scan sampled into it, and each
+  cochlea decoded. The image and its mirror image are each read, and each cochlea is the mean of the two, weighted by
+  their peaks.
+- **A pair is taken** only when it is plausible and the finder is sure of it. Plausible: 50 to 115 mm apart, the right
+  cochlea at least 40 mm to the patient's right of the left one, their heights within 35 mm. Sure: each cochlea found
+  at a peak of 0.65 or more and found again within 3.5 mm in the mirror image. These are two of the tests by which the
+  research code took the finder's own answers on unmarked CTs as training labels; its others there, a tighter geometry
+  and bone around each point, picked labels from adult CTs and are left out. Otherwise the panel says the finder could
+  not find both ears with certainty and asks for a crop around one ear.
+- **The reader picks the ear** with a Right and Left switch above the panel. The locator's canvas then lies on that
+  cochlea, and the model outlines that ear; the switch outlines the other. Cancel goes back to the choice. The panel's
+  About section says how far apart the finder put the cochleae, how far its mirror image moved this one, and how far
+  from the finder's point the locator found the cochlea.
 
 **Measured and estimated.** Solid means measured on this scan's model outline: the axis, the round window, A, B and the
 outer wall from 0° to 360°, coloured by angle. On clinical CT only the first turn is measured, so the wall past 360° is
@@ -180,30 +205,36 @@ that the volume comes from. The demo also draws a coarser, smoother display mesh
 baked shadows and a physical material. None of these is ported, so the outline's edge can still show the 0.1 mm grid.
 
 **When it fails.** As the research code's failure rule says: no outline, a measurement that raises, or no A, B or
-first-turn length. The panel gives the reason. The locator looks only within 25.6 mm of the middle, so on a CT of both
-ears the reader crops the 3D view around one ear first (Crop, or Around point). On the synthetic temporal-bone CT the
-measurement gives no first-turn length, and the panel says so. The measurer sees a 19.2 mm cube, so the semicircular
-canals end in a flat cut at its edges (3 to 8% of the labelled labyrinth on six Wimmer CTs).
+first-turn length. The panel gives the reason. The locator looks only within 25.6 mm of its canvas' middle, so where the
+ear finder does not run or finds no pair, the reader crops the 3D view around one ear (Crop, or Around point). On the
+synthetic temporal-bone CT the measurement gives no first-turn length, and the panel says so. The measurer sees a
+19.2 mm cube, so the semicircular canals end in a flat cut at its edges (3 to 8% of the labelled labyrinth on six Wimmer
+CTs).
 
-**The model's files** are not in the repository. They live on Hugging Face, in
-[ainergiz/veacom-inner-ear](https://huggingface.co/ainergiz/veacom-inner-ear), with a model card. That is the f0s0 copy,
-trained on simulated scans of the Stebani set (CC BY 4.0) and exported with `view3d/onnx_check.py`.
-- **Pinned:** `electron/cochlea-model.json` pins the repository's revision and each file's size and SHA-256.
-- **Downloaded:** the first time the reader presses Inner ear, the desktop app downloads both files from
+**The models' files** are not in the repository. They live on Hugging Face, each with a model card:
+[ainergiz/veacom-inner-ear](https://huggingface.co/ainergiz/veacom-inner-ear) holds the f0s0 copy, trained on simulated
+scans of the Stebani set (CC BY 4.0) and exported with `view3d/onnx_check.py`;
+[ainergiz/veacom-ear-finder](https://huggingface.co/ainergiz/veacom-ear-finder) holds the ear finder
+(`otolocate_head_v5_ccby_fp16.onnx`, 6.1 MB).
+- **Pinned:** `electron/cochlea-model.json` and `electron/ear-finder-model.json` pin each repository's revision and each
+  file's size and SHA-256.
+- **Downloaded:** the first time the reader presses Inner ear, the desktop app downloads the files it needs from
   `viewer.veacom.app/models/`, whose Worker hands out exactly those files (`electron/model-files.cjs`,
   `web/site/worker.js`).
 - **Kept:** each file is checked and kept in `userData/cochlea-model/<sha256>.onnx`.
 - **In the browser version:** the page reads the same files from its own site's `models/` (`src/web/cochleaModel.ts`),
   checks them and keeps them in Cache Storage.
 - **Development:** they are also read from the folder that `VEACOM_COCHLEA_MODEL_DIR` names (`f0s0_loc.onnx`,
-  `f0s0_fine.onnx`).
+  `f0s0_fine.onnx`, `otolocate_head_v5_ccby_fp16.onnx`).
 - **When the download fails,** the panel says so and why.
 
 **Checks.** Unit tests compare the inputs with the research functions (`tests/innerEar.test.ts`) and the surface and the
 scene with the hand-over's vectors (`tests/innerEarMesh.test.ts`, `tests/cochleaScene.test.ts`), and check the drawing
-(`tests/innerEarScene.test.ts`) and the file loader (`tests/cochlea-model.test.ts`). `tools/check-cochlear-view.cjs`
-checks the button and the message of a failed download only: it keeps the download offline and never runs the model.
-With the files, in the desktop app on 30 Nov 2026:
+(`tests/innerEarScene.test.ts`) and the file loader (`tests/cochlea-model.test.ts`). `tests/earFinder.test.ts` compares
+the ear finder's framing, input, decoding and joining with the research functions' own output on formula scans and
+logits, and checks the rule for a pair and the 120 mm routing. `tools/check-cochlear-view.cjs` checks the button and
+the message of a failed download only: it keeps the download offline and never runs the model, and on its CT of one
+temporal bone the app asks only for the model's own files. With the files, in the desktop app on 30 Nov 2026:
 
 - The hand-over's model vectors: the locator's channel sums within 2.6 × 10⁻⁵ of torch, the measurer's within
   3.6 × 10⁻⁴. That misses the hand-over's 10⁻⁴ mark. ONNX Runtime on the CPU meets it on the same inputs (1.2 × 10⁻⁵),
@@ -215,8 +246,39 @@ With the files, in the desktop app on 30 Nov 2026:
 - A run takes about 12 s, 8.9 s of it the measurer, on one thread: the app is not cross-origin isolated, so
   onnxruntime-web runs single-threaded. The first run adds about 0.2 s to load the networks.
 
+The ear finder, on 3 Dec 2026, on a whole-body CT of the TotalSegmentator set (CC BY 4.0, 1.5 mm voxels; one of the
+200 scans of the finder's self-training, so not a test of it):
+
+- The port with onnxruntime-web against the research pipeline with ONNX Runtime on the CPU: both cochleae within
+  0.001 mm, the peaks within 4 × 10⁻⁵. In the desktop app (the test harness's `ears()`), with the CT written as a DICOM
+  series in scanner order: within 0.5 mm. The series holds HU as whole numbers and the framing may start its samples
+  elsewhere; which of the two moves the points was not measured. Both points lie at fluid density inside the otic
+  capsule, the right one on the patient's right.
+- No pair was taken on crops without both ears: the torso, the neck and chest, the skull base down, the head from 10 mm
+  above the ears, and four crops holding one ear. On the brain above the ears the finder gave a plausible pair 70 mm
+  apart, 104 mm from the ears, at peaks of 0.31 and 0.17: the peak rule refuses it.
+- Slabs of both temporal bones, ±20 and ±35 mm high, the full width or a 220 or 160 mm square, and a head and neck
+  crop gave the same points within 0.3 to 1.6 mm.
+- The finder's two passes took 1.9 s in the app, after 0.6 s to load it; the framing and its input 0.1 s.
+- In the browser version (`dist-web` served by `web/serve.mjs` with the three files under `models/`, headless Chrome):
+  the same points and peaks as the desktop app, and the same failure on each ear (below). The page is cross-origin
+  isolated, so onnxruntime-web runs threaded there: both passes took 0.4 s, after 0.4 s to load the finder. The page
+  kept the three files in Cache Storage and fetched none of them again after a reload.
+- f0s0's locator, on canvases about these points, found its cochlea 10.3 and 25 mm away, and the measurement then
+  failed on both ears. Resolution alone explains it. On the Wimmer F11 CT, blurred to a point spread as wide as the new
+  voxels and resampled, the locator found the cochlea within 1.4 mm at 0.4, 0.6 and 1.0 mm, and the outline kept 93 to
+  99% of its volume (A, B and the first turn were not measured on these). At 1.5 mm its peak fell to 0.27, 37 mm away,
+  where the measurer's crop held only air and still gave a 193 mm³ outline: an outline alone is no check, and on s0224
+  the measurement's refusal is what stopped the run. On F11 as shipped, canvases moved 2 to 5 mm in 22 directions moved
+  the locator's peak by 0.29 mm at most.
+
 **Before a release:** the vectors' gap needs a look, and a run needs threads to be fast. Nothing here has been tried on
-a patient's CT. The files are published, CC BY 4.0, with the Stebani set credited on the model card.
+a patient's CT, and the two networks have not run together on a CT of both ears at 1 mm or finer: the locator is known
+to work on crops of one temporal bone, and whether it finds the cochlea on a canvas full of head is unmeasured. So no
+ear has yet been outlined after the finder. A CT coarser than 1 mm gets no warning before the run, and a locator that
+lands far from the finder's point is not refused (the panel's About gives the distance). The files are published, CC BY
+4.0, with the Stebani set and the DeepMind TCIA set credited on the model cards; the ear finder's card also says that
+TCIA now lists the images of both TCIA collections under its Restricted licence.
 
 ## Example ears: surrounding anatomy (preview)
 

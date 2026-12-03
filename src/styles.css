@@ -581,6 +581,7 @@ button.import-place:hover { background: var(--bg-hover); color: var(--text-stron
 .v3d-canvas-hint { position: absolute; left: 12px; top: 10px; padding: 4px 8px; pointer-events: none; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--label-chip); color: var(--text-secondary); font-size: var(--text-sm); }
 .v3d-error { position: absolute; inset: 20px; overflow: auto; padding: 20px; border: 1px solid var(--danger-line); border-radius: 8px; background: var(--danger-bg); color: #ffd7d4; }
 .v3d-inner-ear-stage { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.v3d-inner-ear-side { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .v3d-inner-ear-values { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; margin: 0; }
 .v3d-inner-ear-values dd { margin: 0; color: var(--text-strong); font-variant-numeric: tabular-nums; text-align: right; }
 .v3d-inner-ear-legend { display: flex; flex-direction: column; gap: 3px; margin: 0; padding: 0; list-style: none; }

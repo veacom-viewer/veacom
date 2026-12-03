@@ -1,11 +1,13 @@
 // Runs the research inner-ear model off the interface's thread (research, not for clinical use): onnxruntime-web's
 // WebAssembly build, as the landmark model runs (deformity/suggest.worker.ts). The scan block arrives as a copy; the
 // outline's mask and its surface go back, so the interface never holds the 192³ field and a Cancel ends the surface too.
-// Nothing leaves the computer. innerEar.ts holds the steps around the two networks, innerEarMesh.ts the surface.
+// Nothing leaves the computer. innerEar.ts holds the steps around the two networks, innerEarMesh.ts the surface. On a
+// whole head the ear finder (earFinder.ts) runs here first, on its own graph, loaded only when a scan needs it.
 import * as ort from 'onnxruntime-web/wasm';
 import runtimeScript from 'onnxruntime-web/ort-wasm-simd-threaded.mjs?url';
 import runtimeBinary from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
 import { ownScript } from '../web/trusted-types';
+import { FINDER, decodePass, joinViews, mirrored, type FoundEars } from './earFinder';
 import { LOCATOR, MEASURER, averageDown, cOrder, locatorInput, measurerInput, peak, toWorld, upsample, type Affine, type Grid, type Vec3 } from './innerEar';
 import { closedManifold, fieldNormals, marchingTetrahedra, surfaceVolume, taubin } from './innerEarMesh';
 
@@ -14,6 +16,8 @@ export const SMOOTH_CLAMP_MM = 0.1;
 
 export type InnerEarRequest = { id: number; models?: { loc: ArrayBuffer; fine: ArrayBuffer } } & (
   | { kind: 'run'; scan: Grid & { data: Float32Array }; centre: Vec3 }
+  /** The ear finder on its 128³ input about `centre` (patient RAS mm), and its graph the first time. */
+  | { kind: 'ears'; input: Float32Array; centre: Vec3; finder?: ArrayBuffer }
   /** The hand-over's check of the two networks on fixed synthetic inputs (inner-ear-model-vectors.json). */
   | { kind: 'vectors' });
 export type InnerEarStep = 'locator' | 'measurer' | 'surface';
@@ -29,10 +33,13 @@ export interface InnerEarOutput {
   heights: { locator: number; roundWindow: number; apex: number };
 }
 export interface Timings { sessions: number; locatorInput: number; locator: number; measurerInput: number; measurer: number; outline: number; surface: number }
+/** The ear finder's graph loading and its two views, ms. */
+export interface FinderTimings { session: number; finder: number }
 type VectorNetwork = { network: 'locator' | 'measurer'; sums: number[]; samples: Array<{ index: Vec3; values: number[] }> };
 /** `threads` is what onnxruntime settled on; it runs one thread unless the page is cross-origin isolated (`isolated`). */
-type Done = { id: number; ok: true; threads: number; isolated: boolean; timings: Timings };
-export type InnerEarReply = Done & ({ kind: 'run'; output: InnerEarOutput } | { kind: 'vectors'; networks: VectorNetwork[] })
+type Done = { id: number; ok: true; threads: number; isolated: boolean };
+export type InnerEarReply = Done & ({ kind: 'run'; output: InnerEarOutput; timings: Timings } | { kind: 'vectors'; networks: VectorNetwork[]; timings: Timings }
+  | { kind: 'ears'; ears: FoundEars; timings: FinderTimings })
   | { id: number; ok: false; error: string };
 /** What the worker posts: a step under way, then one reply. */
 export type InnerEarMessage = InnerEarReply | { id: number; step: InnerEarStep };
@@ -41,7 +48,7 @@ export type InnerEarMessage = InnerEarReply | { id: number; step: InnerEarStep }
 (globalThis as { trustedTypes?: { createPolicy(name: string, rules: object): unknown } }).trustedTypes?.createPolicy('default', { createScriptURL: ownScript });
 ort.env.wasm.wasmPaths = { mjs: runtimeScript, wasm: runtimeBinary };
 
-let sessions: Promise<{ loc: ort.InferenceSession; fine: ort.InferenceSession }> | null = null;
+let sessions: Promise<{ loc: ort.InferenceSession; fine: ort.InferenceSession }> | null = null, finder: Promise<ort.InferenceSession> | null = null;
 const sigmoid = (values: Float32Array) => { for (let index = 0; index < values.length; index++) values[index] = 1 / (1 + Math.exp(-values[index])); return values; };
 
 /** A network's logits for one C-ordered n³ input, as sigmoids, channel by channel. */
@@ -54,6 +61,20 @@ async function infer(session: ort.InferenceSession, input: Float32Array, n: numb
 async function handle(request: InnerEarRequest, step: (name: InnerEarStep) => void): Promise<InnerEarReply> {
   let start = performance.now();
   const lap = () => { const now = performance.now(), took = now - start; start = now; return took; };
+  if (request.kind === 'ears') {
+    if (request.finder && !finder) {
+      const loading = ort.InferenceSession.create(new Uint8Array(request.finder));
+      loading.catch(() => { if (finder === loading) finder = null; });
+      finder = loading;
+    }
+    if (!finder) throw new Error('The research ear finder is not loaded.');
+    const session = await finder, sessionTime = lap(), n = FINDER.n;
+    // The raw logits: the decoding takes the heat-maps' peaks and the offsets' tanh itself.
+    const logits = async (input: Float32Array) => (await session.run({ x: new ort.Tensor('float32', input, [1, 1, n, n, n]) })).logits.data as Float32Array;
+    const image = decodePass(await logits(request.input)), mirror = decodePass(await logits(mirrored(request.input)));
+    return { id: request.id, ok: true, kind: 'ears', threads: ort.env.wasm.numThreads ?? 1, isolated: globalThis.crossOriginIsolated,
+      timings: { session: sessionTime, finder: lap() }, ears: joinViews(image, mirror, request.centre) };
+  }
   if (request.models && !sessions) {
     const { loc, fine } = request.models;
     const loading = Promise.all([ort.InferenceSession.create(new Uint8Array(loc)), ort.InferenceSession.create(new Uint8Array(fine))]).then(([a, b]) => ({ loc: a, fine: b }));

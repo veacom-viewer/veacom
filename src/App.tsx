@@ -3093,6 +3093,13 @@ export default function App() {
       tips: scene.electrode.lengths.map(length => ({ length: length.length_mm, degrees: length.tip_deg })),
       surface: { vertices: surface.positions.length / 3, triangles: surface.indices.length / 3, volumeMm3: surface.volumeMm3, closed: surface.closed } };
   });
+  // The research ear finder on the open volume, for the hand checks with the model files (docs/cochlear-view.md).
+  const runTestEars = useEffectEvent(async () => {
+    if (!settings.research.includes('cochlea')) throw new Error('The cochlea research feature is off.');
+    const volume = volumeForSlot(liveActiveSlot());
+    if (!volume) throw new Error('No volume is open.');
+    return (await loadInnerEar()).findEars(volume, { signal: new AbortController().signal });
+  });
   useEffect(() => {
     const harness = {
       state: testState,
@@ -3102,6 +3109,7 @@ export default function App() {
       setTool: (next: Tool) => { if (isTool(next)) setTool(next); },
       innerEarVectors: () => runTestInnerEar('vectors'),
       innerEar: () => runTestInnerEar('run'),
+      ears: () => runTestEars(),
       /** Usage events recorded in this window, after closing the action still settling (desktop click budgets). */
       usage: () => { usage.settle(); return usage.events(); },
     };

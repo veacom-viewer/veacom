@@ -1,18 +1,19 @@
 // The 3D view's inner-ear panel (research, not for clinical use), beside the scene: A, B and the first turn's length
 // measured on the outline found in this CT, the drawing's legend, the glass and bone switches, and the electrode table
 // from that A and B. Its angles carry no range: fit.py states no error for the model that drew this outline. What the
-// model searched and how long it took wait in a closed section. These A and B are the model's and stay apart from the
-// reader's in the temporal-bone checklist.
+// model searched and how long it took wait in a closed section; on a whole head, also what the ear finder found. These A
+// and B are the model's and stay apart from the reader's in the temporal-bone checklist.
 import { useTranslation } from '../i18n/react';
-import { OUTLINE_MM, SEARCH_MM, type InnerEarResult } from '../ui/innerEar3d';
+import { FINDER } from '../imaging/earFinder';
+import { OUTLINE_MM, SEARCH_MM, type Ears, type InnerEarResult } from '../ui/innerEar3d';
 import { ANGLE_STOPS } from '../ui/innerEarScene';
 import { ElectrodeTable, electrodeNotes, electrodeResults, useElectrodeChoice, type ElectrodeSide } from './ElectrodeTable';
 
 const css = (colour: number) => `#${colour.toString(16).padStart(6, '0')}`;
 const WALL_GRADIENT = `linear-gradient(90deg, ${ANGLE_STOPS.map(([degrees, colour]) => `${css(colour)} ${degrees / 3.6}%`).join(', ')})`;
 
-export function InnerEarPanel({ result, boneShown, onBone, glass, onGlass }: {
-  result: InnerEarResult; boneShown: boolean; onBone: (shown: boolean) => void; glass: boolean; onGlass: (glass: boolean) => void;
+export function InnerEarPanel({ result, ears, boneShown, onBone, glass, onGlass }: {
+  result: InnerEarResult; ears?: Ears; boneShown: boolean; onBone: (shown: boolean) => void; glass: boolean; onGlass: (glass: boolean) => void;
 }) {
   const { t } = useTranslation();
   const { measures } = result.scene;
@@ -21,6 +22,9 @@ export function InnerEarPanel({ result, boneShown, onBone, glass, onGlass }: {
   const { contacts, placed } = electrodeResults(choice, sides, null), notes = electrodeNotes(t, choice, placed, null), rangeLine = t('electrode.rangeNone');
   const { timings } = result, seconds = (ms: number) => (ms / 1000).toFixed(1);
   const model = timings.sessions + timings.locatorInput + timings.locator + timings.measurerInput + timings.measurer + timings.outline;
+  const picked = ears?.side && ears.found[ears.side], mm = (value: number) => value.toFixed(1);
+  const fromFinder = Math.hypot(...result.found.map((value, axis) => value - result.searched[axis]));
+  const finder = ears ? ears.found.timings.input + ears.found.timings.session + ears.found.timings.finder : 0;
   return <>
     <section>
       <h3>{t('innerEar.fromOutline')}</h3>
@@ -54,8 +58,12 @@ export function InnerEarPanel({ result, boneShown, onBone, glass, onGlass }: {
     </section>
     <details className="anatomy-about">
       <summary>{t('innerEar.about')}</summary>
-      <p className="field-help">{t('innerEar.window', { search: SEARCH_MM.toFixed(1), outline: OUTLINE_MM.toFixed(1) })}</p>
-      <p className="field-help" data-timings={JSON.stringify({ ...timings, threads: result.threads, isolated: result.isolated })}>
+      {ears && picked ? <>
+        <p className="field-help">{t('innerEar.finderFound', { cube: FINDER.n * FINDER.mm, apart: mm(ears.found.apartMm), mirror: mm(picked.disagreementMm) })}</p>
+        <p className="field-help">{t('innerEar.windowEar', { search: SEARCH_MM.toFixed(1), distance: mm(fromFinder), outline: OUTLINE_MM.toFixed(1) })}</p>
+      </> : <p className="field-help">{t('innerEar.window', { search: SEARCH_MM.toFixed(1), outline: OUTLINE_MM.toFixed(1) })}</p>}
+      <p className="field-help" data-timings={JSON.stringify({ ...timings, threads: result.threads, isolated: result.isolated, ...(ears ? { finder: ears.found.timings } : {}) })}>
+        {ears && t('innerEar.finderTime', { finder: seconds(finder) })}
         {t('innerEar.timings', { model: seconds(model), surface: seconds(timings.surface), measurement: seconds(timings.measurement), threads: result.threads })}
       </p>
     </details>

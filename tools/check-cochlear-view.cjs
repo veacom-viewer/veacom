@@ -9,7 +9,8 @@
 // "Copied" holds only while Copy would give the copied text, so it goes with the language and with the switch.
 // Turning the feature off ends a caliper under way for one of its rows.
 // Last, the 3D view offers the research inner-ear model only with the switch on. The check keeps the model's download
-// offline, so it never fetches or runs the model, and the panel must say the download failed and why. The Research
+// offline, so it never fetches or runs the model, and the panel must say the download failed and why. The CT holds one
+// temporal bone, so the ear finder, which looks for both ears on wider CTs, is never asked for. The Research
 // section offers the example ears, and their pane says their files are not on this computer. At six window sizes a laptop really gives the app, in English and Turkish, nothing
 // in the 3D view or the example ears' pane runs past its pane or the window, the status bar shows, the inner-ear panel
 // sits beside the scene where the two share 660 px (under it with the region editor open), and the scene keeps its
@@ -68,8 +69,13 @@ async function main() {
     // check fetches no model and runs none.
     await desktop.evaluate(() => {
       const real = globalThis.fetch;
-      globalThis.fetch = (input, init) => String(input instanceof Request ? input.url : input).startsWith('https://viewer.veacom.app/models/')
-        ? Promise.reject(new Error('offline in this check')) : real(input, init);
+      globalThis.askedModels = [];
+      globalThis.fetch = (input, init) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (!url.startsWith('https://viewer.veacom.app/models/')) return real(input, init);
+        globalThis.askedModels.push(url);
+        return Promise.reject(new Error('offline in this check'));
+      };
     });
     // The page's own size, not the window's: a window larger than the screen would run past it.
     await page.setViewportSize({ width: 1680, height: 1000 });
@@ -487,6 +493,9 @@ async function main() {
     await innerEarPanel.locator('[role="alert"]').waitFor();
     assert.equal(await innerEarPanel.locator('.anatomy-notice').textContent(), 'Research only, not for clinical use');
     assert.equal(await innerEarPanel.locator('[role="alert"]').textContent(), 'The research inner-ear model could not be downloaded from viewer.veacom.app: offline in this check');
+    // This CT holds one temporal bone, 30 mm across: it goes straight to the model's own locator, without the ear finder.
+    const asked = await desktop.evaluate(() => globalThis.askedModels);
+    assert.ok(asked.length > 0 && asked.every(url => /\/models\/f0s0_(loc|fine)\.onnx$/.test(url)), `The check asked for ${asked.join(', ')}.`);
     await settled();
     await page.screenshot({ path: path.join(output, 'inner-ear-no-model-en.png') });
     // At each size nothing runs past its pane or the window, the status bar stays in it, the panel sits beside the scene

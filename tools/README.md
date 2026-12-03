@@ -242,7 +242,8 @@ itself. The check:
 - takes screenshots in English and Turkish, the switch's among them;
 - in the 3D view, finds the Inner ear button only with the switch on, and the panel saying the model's download from
   viewer.veacom.app failed and why: the check keeps it offline, so the model's own run is checked by hand
-  ([cochlear view](../docs/cochlear-view.md#the-inner-ear-in-3d));
+  ([cochlear view](../docs/cochlear-view.md#the-inner-ear-in-3d)). The CT holds one temporal bone, so the app asks
+  only for the model's own files, never for the ear finder;
 - in the Research section, finds the example ears only with the switch on, opens one, and finds its pane saying the
   ears are not on this computer; Esc closes it and gives focus back. Their anatomy needs the files and is checked by hand;
 - at the sizes a window really has on a laptop, the screen less the menu bar and Dock (1280 × 686, 1352 × 764,
