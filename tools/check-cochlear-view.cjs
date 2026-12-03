@@ -594,6 +594,13 @@ async function main() {
     await fs.mkdir(earFolder, { recursive: true });
     await fs.writeFile(path.join(earFolder, 'ear_GAMMA.json'), JSON.stringify(syntheticEar()));
     await fs.writeFile(path.join(earFolder, 'ear_ZETA.json'), JSON.stringify(syntheticEar({ ear: 'ZETA', side: 'R', cochlea: { A_mm: -1, B_mm: 7.4, first_turn_length_mm: 23.2 } })));
+    /** Esc closes the pane, and the app then gives focus back to the ear's button, a frame later. A menu opened before
+     * that would lose focus to the button and close, so the next step waits for it. */
+    const closeEar = async name => {
+      await page.keyboard.press('Escape');
+      await earPane.waitFor({ state: 'detached' });
+      await page.waitForFunction(ear => document.activeElement?.getAttribute('data-example-ear') === ear, name);
+    };
     const exampleEar = async (language, values, refusal) => {
       await examples.locator('[data-example-ear="GAMMA"]').click();
       await earPanel.waitFor();
@@ -603,16 +610,14 @@ async function main() {
       await settled();
       await page.screenshot({ path: path.join(output, `example-ear-synthetic-${language}.png`) });
       await layoutAt(['.toolbar-region', '.anatomy-view', '.app-status'], `example-ear-synthetic-layout-${language}`);
-      await page.keyboard.press('Escape');
-      await earPane.waitFor({ state: 'detached' });
+      await closeEar('GAMMA');
       await examples.locator('[data-example-ear="ZETA"]').click();
       await earPane.locator('[role="alert"]').waitFor();
       assert.equal(await earPane.locator('[role="alert"]').textContent(), refusal);
       assert.equal(await earPanel.count(), 0, 'A refused file draws nothing.');
       await settled();
       await page.screenshot({ path: path.join(output, `example-ear-refused-${language}.png`) });
-      await page.keyboard.press('Escape');
-      await earPane.waitFor({ state: 'detached' });
+      await closeEar('ZETA');
     };
     await exampleEar('en', ['Facial nervehas gaps', 'Chorda tympaniless certain'], 'The example ear’s file could not be read: a value is missing or out of range (cochlea.A_mm).');
     await page.getByTestId('tool-language').press('Enter');
