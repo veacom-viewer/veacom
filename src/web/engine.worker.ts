@@ -204,11 +204,24 @@ export type EngineRequest =
   // `reviewed`: the catalog revision of each series whose pixels the reader reviewed (a full cleanup needs it).
   | { id: number; op: 'export'; ids: string[]; frame?: number; options: { anonymize: boolean; full?: boolean; dicomdir: boolean; decompress?: boolean }; reviewed: Record<string, number> };
 
-/** How the engine runs: its thread count and, in the threads build, where the shared cancel flag and progress record
- * are (byte addresses in the module's shared memory). */
-export interface EngineInfo { threads: number; shared?: { buffer: SharedArrayBuffer; cancel: number; progress: number } }
+/** How the engine runs: its thread count, the shared cancel/progress addresses in the threads build, and the
+ * same-origin asset pathnames this Worker fetched (so the Service Worker caches only the active Wasm engine). */
+export interface EngineInfo { threads: number; shared?: { buffer: SharedArrayBuffer; cancel: number; progress: number }; resources?: string[] }
 export interface EngineExport { result: { directory: string; files: number; warnings: string[] }; files: { name: string; bytes: Uint8Array }[] }
 export interface EnginePixels { bytes: Uint8Array; pixelType: string; components: number; index?: number; sopInstanceUid?: string; sourceFrameNumber?: number; cached?: boolean; cacheLimit?: number }
+
+function loadedWorkerResources(): string[] {
+  if (typeof performance === 'undefined' || typeof performance.getEntriesByType !== 'function') return [];
+  const found = new Set<string>();
+  for (const entry of performance.getEntriesByType('resource')) {
+    try {
+      const url = new URL(entry.name, self.location.href);
+      if (url.origin !== self.location.origin || url.search || url.pathname === '/assets/sw.js') continue;
+      if (url.pathname.startsWith('/assets/')) found.add(url.pathname);
+    } catch { /* Ignore non-URL performance entries. */ }
+  }
+  return [...found];
+}
 
 const ready = load().then(loaded => {
   engine = loaded.engine;
@@ -328,7 +341,7 @@ async function answer(data: EngineRequest): Promise<void> {
         // SharedArrayBuffer itself exists only where the page is cross-origin isolated.
         const [cancel, progress] = engine.sharedState();
         const shared = typeof SharedArrayBuffer === 'function' && loaded.memory.buffer instanceof SharedArrayBuffer ? { buffer: loaded.memory.buffer, cancel, progress } : undefined;
-        value = { threads: loaded.threads, shared } satisfies EngineInfo;
+        value = { threads: loaded.threads, shared, resources: loadedWorkerResources() } satisfies EngineInfo;
         break;
       }
       case 'import': {

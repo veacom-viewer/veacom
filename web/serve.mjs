@@ -25,7 +25,7 @@ const studies = {
   jtwok: 'bigct_j2k',
   jpegll: 'bigct_jpegll',
 };
-const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.onnx': 'application/octet-stream', '.wasm': 'application/wasm', '.json': 'application/json', '.css': 'text/css', '.woff2': 'font/woff2', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
+const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.onnx': 'application/octet-stream', '.wasm': 'application/wasm', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.css': 'text/css', '.woff2': 'font/woff2', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
 const headers = {
   ...(isolated ? {
     'Cross-Origin-Opener-Policy': 'same-origin',
@@ -44,6 +44,7 @@ const headers = {
     "style-src 'self'",
     "font-src 'self'",
     "img-src 'self' blob: data:",
+    "manifest-src 'self'",
     "base-uri 'none'",
     "form-action 'none'",
     "frame-ancestors 'none'",
@@ -65,13 +66,13 @@ async function walk(folder, prefix, out) {
   return out;
 }
 
-async function send(response, file) {
+async function send(response, file, extraHeaders = {}) {
   const stat = await fs.stat(file).catch(() => null);
   if (!stat?.isFile()) {
     response.writeHead(404, headers).end();
     return;
   }
-  response.writeHead(200, { ...headers, 'Content-Type': types[path.extname(file)] ?? 'application/octet-stream', 'Content-Length': stat.size });
+  response.writeHead(200, { ...headers, ...extraHeaders, 'Content-Type': types[path.extname(file)] ?? 'application/octet-stream', 'Content-Length': stat.size });
   createReadStream(file).pipe(response);
 }
 
@@ -96,5 +97,6 @@ createServer(async (request, response) => {
   }
   let file = path.join(root, url === '/' ? start : url);
   if (!file.startsWith(root + path.sep)) return response.writeHead(403, headers).end();
-  return send(response, file);
+  const extra = url === '/assets/sw.js' ? { 'Service-Worker-Allowed': '/', 'Cache-Control': 'no-cache' } : {};
+  return send(response, file, extra);
 }).listen(port, '127.0.0.1', () => console.log(`http://127.0.0.1:${port}/${isolated ? '' : ' (not cross-origin isolated)'}`));

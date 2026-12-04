@@ -80,6 +80,7 @@ function contentPolicy(origin) {
     "style-src 'self'",
     "font-src 'self'",
     "img-src 'self' blob: data:",
+    "manifest-src 'self'",
     "base-uri 'none'",
     "form-action 'none'",
     "frame-ancestors 'none'",
@@ -109,13 +110,16 @@ export default {
     const headers = new Headers(response.headers);
     for (const [name, value] of Object.entries(policy)) headers.set(name, value);
     // Names under /assets/ change with their content, so the browser keeps those files and never asks again (the
-    // engine, about 4.5 MB, among them). Anything else is checked on every visit, so a new version reaches everyone.
-    // The page also says no-transform: otherwise Cloudflare adds its analytics script to it (a setting of the whole
-    // veacom.app zone). The content policy blocks that script anyway, but the page should arrive as it was built.
-    // Only the page: no-transform would also stop Cloudflare compressing the engine. A 304 for an asset keeps the long
-    // caching too, or one revalidation would undo it.
+    // engine among them). The Service Worker itself (/assets/sw.js) keeps a fixed name so the browser checks it on
+    // every visit and grants it scope '/' via Service-Worker-Allowed. Anything else is checked on every visit, so a new
+    // version reaches everyone. The page also says no-transform: otherwise Cloudflare adds its analytics script to it
+    // (a setting of the whole veacom.app zone). The content policy blocks that script anyway, but the page should
+    // arrive as it was built. Only the page: no-transform would also stop Cloudflare compressing the engine. A 304 for
+    // an asset keeps the long caching too, or one revalidation would undo it.
+    const serviceWorker = url.pathname === '/assets/sw.js';
     const page = (headers.get('Content-Type') ?? '').startsWith('text/html');
-    const kept = url.pathname.startsWith('/assets/') && (response.ok || response.status === 304);
+    const kept = !serviceWorker && url.pathname.startsWith('/assets/') && (response.ok || response.status === 304);
+    if (serviceWorker) headers.set('Service-Worker-Allowed', '/');
     headers.set('Cache-Control', kept ? 'public, max-age=31536000, immutable' : page ? 'no-cache, no-transform' : 'no-cache');
     return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
   },

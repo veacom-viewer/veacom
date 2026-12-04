@@ -4,15 +4,16 @@
 //
 // As on the desktop, a file choice becomes a one-time capability the page passes back to import, series carry the
 // engine generation they belong to, and a crashed engine is replaced by a fresh one with the next generation.
-import type { CoreState, DesktopBridge, ImportResult, LabelFolderBridge, Series, UpdateStatus, Volume } from '../model';
+import type { CoreState, DesktopBridge, ImportResult, LabelFolderBridge, Series, Volume } from '../model';
 import { coreErrorText, coreText } from '../i18n/core';
-import { t } from '../i18n';
+import { ensureLocale, LOCALE_STORAGE_KEY, t } from '../i18n';
 import { handOverPixels } from '../imaging/pixelHandoff';
 import type { EngineExport, EngineInfo, EnginePixels, EngineRequest } from './engine.worker';
 import type { ZipEntry } from './zip';
 import type { FolderEntry } from './labelFolder';
 import { droppedFileGroups, importFileSources, type FileSource, type SelectedFile } from './droppedFiles';
 import { watchFileDrops, type CapturedDrop } from './fileDropCapture';
+import { createBrowserPwa, loadedPageResources } from './pwa';
 
 type Request = EngineRequest extends infer R ? R extends { id: number } ? Omit<R, 'id'> : never : never;
 /** A request sent or waiting. `abandoned`: its caller gave up, so its answer is dropped. `cancelled`: Cancel set the
@@ -44,9 +45,10 @@ const HELPER_START_MS = 15_000;
 const HELPER_THREADS = Math.max(1, Math.min(4, Math.floor((navigator.hardwareConcurrency || 2) / 2))) - 1;
 const DEFAULT_WASM_CACHE_LIMIT = 256 * 1024 * 1024;
 
+const THREADED_WASM_URL = new URL('../../web/engine/pkg-threads/veacom_web_engine_bg.wasm', import.meta.url);
 let threadedWasmPromise: Promise<WebAssembly.Module> | null = null;
 async function compileThreadedWasm(): Promise<WebAssembly.Module> {
-  const response = await fetch(new URL('../../web/engine/pkg-threads/veacom_web_engine_bg.wasm', import.meta.url));
+  const response = await fetch(THREADED_WASM_URL);
   if (!response.ok) throw new Error(`failed to fetch Wasm: ${response.status}`);
   if (typeof WebAssembly.compileStreaming === 'function' && response.headers.get('Content-Type')?.split(';')[0].trim() === 'application/wasm') {
     return WebAssembly.compileStreaming(response);
@@ -80,7 +82,7 @@ function pixelTypeOf(data: Volume['data']): string | null {
 
 function storedLocale(): 'tr' | 'en' {
   try {
-    const saved = localStorage.getItem(LOCALE_KEY);
+    const saved = localStorage.getItem(LOCALE_KEY) ?? localStorage.getItem(LOCALE_STORAGE_KEY);
     if (saved === 'tr' || saved === 'en') return saved;
   } catch { /* No storage (private window): the browser's language decides. */ }
   return navigator.language.toLowerCase().startsWith('tr') ? 'tr' : 'en';
@@ -370,6 +372,17 @@ export function createWebBridge(): DesktopBridge {
       if (info.shared) shared = { cancel: new Int32Array(info.shared.buffer, info.shared.cancel, 1), progress: new Uint32Array(info.shared.buffer, info.shared.progress, 4) };
       // For the measurement tools (web/tools): how many threads decode.
       document.documentElement.dataset.engineThreads = String(info.threads);
+      // Wait for the startup locale dictionary before snapshotting loadedPageResources() so first-visit offline
+      // readiness never reports true while the active language chunk is still uncached.
+      void ensureLocale(locale).then(loaded => {
+        if (!loaded || own !== worker) return;
+        const activeAssets = [
+          ...loadedPageResources(),
+          ...(info.resources ?? []),
+          ...(info.shared ? [THREADED_WASM_URL.pathname] : []),
+        ];
+        void pwa.cacheAssets(activeAssets);
+      });
     }, () => {});
   }
 
@@ -554,8 +567,20 @@ export function createWebBridge(): DesktopBridge {
   }
 
   const writablePicker = (window as { showDirectoryPicker?: (options: { mode: 'readwrite'; id: string }) => Promise<FolderEntry> }).showDirectoryPicker;
-  const updates: UpdateStatus = { phase: 'manual', currentVersion: 'web', message: '', canDownload: false, canInstall: false, sourceBuild: true };
   const unsupported = (key: Parameters<typeof t>[0]) => () => Promise.reject(new Error(t(key)));
+  const openedListeners = new Set<() => void>();
+  const pendingLaunches: string[][] = [];
+  const pendingLaunchErrors: string[] = [];
+  const pwa = createBrowserPwa({
+    onLaunchFiles: (files, failed) => {
+      if (failed.length) pendingLaunchErrors.push(...failed);
+      const paths = files.length ? remember(files.map(file => [{ path: file.name, file }])) : [];
+      if (paths.length) pendingLaunches.push(paths);
+      if (paths.length || failed.length) {
+        for (const listener of [...openedListeners]) listener();
+      }
+    },
+  });
   // Pictures and videos being exported, gathered here until they are downloaded.
   const pictures = new Map<string, { name: string; files: ZipEntry[] }>();
   const videos = new Map<string, { name: string; fps: number; config?: { width: number; height: number; config: Uint8Array<ArrayBuffer> };
@@ -571,13 +596,38 @@ export function createWebBridge(): DesktopBridge {
   return {
     web: true,
     // No disc burning, no folder of its own to write to, no ZIP re-encoding (JPEG-LS is not in the browser's engine),
-    // no self-update, and no feedback service the page may reach.
+    // no desktop update dialog, and no feedback service the page may reach.
     // A page cannot find a disc or offer the import window; folders, files and ZIPs open through the browser's pickers
     // (a disc's folder among them).
     features: { discBurning: false, usbExport: false, exportFolder: false, zipExport: false, importWindow: false, discImport: false, updates: false, feedback: false },
     get locale() { return locale; },
-    async setLocale(value) { locale = value; try { localStorage.setItem(LOCALE_KEY, value); } catch { /* Not kept. */ } },
-    takeStartupPaths: async () => [],
+    async setLocale(value) {
+      await ensureLocale(value);
+      locale = value;
+      try { localStorage.setItem(LOCALE_KEY, value); } catch { /* Not kept. */ }
+      void pwa.cacheAssets(loadedPageResources());
+    },
+    async takeStartupPaths() {
+      await pwa.waitForLaunchFiles();
+      if (pendingLaunches.length) {
+        const batches = pendingLaunches.splice(0);
+        // When a launch had both readable and unreadable files, return the readable ones first and schedule a second
+        // notification so App.tsx's onOpened handler surfaces the unreadable filenames without losing the study.
+        if (pendingLaunchErrors.length) {
+          queueMicrotask(() => { for (const listener of [...openedListeners]) listener(); });
+        }
+        return batches;
+      }
+      if (pendingLaunchErrors.length) {
+        const names = pendingLaunchErrors.splice(0).join(', ');
+        throw new Error(t('notice.launchReadFailed', { names }));
+      }
+      return [];
+    },
+    onOpened(listener) {
+      openedListeners.add(listener);
+      return () => { openedListeners.delete(listener); };
+    },
     getCoreState: async () => ({ ...state }),
     onCoreState(listener) { stateListeners.add(listener); return () => { stateListeners.delete(listener); }; },
 
@@ -827,11 +877,16 @@ export function createWebBridge(): DesktopBridge {
     configureAi: unsupported('export.desktopRequired'),
     askSecondOpinion: unsupported('export.desktopRequired'),
     getVersion: () => 'web',
-    getUpdateStatus: async () => updates,
-    checkForUpdates: async () => updates,
-    downloadUpdate: async () => updates,
-    installUpdate: async () => updates,
+    getUpdateStatus: async () => pwa.getUpdateStatus(),
+    checkForUpdates: () => pwa.checkForUpdates(),
+    downloadUpdate: async () => pwa.getUpdateStatus(),
+    installUpdate: () => pwa.installUpdate(),
     openUpdateNotes: async () => {},
-    onUpdateStatus: () => () => {},
+    onUpdateStatus: listener => pwa.onUpdateStatus(listener),
+    isOfflineReady: () => pwa.isOfflineReady(),
+    onOfflineReady: listener => pwa.onOfflineReady(listener),
+    canInstallApp: () => pwa.canInstallApp(),
+    onInstallAvailable: listener => pwa.onInstallAvailable(listener),
+    installApp: () => pwa.installApp(),
   };
 }

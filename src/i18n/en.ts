@@ -158,6 +158,9 @@ export const en = {
   'common.cancel': 'Cancel',
 
   'notice.updateAvailable': 'VEAcom {version} is available. Open Help → Updates to review it.',
+  'notice.browserUpdateReady': 'A newer version of VEAcom is ready.',
+  'notice.reload': 'Reload',
+  'notice.launchReadFailed': 'Could not open launched files: {names}.',
   'notice.noDicomFound': 'No supported DICOM images were found in this selection.',
   'notice.desktopToOpen': 'Open VEAcom Desktop to choose local study files.',
   'notice.dropNeedsDesktop': 'Dropping local studies requires VEAcom Desktop.',
@@ -924,6 +927,8 @@ export const en = {
   'help.zoomPan': 'Zoom / pan',
   'help.zoomPanKeys': 'Right / middle drag',
   'help.checkUpdates': 'Updates…',
+  'help.offlineReady': 'Available offline',
+  'help.installApp': 'Install app',
   'help.group.file': 'File',
   'help.group.tools': 'Tools',
   'help.group.navigate': 'Navigation',

@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useSyncExternalStore } from 'react';
 import licence from '../../LICENSE?raw';
 import { CircleHelp, X } from './icons';
 import type { MessageKey, Translator } from '../i18n';
@@ -49,10 +49,28 @@ function groups(t: Translator): { title: MessageKey; rows: Row[] }[] {
   ];
 }
 
+function subscribeOfflineReady(listener: () => void): () => void {
+  return window.veacom?.onOfflineReady?.(() => listener()) ?? (() => {});
+}
+
+function getOfflineReady(): boolean {
+  return Boolean(window.veacom?.isOfflineReady?.());
+}
+
+function subscribeInstallAvailable(listener: () => void): () => void {
+  return window.veacom?.onInstallAvailable?.(() => listener()) ?? (() => {});
+}
+
+function getInstallAvailable(): boolean {
+  return Boolean(window.veacom?.canInstallApp?.());
+}
+
 /** `onCheckUpdates`: absent where the app cannot update itself (the browser build). */
 export function HelpDialog({ onClose, onCheckUpdates }: { onClose: () => void; onCheckUpdates?: () => void }) {
   const { t } = useTranslation();
   const dialog = useRef<HTMLDialogElement>(null);
+  const offlineReady = useSyncExternalStore(subscribeOfflineReady, getOfflineReady, () => false);
+  const installAvailable = useSyncExternalStore(subscribeInstallAvailable, getInstallAvailable, () => false);
 
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
@@ -101,7 +119,11 @@ export function HelpDialog({ onClose, onCheckUpdates }: { onClose: () => void; o
       <pre lang="en" tabIndex={0} aria-label={t('help.licence')}>{licence}</pre>
     </details>
     <footer>
-      <span className="help-version">VEAcom {window.veacom?.getVersion() || '2'}</span>
+      <span className="help-version">
+        VEAcom {window.veacom?.getVersion() || '2'}
+        {window.veacom?.web && offlineReady && <span className="help-offline">{' · '}{t('help.offlineReady')}</span>}
+      </span>
+      {window.veacom?.web && installAvailable && <button type="button" className="secondary-button help-install" onClick={() => { void window.veacom?.installApp?.(); }}>{t('help.installApp')}</button>}
       {onCheckUpdates && <button type="button" className="secondary-button" data-testid="help-check-updates" onClick={onCheckUpdates}>{t('help.checkUpdates')}</button>}
     </footer>
   </dialog>;

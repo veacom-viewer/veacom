@@ -1,6 +1,23 @@
 import { createHash } from 'node:crypto';
+import path from 'node:path';
 import { build, defineConfig, type Plugin } from 'vite';
 import { onnxRuntime, reactCompiler } from './vite.config';
+
+/** Load each browser language chunk on demand so first-time visitors download only the active locale. */
+function lazyBrowserLocales(): Plugin {
+  const desktop = path.resolve(import.meta.dirname, 'src/i18n/dictionaries.ts').replaceAll('\\', '/');
+  const web = path.resolve(import.meta.dirname, 'src/i18n/dictionaries.web.ts');
+  return {
+    name: 'veacom-web-locales',
+    enforce: 'pre',
+    async resolveId(source, importer, options) {
+      if (source !== './dictionaries' && !source.endsWith('/i18n/dictionaries')) return null;
+      const resolved = await this.resolve(source, importer, { ...options, skipSelf: true });
+      if (resolved?.id.replaceAll('\\', '/') === desktop) return web;
+      return null;
+    },
+  };
+}
 
 /** Install the drop listener before the parser creates the page body, while the reader bundle is still loading. */
 function captureDropsBeforeTheReader(): Plugin {
@@ -66,7 +83,7 @@ function captureDropsBeforeTheReader(): Plugin {
 // (src/web), compiled to WebAssembly by web/build.ps1 first. Built apart from the desktop's pages, so neither
 // carries the other's code: `pnpm run build:browser`, then web/site/prepare.mjs makes the site's files.
 export default defineConfig({
-  plugins: [reactCompiler(), captureDropsBeforeTheReader()],
+  plugins: [lazyBrowserLocales(), reactCompiler(), captureDropsBeforeTheReader()],
   resolve: { alias: [onnxRuntime] },
   base: './', server: { host: '127.0.0.1', port: 5174, strictPort: true },
   // The bundled packages' licences go with the site, as the desktop build's go with the app (Help links to them).

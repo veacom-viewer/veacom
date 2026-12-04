@@ -4,7 +4,7 @@
 // kind there is none, and the reader picks. Among CT series of that kind the best is taken: contrast, name, stored
 // window and slice thickness rank them, and none of the four rules a series out.
 import type { Series } from '../model';
-import { ctContrast } from '../domain/clinical';
+import { ctContrast } from '../domain/sequenceInference';
 import { acquiredPlane } from '../imaging/geometry';
 import { sequenceGuess } from '../ui/seriesNames';
 

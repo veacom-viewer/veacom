@@ -42,7 +42,7 @@ for (const name of studyFiles) sourcePixels.update(readFileSync(path.join(study,
 const sourceVolumeHash = Array.from(sourcePixels.digest());
 
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm', '.css': 'text/css',
-  '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8' };
+  '.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.txt': 'text/plain; charset=utf-8', '.md': 'text/markdown; charset=utf-8' };
 /** What Cloudflare's static assets would answer for `request` (the Worker's `env.ASSETS`). */
 const assets = {
   async fetch(request) {
@@ -55,6 +55,7 @@ const assets = {
 
 /** The site on 127.0.0.1, with or without the cross-origin isolation headers, and the study under /__study/. */
 function serve(isolated) {
+  let swRevision = 0;
   const server = createServer(async (incoming, outgoing) => {
     const url = new URL(incoming.url, `http://${incoming.headers.host}`);
     if (url.pathname === '/__study/files.json') {
@@ -68,10 +69,20 @@ function serve(isolated) {
       return;
     }
     const response = await site.fetch(new Request(url, { method: incoming.method }), { ASSETS: assets });
+    if (url.pathname.endsWith('.wasm')) wasmRequests++;
     const headers = Object.fromEntries(response.headers);
     if (!isolated) for (const name of ['cross-origin-opener-policy', 'cross-origin-embedder-policy']) delete headers[name];
-    outgoing.writeHead(response.status, headers).end(Buffer.from(await response.arrayBuffer()));
+    let body = Buffer.from(await response.arrayBuffer());
+    if (url.pathname === '/assets/sw.js' && swRevision > 0 && response.ok) {
+      const updated = body.toString('utf8').replace(/veacom-app-[a-f0-9]+/, match => `${match}-r${swRevision}`) + `\n// rev ${swRevision}\n`;
+      body = Buffer.from(updated, 'utf8');
+    }
+    outgoing.writeHead(response.status, headers).end(body);
   });
+  let wasmRequests = 0;
+  server.setSwRevision = (rev) => { swRevision = rev; };
+  server.resetWasmRequests = () => { wasmRequests = 0; };
+  server.getWasmRequests = () => wasmRequests;
   return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server)));
 }
 
@@ -840,6 +851,197 @@ async function checkUnacknowledgedFiles(page) {
   assert.equal(cachedBytes, result.bytes, 'A cache hit must return while an unrelated helper transfer is pending.');
 }
 
+/** Verifies offline PWA caching, selective engine/locale precaching, HelpDialog status, offline reload with
+ * COOP/COEP intact, offline DICOM decoding, PWA file-handler launches (window.launchQueue), and non-disruptive
+ * Service Worker updates. */
+async function checkOfflinePwa(browser, url, isolated, server) {
+  const locale = isolated ? 'en-US' : 'tr-TR';
+  const expectedLang = isolated ? 'en' : 'tr';
+  const unusedLang = isolated ? 'tr' : 'en';
+  const context = await browser.newContext({ locale });
+  const errors = [];
+  const attachErrorWatch = (page) => {
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  };
+  try {
+    const page = await context.newPage();
+    attachErrorWatch(page);
+    await page.goto(url);
+    await page.waitForFunction(() => document.documentElement.dataset.engineThreads && window.veacom?.isOfflineReady?.(), null, { timeout: 60_000 });
+
+    // Manifest, icons, maskable icon, and wide install preview must be served under the site's CSP without blocking.
+    const manifest = await page.evaluate(async () => {
+      const res = await fetch('./manifest.webmanifest');
+      if (!res.ok) throw new Error(`manifest HTTP ${res.status}`);
+      const json = await res.json();
+      const iconStatuses = await Promise.all(json.icons.map(async icon => (await fetch(icon.src)).status));
+      const shotStatuses = await Promise.all((json.screenshots ?? []).map(async shot => (await fetch(shot.src)).status));
+      return {
+        id: json.id,
+        display: json.display,
+        launchMode: json.launch_handler?.client_mode,
+        hasMaskable: json.icons.some(icon => icon.purpose === 'maskable'),
+        hasWideShot: (json.screenshots ?? []).some(shot => shot.form_factor === 'wide'),
+        iconStatuses,
+        shotStatuses,
+        handlers: json.file_handlers,
+      };
+    });
+    assert.equal(manifest.id, '/');
+    assert.equal(manifest.display, 'standalone');
+    assert.equal(manifest.launchMode, 'navigate-new');
+    assert.equal(manifest.hasMaskable, true, 'manifest must declare a dedicated maskable icon');
+    assert.equal(manifest.hasWideShot, true, 'manifest must declare a wide install screenshot');
+    assert(manifest.iconStatuses.every(code => code === 200), `PWA icon statuses: ${manifest.iconStatuses.join(', ')}`);
+    assert(manifest.shotStatuses.every(code => code === 200), `PWA screenshot statuses: ${manifest.shotStatuses.join(', ')}`);
+    assert(manifest.handlers?.some(handler => handler.accept?.['application/dicom']?.includes('.dcm')), 'manifest must declare DICOM file handler');
+
+    // HelpDialog footer quietly confirms offline availability and shows Install app only when beforeinstallprompt fired.
+    await page.getByTestId('tool-help').click();
+    const offlineLabel = page.locator('.help-offline');
+    await offlineLabel.waitFor();
+    const offlineText = await offlineLabel.textContent();
+    assert(offlineText?.includes(isolated ? 'Available offline' : 'Çevrimdışı kullanılabilir'), `Unexpected offline text: ${offlineText}`);
+    assert.equal(await page.locator('.help-install').count(), 0, 'Install app button must stay hidden before beforeinstallprompt');
+    await page.evaluate(() => {
+      window.__installPromptCount = 0;
+      const event = new Event('beforeinstallprompt', { cancelable: true });
+      Object.assign(event, {
+        prompt: async () => { window.__installPromptCount++; },
+        userChoice: Promise.resolve({ outcome: 'accepted' }),
+      });
+      window.dispatchEvent(event);
+    });
+    const installButton = page.locator('.help-install');
+    await installButton.waitFor();
+    assert.equal((await installButton.textContent())?.trim(), isolated ? 'Install app' : 'Uygulamayı yükle');
+    await installButton.click();
+    await installButton.waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => window.__installPromptCount), 1);
+    await page.getByTestId('help-close').click();
+
+    // Only one app cache, only the active Wasm engine, only the active locale, and no lazy ONNX/3D/other-font/screenshot assets.
+    const cached = await page.evaluate(async () => {
+      const names = (await caches.keys()).filter(name => name.startsWith('veacom-app-'));
+      if (names.length !== 1) return { names, paths: [] };
+      const cache = await caches.open(names[0]);
+      const keys = await cache.keys();
+      return { names, paths: keys.map(req => new URL(req.url).pathname).sort() };
+    });
+    assert.equal(cached.names.length, 1, `Expected 1 veacom-app cache, found ${cached.names.join(', ')}`);
+    assert(cached.paths.includes('/'), 'Root shell must be cached');
+    assert(cached.paths.includes('/manifest.webmanifest'), 'Manifest must be cached');
+    assert(cached.paths.includes('/fonts/InterVariable-latin.woff2'), 'Latin font subset must be cached');
+    assert(!cached.paths.includes('/fonts/InterVariable-other.woff2'), 'Extended font subset must not be precached');
+    assert(!cached.paths.includes('/icons/veacom-install-wide.png'), 'Install preview screenshot must not be precached');
+    assert.equal(cached.paths.filter(p => p.endsWith('.wasm')).length, 1, `Expected exactly 1 cached Wasm engine, found: ${cached.paths.filter(p => p.endsWith('.wasm')).join(', ')}`);
+    assert(!cached.paths.some(p => p.includes('ort-wasm')), 'ONNX Wasm must not be precached');
+    assert(!cached.paths.some(p => /\/VolumeView-/.test(p)), '3D VolumeView must not be precached');
+    assert(cached.paths.some(p => new RegExp(`/assets/${expectedLang}-[^/]+\\.js$`).test(p)), `Active locale (${expectedLang}) must be cached`);
+    assert(!cached.paths.some(p => new RegExp(`/assets/${unusedLang}-[^/]+\\.js$`).test(p)), `Unused locale (${unusedLang}) must not be precached`);
+
+    // Go completely offline and verify reload preserves COOP/COEP, thread count, and bit-exact DICOM decoding.
+    await context.setOffline(true);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => document.documentElement.dataset.engineThreads && window.veacom?.isOfflineReady?.(), null, { timeout: 60_000 });
+    const offlineState = await page.evaluate(() => ({
+      isolated: self.crossOriginIsolated,
+      controlled: Boolean(navigator.serviceWorker.controller),
+      threads: Number(document.documentElement.dataset.engineThreads),
+      expected: self.crossOriginIsolated ? Math.max(1, Math.min(4, Math.floor((navigator.hardwareConcurrency || 2) / 2))) : 1,
+      lang: document.documentElement.lang,
+    }));
+    assert.equal(offlineState.controlled, true, 'Offline reload must be controlled by the Service Worker');
+    assert.equal(offlineState.isolated, isolated, `Offline crossOriginIsolated mismatch: ${offlineState.isolated}`);
+    assert.equal(offlineState.threads, offlineState.expected, `Offline thread count mismatch: ${offlineState.threads} vs ${offlineState.expected}`);
+    assert.equal(offlineState.lang, expectedLang, `Offline document lang mismatch: ${offlineState.lang}`);
+
+    const sliceBytes = studyFiles.map(name => ({ name: path.basename(name), b64: readFileSync(path.join(study, name)).toString('base64') }));
+    const offlineDecode = await page.evaluate(async (rawSlices) => {
+      const decode = (b64) => Uint8Array.from(atob(b64), ch => ch.charCodeAt(0));
+      const files = rawSlices.map(item => new File([decode(item.b64)], item.name));
+      const bridge = window.veacom;
+      const imported = await bridge.importSelected(await bridge.importFiles(files));
+      const [series] = imported.series;
+      const { generation } = await bridge.getCoreState();
+      const frame = await bridge.fetchPixels({ seriesId: series.id, generation, revision: series.catalogRevision, index: 0 });
+      return {
+        series: imported.series.length,
+        dimensions: series.dimensions,
+        frameBytes: Number(frame.headers.get('Content-Length')),
+        sop: frame.headers.get('X-SOP-Instance-UID'),
+      };
+    }, sliceBytes);
+    assert.equal(offlineDecode.series, 1);
+    assert.deepEqual(offlineDecode.dimensions, [columns, rows, slices]);
+    assert.equal(offlineDecode.frameBytes, columns * rows * 2);
+    assert.equal(offlineDecode.sop, '2.25.302617644913925066835652647005517224101.3.1');
+
+    // Verify PWA File Handling API (window.launchQueue) opens a synthetic DICOM file while completely offline.
+    const launchPage = await context.newPage();
+    attachErrorWatch(launchPage);
+    const singleSlice = readFileSync(path.join(study, studyFiles[0])).toString('base64');
+    await launchPage.addInitScript((b64) => {
+      const payload = Uint8Array.from(atob(b64), ch => ch.charCodeAt(0));
+      Object.defineProperty(window, 'launchQueue', {
+        configurable: true,
+        value: {
+          setConsumer(consumer) {
+            consumer({
+              files: [{ kind: 'file', name: 'launched.dcm', getFile: async () => new File([payload], 'launched.dcm') }],
+            });
+          },
+        },
+      });
+    }, singleSlice);
+    await launchPage.goto(url, { waitUntil: 'domcontentloaded' });
+    await launchPage.locator('canvas[data-series-id][data-slice="0"]').first().waitFor({ timeout: 60_000 });
+    const launchedSeries = await launchPage.evaluate(async () => (await window.veacom.listSeries()).series.map(s => [s.patientId, s.dimensions[2]]));
+    assert.deepEqual(launchedSeries, [['SYNTHETIC-SMOKE', 1]]);
+
+    // Verify a background SW update shows the quiet Reload notice without interrupting the open study, swaps cleanly,
+    // and reuses the unchanged content-hashed Wasm binary without re-fetching it over the network.
+    if (isolated) {
+      await context.setOffline(false);
+      await page.close();
+      server.resetWasmRequests();
+      server.setSwRevision(1);
+      await launchPage.evaluate(() => window.veacom.checkForUpdates());
+      const notice = launchPage.locator('[data-testid="notice"][data-code="notice.browserUpdateReady"]');
+      await notice.waitFor({ timeout: 30_000 });
+      assert.equal(await launchPage.locator('canvas[data-series-id]').count(), 1, 'Update notice must not interrupt the open study');
+      const reloaded = launchPage.waitForNavigation({ waitUntil: 'domcontentloaded', timeout: 30_000 });
+      await launchPage.getByTestId('notice-action').click();
+      await reloaded;
+      await launchPage.waitForFunction(() => document.documentElement.dataset.engineThreads && window.veacom?.isOfflineReady?.(), null, { timeout: 60_000 });
+      assert.equal(server.getWasmRequests(), 0, 'JS-only SW update must reuse unchanged Wasm binary from previous cache without network fetch');
+      const updatedCaches = await launchPage.evaluate(async () => (await caches.keys()).filter(name => name.startsWith('veacom-app-')));
+      assert.equal(updatedCaches.length, 1, `Old app cache must be deleted after activation: ${updatedCaches.join(', ')}`);
+      assert(updatedCaches[0].endsWith('-r1'), `Expected updated cache -r1, found ${updatedCaches[0]}`);
+
+      // Verify a failed startup locale load renders a visible recovery screen instead of raw message keys.
+      const brokenContext = await browser.newContext({ locale: 'en-US' });
+      try {
+        const brokenPage = await brokenContext.newPage();
+        await brokenPage.route(/\/assets\/(?:en|tr)-[^/]+\.js$/, route => route.abort());
+        await brokenPage.goto(url, { waitUntil: 'domcontentloaded' });
+        const fatal = brokenPage.locator('main.fatal-error');
+        await fatal.waitFor({ timeout: 30_000 });
+        assert((await fatal.textContent())?.includes('VEAcom could not start'));
+      } finally {
+        await brokenContext.close();
+      }
+    }
+    await launchPage.close();
+    assert.deepEqual(errors, [], `Offline PWA page errors: ${errors.join(' | ')}`);
+    console.log(`${isolated ? 'isolated' : 'not isolated'} offline PWA: cached ${cached.paths.length} files (1 wasm, ${expectedLang} locale), offline decode, launchQueue${isolated ? ', and SW update (0 Wasm fetches)' : ''} passed.`);
+  } finally {
+    server.setSwRevision(0);
+    await context.close();
+  }
+}
+
 const browser = await chromium.launch();
 const failures = [];
 try {
@@ -872,6 +1074,7 @@ try {
         threads: Number(document.documentElement.dataset.engineThreads),
         expected: self.crossOriginIsolated ? Math.max(1, Math.min(4, Math.floor((navigator.hardwareConcurrency || 2) / 2))) : 1,
       }));
+      await checkOfflinePwa(browser, page.url(), isolated, server);
       await checkDropDuringStartup(browser, page.url());
       await checkChooseDuringStartup(browser, page.url(), false);
       if (isolated) await checkChooseDuringStartup(browser, page.url(), true);
@@ -934,4 +1137,4 @@ if (failures.length) {
   console.error(failures.join('\n'));
   process.exit(1);
 }
-console.log('The browser build starts, opens a study and runs the landmark model with and without cross-origin isolation.');
+console.log('The browser build starts, works offline as a PWA, opens a study and runs the landmark model with and without cross-origin isolation.');
