@@ -21,6 +21,8 @@ export const PRESETS: Readonly<Record<PresetName, PresetGrid>>;
 export interface NailSingleCutOracle {
   cutPoint: Vec3 | null;
   cutNormal?: Vec3 | null;
+  globalCora: Vec3 | null;
+  globalCoraOffsetMm: number;
   correctionDeg: number;
   nailDiameterMm: number;
   canalInnerDiameterMm: number;
@@ -119,6 +121,7 @@ export interface LowerLimbManifest {
   generator: string;
   synthetic: true;
   preset: PresetName;
+  uids: { studyUid: string; seriesUid: string; frameOfReferenceUid: string };
   hu: typeof HU;
   grid: PresetGrid;
   legs: Record<'R' | 'L', {
@@ -133,6 +136,7 @@ export interface LowerLimbManifest {
 
 export interface LowerLimbPhantom {
   presetName: PresetName;
+  uids: { studyUid: string; seriesUid: string; frameOfReferenceUid: string; sopPrefix: string };
   grid: PresetGrid;
   legs: Record<'R' | 'L', PhantomLeg>;
   material(p: Vec3): number;

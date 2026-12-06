@@ -15,6 +15,8 @@ export interface SurfaceTopologyAudit {
 export interface ShellDistanceStats {
   count: number;
   p99Mm: number;
+  forwardP99Mm: number;
+  reverseP99Mm: number;
   maxMm: number;
   meanMm: number;
 }
@@ -44,7 +46,7 @@ export interface BenchmarkReport {
 }
 
 export function auditSurfaceTopology(positions: ArrayLike<number>, indices: ArrayLike<number>): SurfaceTopologyAudit;
-export function auditFemurCanalSurface(positions: ArrayLike<number>, leg: PhantomLeg, zMin?: number, zMax?: number): FemurCanalAudit;
+export function auditFemurCanalSurface(positions: ArrayLike<number>, leg: PhantomLeg, zMin?: number, zMax?: number, indices?: ArrayLike<number> | null): FemurCanalAudit;
 export function phantomToVolume(phantom: LowerLimbPhantom): Volume;
 export function buildDiaphysisField(
   phantom: LowerLimbPhantom,
@@ -52,4 +54,4 @@ export function buildDiaphysisField(
   zMax?: number,
   padMm?: number,
 ): { field: Float32Array; shape: [number, number, number]; affine: number[][] };
-export function runSurgical3dBenchmarks(options?: { preset?: PresetName }): Promise<BenchmarkReport>;
+export function runSurgical3dBenchmarks(options?: { preset?: PresetName; jsBaselineMultiplier?: number }): Promise<BenchmarkReport>;

@@ -193,17 +193,23 @@ function buildLeg(side) {
       { point: apex1, angleDeg: halfBend, axis: bendPlaneNormal },
       { point: apex2, angleDeg: halfBend, axis: bendPlaneNormal },
     ];
-    // Closed-form single-cut oracle at global CORA (midpoint of middle segment, L1 / 2 from each apex):
-    // Rotating distal half by -20° aligns u2 with u0 collinearly, leaving a symmetric triangular offset
+    // Closed-form single-cut oracle at the on-bone midpoint M between the two apices (L1 / 2 from each apex):
+    // Rotating the distal half by -20° about M aligns u2 with u0 collinearly, leaving a symmetric triangular offset
     // peak h = (L1 / 2) * sin(10°). The optimal straight nail sits at w = h / 2, so max centerline offset
     // is dMax = h / 2, giving exact cortical breach = dMax + nailRadius - femurInnerR.
+    // The true intersection of the extended proximal (u0) and distal (u2) axes (Paley's global CORA) sits offset
+    // transversely from the middle bone segment by (L1 / 2) * tan(10°) = 8.3755 mm.
     const midpointM = add(apex1, scale(u1, L1 / 2));
+    const globalCoraOffsetMm = (L1 / 2) * Math.tan(halfBend * RAD);
+    const globalCora = add(midpointM, scale(bendDir, -globalCoraOffsetMm));
     const peakOffsetMm = (L1 / 2) * Math.sin(halfBend * RAD);
     const optimalMaxOffsetMm = peakOffsetMm / 2;
     const breachMm = optimalMaxOffsetMm + nailRadius - femurInnerR;
     singleCutOracle = {
       cutPoint: midpointM,
       cutNormal: u1,
+      globalCora,
+      globalCoraOffsetMm,
       correctionDeg: totalBendDeg,
       nailDiameterMm: nailDiameter,
       canalInnerDiameterMm: femurInnerR * 2,
@@ -234,6 +240,8 @@ function buildLeg(side) {
     apices = [];
     singleCutOracle = {
       cutPoint: null,
+      globalCora: null,
+      globalCoraOffsetMm: 0,
       correctionDeg: 0,
       nailDiameterMm: nailDiameter,
       canalInnerDiameterMm: femurInnerR * 2,
@@ -305,9 +313,9 @@ function buildLeg(side) {
   // Tibial tubercle sits anteriorly and laterally from trochlear groove by exact `ttTgMm` along X.
   const tibialTubercle = [trochlearGroove[0] + sideSign * ttTgMm, tibialKnee[1] - 34, tibialKnee[2] - 42];
 
-  // Tibial shaft (hollow cortical cylinder with 12 mm inner canal).
-  const tibCanalTop = add(tibialKnee, scale(tibiaDistalDir, 52));
-  const tibCanalBot = add(ankleCentre, scale(tibiaDistalDir, -38));
+  // Tibial shaft (hollow cortical cylinder with 12 mm inner canal), seamlessly meeting the 40 mm plateau metaphysis.
+  const tibCanalTop = add(tibialKnee, scale(tibiaDistalDir, 38));
+  const tibCanalBot = add(ankleCentre, scale(tibiaDistalDir, -30));
   const tibiaOuterR = 12.0;
   const tibiaInnerR = 6.0;
 
@@ -350,12 +358,18 @@ function buildLeg(side) {
   for (let i = 0; i < canalVertices.length - 1; i++) canalArcLength += dist(canalVertices[i], canalVertices[i + 1]);
   const approxDiaphysisCorticalVolumeMm3 = Math.PI * (femurOuterR ** 2 - femurInnerR ** 2) * canalArcLength;
 
-  // Orthonormal frame of the tibial plateau (for rendering the tilted cortical metaphysis cleanly).
-  const plateauNormal = unit(cross(plateauMedDir, plateauPostDir));
+  // Orthonormal frame of the tibial plateau, oriented strictly superiorly on both Right and Left limbs.
+  let plateauNormal = unit(cross(plateauMedDir, plateauPostDir));
+  if (dot(plateauNormal, tibUp) < 0) plateauNormal = scale(plateauNormal, -1);
   const plateauOrthoMed = unit(cross(plateauPostDir, plateauNormal));
-  // Orthonormal frame of distal femoral condyles.
-  const femCondyleNormal = unit(cross(femJointLatDir, posterior));
+  // Orthonormal frame of distal femoral condyles, oriented strictly superiorly on both limbs.
+  let femCondyleNormal = unit(cross(femJointLatDir, posterior));
+  if (dot(femCondyleNormal, femurMechUp) < 0) femCondyleNormal = scale(femCondyleNormal, -1);
   const femCondylePost = unit(cross(femCondyleNormal, femJointLatDir));
+  // Orthonormal frame of the angled distal tibial plafond (LDTA), oriented strictly superiorly on both limbs.
+  let plafondNormal = unit(cross(plafondLatDir, posterior));
+  if (dot(plafondNormal, tibUp) < 0) plafondNormal = scale(plafondNormal, -1);
+  const plafondPost = unit(cross(plafondNormal, plafondLatDir));
   // Neck orthonormal frame.
   const neckU = unit(cross(neckAxisDir, anterior));
   const neckV = unit(cross(neckAxisDir, neckU));
@@ -377,8 +391,9 @@ function buildLeg(side) {
   const subTrocSeg = makeSegment(neckBase, canalTop);
   const tibSeg = makeSegment(tibCanalTop, tibCanalBot);
   const ankleSeg = makeSegment(tibCanalBot, ankleCentre);
-  const condyleCentre = add(kneeCentre, [0, 4, 24]);
+  const condyleCentre = add(kneeCentre, [0, -2, 24]);
   const plateauBoxCentre = add(tibialKnee, scale(plateauNormal, -20));
+  const plafondBoxCentre = add(ankleCentre, scale(plafondNormal, 16));
 
   const femurOuterRSq = femurOuterR * femurOuterR;
   const femurInnerRSq = femurInnerR * femurInnerR;
@@ -423,11 +438,15 @@ function buildLeg(side) {
       const cx = cdx * femJointLatDir[0] + cdy * femJointLatDir[1] + cdz * femJointLatDir[2];
       const cy = cdx * femCondylePost[0] + cdy * femCondylePost[1] + cdz * femCondylePost[2];
       const cz = cdx * femCondyleNormal[0] + cdy * femCondyleNormal[1] + cdz * femCondyleNormal[2];
-      if (Math.abs(cx) <= condyleHalfSpan && Math.abs(cy) <= 24 && Math.abs(cz) <= 24) {
+      if (Math.abs(cx) <= condyleHalfSpan && Math.abs(cy) <= 28 && Math.abs(cz) <= 24) {
+        // Anterior trochlear sulcus: V-shaped cortical groove whose floor passes strictly through trochlearGroove.
         const grooveDx = Math.abs(x - trochlearGroove[0]);
-        const grooveDepth = y - (kneeCentre[1] - 20);
-        if (grooveDepth < 0 && grooveDx < 10 && grooveDepth < -8 + grooveDx * 0.8) return HU.softTissue;
-        return Math.abs(cx) > condyleHalfSpan - 3 || Math.abs(cy) > 21 || Math.abs(cz) > 21 ? HU.cortex : HU.trabecular;
+        if (grooveDx < 12) {
+          const grooveSurfaceY = trochlearGroove[1] - grooveDx * 0.5;
+          if (y < grooveSurfaceY - 0.25) return HU.softTissue;
+          if (y <= grooveSurfaceY + 4.5) return HU.cortex;
+        }
+        return Math.abs(cx) > condyleHalfSpan - 4.5 || Math.abs(cy) > 23.5 || Math.abs(cz) > 19.5 ? HU.cortex : HU.trabecular;
       }
       if (dSq3(x, y, z, posteriorCondyleMedial) <= 169 || dSq3(x, y, z, posteriorCondyleLateral) <= 169) return HU.cortex;
 
@@ -448,8 +467,16 @@ function buildLeg(side) {
       tibDSq = segDistSq(x, y, z, tibSeg);
       if (tibDSq <= tibiaOuterRSq) return tibDSq < tibiaInnerRSq ? HU.marrow : HU.cortex;
       if (z < ankleCentre[2] + 60) {
+        // Angled distal tibial plafond metaphyseal block whose distal cortical surface lies on the LDTA plane.
+        const adx = x - plafondBoxCentre[0], ady = y - plafondBoxCentre[1], adz = z - plafondBoxCentre[2];
+        const ax = adx * plafondLatDir[0] + ady * plafondLatDir[1] + adz * plafondLatDir[2];
+        const ay = adx * plafondPost[0] + ady * plafondPost[1] + adz * plafondPost[2];
+        const az = adx * plafondNormal[0] + ady * plafondNormal[1] + adz * plafondNormal[2];
+        if (Math.abs(ax) <= 21 && Math.abs(ay) <= 16 && Math.abs(az) <= 16.5) {
+          return Math.abs(ax) > 16.5 || Math.abs(ay) > 11.5 || Math.abs(az) > 12.0 ? HU.cortex : HU.trabecular;
+        }
         const ankleDSq = segDistSq(x, y, z, ankleSeg);
-        if (ankleDSq <= 289) return ankleDSq >= 182.25 ? HU.cortex : HU.trabecular;
+        if (ankleDSq <= 289 && az >= -16.5) return ankleDSq >= 182.25 ? HU.cortex : HU.trabecular;
         if (dSq3(x, y, z, medialMalleolus) <= 90.25 || dSq3(x, y, z, lateralMalleolus) <= 90.25) return HU.cortex;
       }
     }
@@ -503,6 +530,8 @@ function buildLeg(side) {
             ...singleCutOracle,
             cutPoint: singleCutOracle.cutPoint ? roundVec(singleCutOracle.cutPoint, 4) : null,
             cutNormal: singleCutOracle.cutNormal ? roundVec(singleCutOracle.cutNormal, 6) : null,
+            globalCora: singleCutOracle.globalCora ? roundVec(singleCutOracle.globalCora, 4) : null,
+            globalCoraOffsetMm: round(singleCutOracle.globalCoraOffsetMm, 5),
             peakCenterlineOffsetMm: singleCutOracle.peakCenterlineOffsetMm !== undefined ? round(singleCutOracle.peakCenterlineOffsetMm, 5) : undefined,
             optimalNailOffsetMm: singleCutOracle.optimalNailOffsetMm !== undefined ? round(singleCutOracle.optimalNailOffsetMm, 5) : undefined,
             minClearanceMm: round(singleCutOracle.minClearanceMm, 5),
@@ -648,10 +677,21 @@ export function lowerLimbPhantom(presetName = 'standard') {
     return data;
   };
 
+  const root = '2.25.302617644913925066835652647005517224101.51';
+  const presetCode = ({ fast: 1, standard: 2, 'roi-right': 3, full: 4 })[presetName]
+    ?? (10 + (createHash('sha256').update(presetName).digest().readUInt16BE(0) % 900));
+  const uids = {
+    studyUid: `${root}.1`,
+    seriesUid: `${root}.2.${presetCode}`,
+    frameOfReferenceUid: `${root}.5`,
+    sopPrefix: `${root}.3.${presetCode}`,
+  };
+
   const manifest = {
     generator: 'veacom-lowerlimb-ct-v1',
     synthetic: true,
     preset: presetName,
+    uids: { studyUid: uids.studyUid, seriesUid: uids.seriesUid, frameOfReferenceUid: uids.frameOfReferenceUid },
     hu: HU,
     grid: { origin, spacing: spacing.map(s => round(s, 6)), dimensions, supersample },
     legs: {
@@ -660,7 +700,7 @@ export function lowerLimbPhantom(presetName = 'standard') {
     },
   };
 
-  return { presetName, grid: preset, legs, material, sampleVoxel, buildVolume, manifest };
+  return { presetName, uids, grid: preset, legs, material, sampleVoxel, buildVolume, manifest };
 }
 
 /** Write the synthetic lower-limb CT DICOM study (`S01/IM*.dcm`) and `manifest.json` into a fresh directory. */
@@ -680,7 +720,7 @@ export async function writeLowerLimbStudy(destination, presetName = 'standard') 
 
   for (let k = 0; k < nz; k++) {
     const z = origin[2] + k * spacing[2];
-    const uid = `${root}.3.${k + 1}`;
+    const uid = `${phantom.uids.sopPrefix}.${k + 1}`;
     const pixels = Buffer.alloc(nx * ny * 2);
     const sliceLegs = activeLegs.filter(leg => z >= leg.bounds.min[2] - spacing[2] && z <= leg.bounds.max[2] + spacing[2]);
     for (let j = 0; j < ny; j++) {
@@ -704,10 +744,10 @@ export async function writeLowerLimbStudy(destination, presetName = 'standard') 
         [0x0008, 0x103e, 'LO', `Synthetic lower limb CT ${presetName}`],
         [0x0010, 0x0010, 'PN', 'SYNTHETIC^LOWERLIMB3D'], [0x0010, 0x0020, 'LO', 'SYNTHETIC-LOWERLIMB3D'],
         [0x0018, 0x0015, 'CS', 'LOWEREXTREMITY'], [0x0018, 0x0050, 'DS', spacing[2]],
-        [0x0020, 0x000d, 'UI', `${root}.1`], [0x0020, 0x000e, 'UI', `${root}.2`],
+        [0x0020, 0x000d, 'UI', phantom.uids.studyUid], [0x0020, 0x000e, 'UI', phantom.uids.seriesUid],
         [0x0020, 0x0011, 'IS', 1], [0x0020, 0x0013, 'IS', k + 1],
         [0x0020, 0x0032, 'DS', [origin[0], origin[1], round(z, 6)]],
-        [0x0020, 0x0037, 'DS', [1, 0, 0, 0, 1, 0]], [0x0020, 0x0052, 'UI', `${root}.5`],
+        [0x0020, 0x0037, 'DS', [1, 0, 0, 0, 1, 0]], [0x0020, 0x0052, 'UI', phantom.uids.frameOfReferenceUid],
         [0x0028, 0x0002, 'US', 1], [0x0028, 0x0004, 'CS', 'MONOCHROME2'],
         [0x0028, 0x0010, 'US', ny], [0x0028, 0x0011, 'US', nx],
         [0x0028, 0x0030, 'DS', [round(spacing[1], 6), round(spacing[0], 6)]],

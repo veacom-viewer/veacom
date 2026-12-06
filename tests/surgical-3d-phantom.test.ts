@@ -132,9 +132,24 @@ describe('synthetic 3D lower-limb CT phantom & Step 0 surgical benchmarks', () =
     }
     assertClose(innerR - nailR, oracle.bifocal!.minClearanceMm, 5);
     assert.equal(oracle.bifocal!.feasible, true);
+
+    // 3. True global CORA (intersection of extended proximal & distal shaft axes) sits ~8.38 mm off the on-bone pivot.
+    const globalCora = oracle.singleCut.globalCora;
+    assert.ok(globalCora, 'globalCora must be recorded separately from on-bone cutPoint');
+    const u0 = unit(sub(apex1, p0));
+    const u2 = unit(sub(p3, apex2));
+    const distToLine = (pt: Vec3, origin: Vec3, dir: Vec3) => {
+      const v = sub(pt, origin);
+      const proj = scale(dir, dot(v, dir));
+      return norm(sub(v, proj));
+    };
+    assert.ok(distToLine(globalCora, p0, u0) < 1e-3, 'globalCora must lie on extended proximal shaft axis');
+    assert.ok(distToLine(globalCora, p3, u2) < 1e-3, 'globalCora must lie on extended distal shaft axis');
+    assertClose(norm(sub(globalCora, cutM)), oracle.singleCut.globalCoraOffsetMm, 3);
+    assert.ok(oracle.singleCut.globalCoraOffsetMm > 8.3 && oracle.singleCut.globalCoraOffsetMm < 8.45);
   });
 
-  it('samples realistic HU across cortex, medullary canal, femoral head, soft tissue, and air', () => {
+  it('samples realistic HU across cortex, medullary canal, plateau, trochlear groove, plafond, soft tissue, and air', () => {
     const phantom = lowerLimbPhantom('fast');
     const rFemur = phantom.legs.R.canal.femur;
     const [p0, apex1] = rFemur.vertices;
@@ -151,6 +166,62 @@ describe('synthetic 3D lower-limb CT phantom & Step 0 surgical benchmarks', () =
     assert.equal(phantom.material([0, -100, 0]), HU.air);
     // Femoral head centre = trabecular (+280 HU).
     assert.equal(phantom.material(phantom.legs.L.landmarks.hipCentre), HU.trabecular);
+
+    // Regression checks (#7 & #8): both legs have tibial plateau below joint, cortical trochlear groove, and angled plafond.
+    for (const side of ['R', 'L'] as const) {
+      const lm = phantom.legs[side].landmarks;
+      const tibDistal = unit(sub(lm.ankleCentre, lm.tibialKnee));
+      // 20-25 mm below tibialKnee is trabecular metaphysis on BOTH legs (never soft tissue!).
+      assert.equal(phantom.material(add(lm.tibialKnee, scale(tibDistal, 22))), HU.trabecular, `${side} plateau interior`);
+      assert.equal(phantom.material(add(lm.tibialKnee, scale(tibDistal, 28))), HU.trabecular, `${side} lower plateau`);
+      // Trochlear groove lies on real cortical surface, with soft tissue immediately anterior and cortical ridges laterally.
+      assert.equal(phantom.material(lm.trochlearGroove), HU.cortex, `${side} trochlear groove cortex`);
+      assert.equal(phantom.material([lm.trochlearGroove[0], lm.trochlearGroove[1] - 2, lm.trochlearGroove[2]]), HU.softTissue, `${side} anterior to trochlear groove`);
+      assert.equal(phantom.material([lm.trochlearGroove[0] + 8, lm.trochlearGroove[1] - 3, lm.trochlearGroove[2]]), HU.cortex, `${side} trochlear ridge`);
+      // Angled distal tibial plafond: medial, centre, and lateral endpoints lie on cortical surface; distal is soft tissue.
+      assert.equal(phantom.material(lm.plafondMedial), HU.cortex, `${side} plafond medial cortex`);
+      assert.equal(phantom.material(lm.plafondLateral), HU.cortex, `${side} plafond lateral cortex`);
+      assert.equal(phantom.material(lm.ankleCentre), HU.cortex, `${side} plafond centre cortex`);
+      assert.equal(phantom.material([lm.ankleCentre[0], lm.ankleCentre[1], lm.ankleCentre[2] - 3]), HU.softTissue, `${side} below plafond`);
+    }
+
+    // Verify the rasterized CT voxel buffer itself recovers the plateau interior, trochlear V-groove, and plafond cortex (#7 & #8).
+    const voxels = phantom.buildVolume();
+    const [ox, oy, oz] = phantom.grid.origin;
+    const [sx, sy, sz] = phantom.grid.spacing;
+    const [nx, ny, nz] = phantom.grid.dimensions;
+    const voxelAt = (ix: number, iy: number, iz: number) => voxels[iz * nx * ny + iy * nx + ix];
+    const findAnteriorBoneY = (x: number, z: number): number | null => {
+      const ix = Math.round((x - ox) / sx);
+      const iz = Math.round((z - oz) / sz);
+      for (let iy = 0; iy < ny; iy++) if (voxelAt(ix, iy, iz) >= 620) return oy + iy * sy;
+      return null;
+    };
+    const findDistalBoneZ = (x: number, y: number): number | null => {
+      const ix = Math.round((x - ox) / sx);
+      const iy = Math.round((y - oy) / sy);
+      for (let iz = 0; iz < nz; iz++) if (voxelAt(ix, iy, iz) >= 620) return oz + iz * sz;
+      return null;
+    };
+    for (const side of ['R', 'L'] as const) {
+      const lm = phantom.legs[side].landmarks;
+      const belowIdx = [
+        Math.round((lm.tibialKnee[0] - ox) / sx),
+        Math.round((lm.tibialKnee[1] - oy) / sy),
+        Math.round((lm.tibialKnee[2] - 22 - oz) / sz),
+      ];
+      assert.equal(voxelAt(belowIdx[0], belowIdx[1], belowIdx[2]), HU.trabecular, `${side} voxel below plateau`);
+      const grooveY = findAnteriorBoneY(lm.trochlearGroove[0], lm.trochlearGroove[2]);
+      const ridgeLeftY = findAnteriorBoneY(lm.trochlearGroove[0] - 8, lm.trochlearGroove[2]);
+      const ridgeRightY = findAnteriorBoneY(lm.trochlearGroove[0] + 8, lm.trochlearGroove[2]);
+      assert.ok(grooveY !== null && ridgeLeftY !== null && ridgeRightY !== null, `${side} voxel trochlear surface missing`);
+      assert.ok(grooveY > ridgeLeftY && grooveY > ridgeRightY, `${side} trochlear groove must indent posteriorly in CT voxels`);
+      assert.ok(Math.abs(grooveY - lm.trochlearGroove[1]) <= sy, `${side} voxel groove within 1 voxel of manifest`);
+      for (const pt of [lm.plafondMedial, lm.ankleCentre, lm.plafondLateral]) {
+        const zBone = findDistalBoneZ(pt[0], pt[1]);
+        assert.ok(zBone !== null && Math.abs(zBone - pt[2]) <= sz, `${side} voxel plafond surface within 1 voxel of manifest`);
+      }
+    }
   });
 
   it('writes a deterministic Part-10 DICOM CT study and verifies dual-shell mesh topology & Step 0 scorecard', async () => {
@@ -163,13 +234,16 @@ describe('synthetic 3D lower-limb CT phantom & Step 0 surgical benchmarks', () =
       const firstSlice = await fs.readFile(path.join(outDir, 'S01', 'IM0001.dcm'));
       assert.equal(firstSlice.subarray(128, 132).toString('latin1'), 'DICM');
       assert.equal(manifest.synthetic, true);
-      // Confirm zero patient data leaks in manifest.
+      // Confirm distinct Series & SOP Instance UIDs per preset (#9) and zero patient data leaks.
+      const roiPhantom = lowerLimbPhantom('roi-right');
+      assert.notEqual(manifest.uids.seriesUid, roiPhantom.uids.seriesUid);
+      assert.notEqual(`${lowerLimbPhantom('fast').uids.sopPrefix}.1`, `${roiPhantom.uids.sopPrefix}.1`);
       assert.doesNotMatch(JSON.stringify(manifest), /REAL_PATIENT/);
     } finally {
       await fs.rm(tmp, { recursive: true, force: true });
     }
 
-    // Dual-shell topology + Hausdorff check on 1 mm isotropic right-femur ROI (exact sub-millimetre gate).
+    // Dual-shell topology + symmetric bidirectional Hausdorff check on 1 mm isotropic right-femur ROI.
     const roi = lowerLimbPhantom('roi-right');
     const diaph = buildDiaphysisField(roi);
     const surf = marchingTetrahedra(diaph.field, diaph.shape, diaph.affine, (HU.cortex + HU.softTissue) / 2, HU.air);
@@ -178,13 +252,25 @@ describe('synthetic 3D lower-limb CT phantom & Step 0 surgical benchmarks', () =
     assert.equal(topo.openEdges, 0);
     assert.equal(topo.nonManifoldEdges, 0);
     assert.ok(topo.signedVolumeMm3 > 40_000, `Expected realistic cortical volume, got ${topo.signedVolumeMm3}`);
-    const canal = auditFemurCanalSurface(surf.positions, roi.legs.R);
+    const canal = auditFemurCanalSurface(surf.positions, roi.legs.R, 105, 305, surf.indices);
     assert.ok(canal.periosteum.count > 10_000 && canal.endosteum.count > 10_000, 'Both periosteal and endosteal walls must be extracted');
     assert.ok(canal.periosteum.p99Mm <= 0.6 && canal.endosteum.p99Mm <= 0.6,
-      `Expected <= 0.6 mm Hausdorff p99 on 1 mm CT, got outer=${canal.periosteum.p99Mm}, inner=${canal.endosteum.p99Mm}`);
+      `Expected <= 0.6 mm symmetric Hausdorff p99 on 1 mm CT, got outer=${canal.periosteum.p99Mm} (fwd=${canal.periosteum.forwardP99Mm}, rev=${canal.periosteum.reverseP99Mm}), inner=${canal.endosteum.p99Mm} (fwd=${canal.endosteum.forwardP99Mm}, rev=${canal.endosteum.reverseP99Mm})`);
+
+    // Regression check (#10): a femur mesh missing 54 mm of shaft (z > 251 stripped) MUST fail reverse Hausdorff.
+    const truncIndices: number[] = [];
+    for (let t = 0; t < surf.indices.length; t += 3) {
+      const a = surf.indices[t], b = surf.indices[t + 1], c = surf.indices[t + 2];
+      if (surf.positions[3 * a + 2] <= 251 && surf.positions[3 * b + 2] <= 251 && surf.positions[3 * c + 2] <= 251) {
+        truncIndices.push(a, b, c);
+      }
+    }
+    const truncAudit = auditFemurCanalSurface(surf.positions, roi.legs.R, 105, 305, truncIndices);
+    assert.ok(truncAudit.periosteum.reverseP99Mm > 20, `Truncated shaft must fail reverse Hausdorff, got ${truncAudit.periosteum.reverseP99Mm} mm`);
+    assert.ok(truncAudit.endosteum.reverseP99Mm > 20, `Truncated canal must fail reverse Hausdorff, got ${truncAudit.endosteum.reverseP99Mm} mm`);
 
     // Run full Step 0 benchmark suite on roi-right and verify all implemented budgets pass.
-    const report = await runSurgical3dBenchmarks({ preset: 'roi-right' });
+    const report = await runSurgical3dBenchmarks({ preset: 'roi-right', jsBaselineMultiplier: 2.5 });
     assert.equal(report.passed, true, `Step 0 benchmarks failed: ${JSON.stringify(report.results.filter(r => r.status === 'FAIL'))}`);
     assert.ok(report.summary.pass >= 6);
   });

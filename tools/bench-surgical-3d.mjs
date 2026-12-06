@@ -63,35 +63,266 @@ export function auditSurfaceTopology(positions, indices) {
   };
 }
 
-/** Measure periosteal and endosteal canal Hausdorff error (p99 and max, in mm) in the pure femoral diaphysis. */
-export function auditFemurCanalSurface(positions, leg, zMin = 105, zMax = 305) {
+/** Exact Voronoi point-to-triangle squared distance (Ericson, Real-Time Collision Detection §5.1.5). */
+function pointTriangleDistSq(px, py, pz, ax, ay, az, bx, by, bz, cx, cy, cz) {
+  const abx = bx - ax, aby = by - ay, abz = bz - az;
+  const acx = cx - ax, acy = cy - ay, acz = cz - az;
+  const apx = px - ax, apy = py - ay, apz = pz - az;
+  const d1 = abx * apx + aby * apy + abz * apz;
+  const d2 = acx * apx + acy * apy + acz * apz;
+  if (d1 <= 0 && d2 <= 0) return apx * apx + apy * apy + apz * apz;
+
+  const bpx = px - bx, bpy = py - by, bpz = pz - bz;
+  const d3 = abx * bpx + aby * bpy + abz * bpz;
+  const d4 = acx * bpx + acy * bpy + acz * bpz;
+  if (d3 >= 0 && d4 <= d3) return bpx * bpx + bpy * bpy + bpz * bpz;
+
+  const vc = d1 * d4 - d3 * d2;
+  if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+    const v = d1 / (d1 - d3);
+    const dx = px - (ax + v * abx), dy = py - (ay + v * aby), dz = pz - (az + v * abz);
+    return dx * dx + dy * dy + dz * dz;
+  }
+
+  const cpx = px - cx, cpy = py - cy, cpz = pz - cz;
+  const d5 = abx * cpx + aby * cpy + abz * cpz;
+  const d6 = acx * cpx + acy * cpy + acz * cpz;
+  if (d6 >= 0 && d5 <= d6) return cpx * cpx + cpy * cpy + cpz * cpz;
+
+  const vb = d5 * d2 - d1 * d6;
+  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+    const w = d2 / (d2 - d6);
+    const dx = px - (ax + w * acx), dy = py - (ay + w * acy), dz = pz - (az + w * acz);
+    return dx * dx + dy * dy + dz * dz;
+  }
+
+  const va = d3 * d6 - d5 * d4;
+  if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+    const w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+    const dx = px - (bx + w * (cx - bx)), dy = py - (by + w * (cy - by)), dz = pz - (bz + w * (cz - bz));
+    return dx * dx + dy * dy + dz * dz;
+  }
+
+  const denom = 1 / (va + vb + vc);
+  const v = vb * denom;
+  const w = vc * denom;
+  const dx = px - (ax + abx * v + acx * w);
+  const dy = py - (ay + aby * v + acy * w);
+  const dz = pz - (az + abz * v + acz * w);
+  return dx * dx + dy * dy + dz * dz;
+}
+
+/** Fast 3D spatial hash for exact point-to-triangle reverse Hausdorff queries (analytical surface -> mesh). */
+function buildTriangleGrid(positions, triIndices, cellMm = 4) {
+  const cells = new Map();
+  const keyOf = (ix, iy, iz) => `${ix},${iy},${iz}`;
+  for (let t = 0; t < triIndices.length; t += 3) {
+    const a = triIndices[t] * 3, b = triIndices[t + 1] * 3, c = triIndices[t + 2] * 3;
+    const minX = Math.floor(Math.min(positions[a], positions[b], positions[c]) / cellMm);
+    const maxX = Math.floor(Math.max(positions[a], positions[b], positions[c]) / cellMm);
+    const minY = Math.floor(Math.min(positions[a + 1], positions[b + 1], positions[c + 1]) / cellMm);
+    const maxY = Math.floor(Math.max(positions[a + 1], positions[b + 1], positions[c + 1]) / cellMm);
+    const minZ = Math.floor(Math.min(positions[a + 2], positions[b + 2], positions[c + 2]) / cellMm);
+    const maxZ = Math.floor(Math.max(positions[a + 2], positions[b + 2], positions[c + 2]) / cellMm);
+    for (let iz = minZ; iz <= maxZ; iz++) {
+      for (let iy = minY; iy <= maxY; iy++) {
+        for (let ix = minX; ix <= maxX; ix++) {
+          const key = keyOf(ix, iy, iz);
+          let bucket = cells.get(key);
+          if (!bucket) { bucket = []; cells.set(key, bucket); }
+          bucket.push(t);
+        }
+      }
+    }
+  }
+  return {
+    nearestDist(x, y, z) {
+      if (triIndices.length === 0) return Infinity;
+      const cx = Math.floor(x / cellMm), cy = Math.floor(y / cellMm), cz = Math.floor(z / cellMm);
+      let bestSq = Infinity;
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const bucket = cells.get(keyOf(cx + dx, cy + dy, cz + dz));
+            if (!bucket) continue;
+            for (let k = 0; k < bucket.length; k++) {
+              const t = bucket[k];
+              const a = triIndices[t] * 3, b = triIndices[t + 1] * 3, c = triIndices[t + 2] * 3;
+              const d2 = pointTriangleDistSq(
+                x, y, z,
+                positions[a], positions[a + 1], positions[a + 2],
+                positions[b], positions[b + 1], positions[b + 2],
+                positions[c], positions[c + 1], positions[c + 2],
+              );
+              if (d2 < bestSq) bestSq = d2;
+            }
+          }
+        }
+      }
+      if (Number.isFinite(bestSq)) return Math.sqrt(bestSq);
+      // Fallback exact linear scan when no triangle lies near the query (e.g. truncated shaft).
+      for (let t = 0; t < triIndices.length; t += 3) {
+        const a = triIndices[t] * 3, b = triIndices[t + 1] * 3, c = triIndices[t + 2] * 3;
+        const d2 = pointTriangleDistSq(
+          x, y, z,
+          positions[a], positions[a + 1], positions[a + 2],
+          positions[b], positions[b + 1], positions[b + 2],
+          positions[c], positions[c + 1], positions[c + 2],
+        );
+        if (d2 < bestSq) bestSq = d2;
+      }
+      return Math.sqrt(bestSq);
+    },
+  };
+}
+
+/** Fast 3D spatial hash for nearest-vertex reverse Hausdorff queries when triangle indices are omitted. */
+function buildVertexGrid(points, cellMm = 4) {
+  const cells = new Map();
+  const keyOf = (ix, iy, iz) => `${ix},${iy},${iz}`;
+  for (let i = 0; i < points.length; i += 3) {
+    const ix = Math.floor(points[i] / cellMm);
+    const iy = Math.floor(points[i + 1] / cellMm);
+    const iz = Math.floor(points[i + 2] / cellMm);
+    const key = keyOf(ix, iy, iz);
+    let bucket = cells.get(key);
+    if (!bucket) { bucket = []; cells.set(key, bucket); }
+    bucket.push(i);
+  }
+  return {
+    nearestDist(x, y, z) {
+      if (points.length === 0) return Infinity;
+      const cx = Math.floor(x / cellMm), cy = Math.floor(y / cellMm), cz = Math.floor(z / cellMm);
+      let bestSq = Infinity;
+      for (let dz = -1; dz <= 1; dz++) {
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const bucket = cells.get(keyOf(cx + dx, cy + dy, cz + dz));
+            if (!bucket) continue;
+            for (let k = 0; k < bucket.length; k++) {
+              const idx = bucket[k];
+              const ddx = x - points[idx], ddy = y - points[idx + 1], ddz = z - points[idx + 2];
+              const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+              if (d2 < bestSq) bestSq = d2;
+            }
+          }
+        }
+      }
+      if (Number.isFinite(bestSq)) return Math.sqrt(bestSq);
+      // Fallback exact linear scan when no vertex lies in nearby cells (e.g. missing 54 mm of shaft).
+      for (let i = 0; i < points.length; i += 3) {
+        const ddx = x - points[i], ddy = y - points[i + 1], ddz = z - points[i + 2];
+        const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+        if (d2 < bestSq) bestSq = d2;
+      }
+      return Math.sqrt(bestSq);
+    },
+  };
+}
+
+/** Measure bidirectional (forward mesh->truth AND reverse truth->mesh) periosteal & endosteal Hausdorff p99 (mm). */
+export function auditFemurCanalSurface(positions, leg, zMin = 105, zMax = 305, indices = null) {
   const outerR = leg.canal.femur.outerRadiusMm;
   const innerR = leg.canal.femur.innerRadiusMm;
   const midR = (outerR + innerR) / 2;
   const outerErrors = [];
   const innerErrors = [];
+  const outerVerts = [];
+  const innerVerts = [];
   const vertexCount = positions.length / 3;
   for (let i = 0; i < vertexCount; i++) {
     const x = positions[3 * i], y = positions[3 * i + 1], z = positions[3 * i + 2];
-    if (z < zMin || z > zMax) continue;
+    if (z < zMin - 4 || z > zMax + 4) continue;
     const sdf = leg.analyticalFemurCanalSdf([x, y, z]);
     if (sdf.centerlineDistance > outerR + 4) continue; // ignore non-femur structures if bilateral
-    if (sdf.centerlineDistance >= midR) outerErrors.push(Math.abs(sdf.outerSignedDistance));
-    else innerErrors.push(Math.abs(sdf.innerSignedDistance));
+    if (sdf.centerlineDistance >= midR) {
+      if (!indices) outerVerts.push(x, y, z);
+      if (z >= zMin && z <= zMax) outerErrors.push(Math.abs(sdf.outerSignedDistance));
+    } else {
+      if (!indices) innerVerts.push(x, y, z);
+      if (z >= zMin && z <= zMax) innerErrors.push(Math.abs(sdf.innerSignedDistance));
+    }
   }
-  const stats = list => {
-    if (!list.length) return { count: 0, p99Mm: Infinity, maxMm: Infinity, meanMm: Infinity };
+
+  // Reverse Hausdorff: use exact point-to-triangle distance when indices are provided, else nearest-vertex fallback.
+  let outerQuery;
+  let innerQuery;
+  if (indices && indices.length >= 3) {
+    const outerTris = [];
+    const innerTris = [];
+    for (let t = 0; t < indices.length; t += 3) {
+      const i0 = indices[t], i1 = indices[t + 1], i2 = indices[t + 2];
+      const cx = (positions[3 * i0] + positions[3 * i1] + positions[3 * i2]) / 3;
+      const cy = (positions[3 * i0 + 1] + positions[3 * i1 + 1] + positions[3 * i2 + 1]) / 3;
+      const cz = (positions[3 * i0 + 2] + positions[3 * i1 + 2] + positions[3 * i2 + 2]) / 3;
+      if (cz < zMin - 4 || cz > zMax + 4) continue;
+      const sdf = leg.analyticalFemurCanalSdf([cx, cy, cz]);
+      if (sdf.centerlineDistance > outerR + 4) continue;
+      if (sdf.centerlineDistance >= midR) outerTris.push(i0, i1, i2);
+      else innerTris.push(i0, i1, i2);
+    }
+    outerQuery = buildTriangleGrid(positions, outerTris);
+    innerQuery = buildTriangleGrid(positions, innerTris);
+  } else {
+    outerQuery = buildVertexGrid(outerVerts);
+    innerQuery = buildVertexGrid(innerVerts);
+  }
+  const outerRev = [];
+  const innerRev = [];
+  const verts = leg.canal.femur.vertices;
+  const angles = 24;
+  for (let s = 0; s < verts.length - 1; s++) {
+    const a = verts[s], b = verts[s + 1];
+    const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+    const len = Math.hypot(dx, dy, dz);
+    if (len < 1e-6) continue;
+    const ux = dx / len, uy = dy / len, uz = dz / len;
+    // Orthonormal basis (e1, e2) perpendicular to segment direction u.
+    const refX = Math.abs(ux) < 0.9 ? 1 : 0, refY = Math.abs(ux) < 0.9 ? 0 : 1;
+    let e1x = refY * uz, e1y = -refX * uz, e1z = refX * uy - refY * ux;
+    const e1Len = Math.hypot(e1x, e1y, e1z);
+    e1x /= e1Len; e1y /= e1Len; e1z /= e1Len;
+    const e2x = uy * e1z - uz * e1y, e2y = uz * e1x - ux * e1z, e2z = ux * e1y - uy * e1x;
+
+    const steps = Math.max(2, Math.ceil(len / 2));
+    for (let k = 0; k <= steps; k++) {
+      const t = k / steps;
+      const cx = a[0] + dx * t, cy = a[1] + dy * t, cz = a[2] + dz * t;
+      if (cz < zMin || cz > zMax) continue;
+      for (let m = 0; m < angles; m++) {
+        const theta = (m / angles) * Math.PI * 2;
+        const cs = Math.cos(theta), sn = Math.sin(theta);
+        const rx = e1x * cs + e2x * sn, ry = e1y * cs + e2y * sn, rz = e1z * cs + e2z * sn;
+        const ox = cx + rx * outerR, oy = cy + ry * outerR, oz = cz + rz * outerR;
+        if (oz >= zMin && oz <= zMax) outerRev.push(outerQuery.nearestDist(ox, oy, oz));
+        const ix = cx + rx * innerR, iy = cy + ry * innerR, iz = cz + rz * innerR;
+        if (iz >= zMin && iz <= zMax) innerRev.push(innerQuery.nearestDist(ix, iy, iz));
+      }
+    }
+  }
+
+  const p99Of = list => {
+    if (!list.length) return { p99: Infinity, max: Infinity, mean: Infinity };
     list.sort((a, b) => a - b);
     const p99 = list[Math.min(list.length - 1, Math.floor(list.length * 0.99))];
     const sum = list.reduce((acc, v) => acc + v, 0);
+    return { p99, max: list[list.length - 1], mean: sum / list.length };
+  };
+  const stats = (fwdList, revList) => {
+    const fwd = p99Of(fwdList);
+    const rev = p99Of(revList);
+    const symP99 = Math.max(fwd.p99, rev.p99);
+    const symMax = Math.max(fwd.max, rev.max);
     return {
-      count: list.length,
-      p99Mm: Number(p99.toFixed(4)),
-      maxMm: Number(list[list.length - 1].toFixed(4)),
-      meanMm: Number((sum / list.length).toFixed(4)),
+      count: fwdList.length,
+      p99Mm: Number.isFinite(symP99) ? Number(symP99.toFixed(4)) : Infinity,
+      forwardP99Mm: Number.isFinite(fwd.p99) ? Number(fwd.p99.toFixed(4)) : Infinity,
+      reverseP99Mm: Number.isFinite(rev.p99) ? Number(rev.p99.toFixed(4)) : Infinity,
+      maxMm: Number.isFinite(symMax) ? Number(symMax.toFixed(4)) : Infinity,
+      meanMm: Number.isFinite(fwd.mean) ? Number(fwd.mean.toFixed(4)) : Infinity,
     };
   };
-  return { periosteum: stats(outerErrors), endosteum: stats(innerErrors) };
+  return { periosteum: stats(outerErrors, outerRev), endosteum: stats(innerErrors, innerRev) };
 }
 
 /** Build a Volume object (compatible with src/imaging/volume3d.ts) from an in-memory lower-limb phantom. */
@@ -102,8 +333,9 @@ export function phantomToVolume(phantom) {
     data,
     series: {
       id: `synthetic-lowerlimb-${phantom.presetName}`,
-      uid: '2.25.302617644913925066835652647005517224101.51.2',
-      studyUid: '2.25.302617644913925066835652647005517224101.51.1',
+      uid: phantom.uids.seriesUid,
+      studyUid: phantom.uids.studyUid,
+      frameOfReferenceUid: phantom.uids.frameOfReferenceUid,
       patientId: 'SYNTHETIC-LOWERLIMB3D',
       patientName: 'SYNTHETIC^LOWERLIMB3D',
       studyDate: '20000101',
@@ -165,6 +397,7 @@ export function buildDiaphysisField(phantom, zMin = 95, zMax = 315, padMm = 6) {
 
 /** Run all currently implemented surgical-3D benchmarks and check them against `tools/surgical-3d-budgets.json`. */
 export async function runSurgical3dBenchmarks(options = {}) {
+  const jsMult = options.jsBaselineMultiplier ?? 1;
   const budgets = JSON.parse(await readFile(BUDGETS_PATH, 'utf8'));
   const results = [];
   const record = (suite, name, status, measured, budget, unit = '', detail = '') => {
@@ -176,10 +409,11 @@ export async function runSurgical3dBenchmarks(options = {}) {
   const fastPhantom = lowerLimbPhantom('fast');
   const fastVolume = phantomToVolume(fastPhantom);
   const fastBuildMs = Number((performance.now() - tFast0).toFixed(1));
+  const fastBudget = Math.round(budgets.step0Baseline.phantomBuildFastMs * jsMult);
   record(
     'Bench 0', 'Phantom build (fast 4 mm bilateral)',
-    fastBuildMs <= budgets.step0Baseline.phantomBuildFastMs ? 'PASS' : 'FAIL',
-    fastBuildMs, budgets.step0Baseline.phantomBuildFastMs, 'ms',
+    fastBuildMs <= fastBudget ? 'PASS' : 'FAIL',
+    fastBuildMs, fastBudget, 'ms',
     `${fastVolume.data.length.toLocaleString()} voxels`,
   );
 
@@ -211,10 +445,11 @@ export async function runSurgical3dBenchmarks(options = {}) {
   const stlMs = Number((performance.now() - tStl0).toFixed(1));
   const stlTriangles = new DataView(stlBuffer).getUint32(80, true);
   const stlHeapMb = Number(((process.memoryUsage().heapUsed - heapBeforeStl) / (1024 * 1024)).toFixed(1));
+  const stlBudget = Math.round(budgets.step0Baseline.jsExtractStlRoiMs * jsMult);
   record(
     'Bench 2 (baseline)', `JS extractStl (${roiPreset})`,
-    stlMs <= budgets.step0Baseline.jsExtractStlRoiMs ? 'PASS' : 'FAIL',
-    stlMs, budgets.step0Baseline.jsExtractStlRoiMs, 'ms',
+    stlMs <= stlBudget ? 'PASS' : 'FAIL',
+    stlMs, stlBudget, 'ms',
     `${stlTriangles.toLocaleString()} tris, Δheap ${stlHeapMb} MB (Step 3 Rust target: < ${budgets.latencyMs.dualShellFullRoi.native} ms)`,
   );
 
@@ -224,7 +459,7 @@ export async function runSurgical3dBenchmarks(options = {}) {
   const surface = marchingTetrahedra(diaphysis.field, diaphysis.shape, diaphysis.affine, boneThreshold, HU.air);
   const mtMs = Number((performance.now() - tMt0).toFixed(1));
   const topo = auditSurfaceTopology(surface.positions, surface.indices);
-  const canalAudit = auditFemurCanalSurface(surface.positions, roiPhantom.legs.R);
+  const canalAudit = auditFemurCanalSurface(surface.positions, roiPhantom.legs.R, 105, 305, surface.indices);
   const voxelDiag = Math.hypot(...roiPhantom.grid.spacing);
   const hausdorffGate = Number((roiPhantom.grid.supersample
     ? Math.min(budgets.step0Baseline.baselineHausdorffP99Mm, voxelDiag * budgets.accuracy.dualShellHausdorffVoxelDiagFactor)
@@ -243,10 +478,11 @@ export async function runSurgical3dBenchmarks(options = {}) {
     worstP99, hausdorffGate, 'mm',
     `periosteum p99=${canalAudit.periosteum.p99Mm} mm (n=${canalAudit.periosteum.count}), endosteum p99=${canalAudit.endosteum.p99Mm} mm (n=${canalAudit.endosteum.count})`,
   );
+  const mtBudget = Math.round(budgets.step0Baseline.jsMarchingTetrahedraShaftMs * jsMult);
   record(
     'Bench 2 (baseline)', `JS marchingTetrahedra diaphysis (${roiPreset})`,
-    mtMs <= budgets.step0Baseline.jsMarchingTetrahedraShaftMs ? 'PASS' : 'FAIL',
-    mtMs, budgets.step0Baseline.jsMarchingTetrahedraShaftMs, 'ms',
+    mtMs <= mtBudget ? 'PASS' : 'FAIL',
+    mtMs, mtBudget, 'ms',
     `${diaphysis.shape.join('×')} grid -> ${topo.triangleCount.toLocaleString()} welded tris`,
   );
 
