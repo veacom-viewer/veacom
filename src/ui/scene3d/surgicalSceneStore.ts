@@ -2,13 +2,15 @@
 // bone meshes) from VolumeView / 3D surgical panels into linked 2D MPR viewports, keyed by study/series identity.
 import { useSyncExternalStore } from 'react';
 import type { Series } from '../../model';
+import { frameOf } from '../../imaging/registration';
 import type { SurgicalPrimitive3D } from '../../imaging/surgical/mprSlice';
 
 const EMPTY: readonly SurgicalPrimitive3D[] = [];
 
-/** Stable scope key matching linked MPR panes belonging to the same 3D volume or frame of reference. */
-export function surgicalSceneKey(series: Pick<Series, 'id' | 'uid' | 'frameOfReferenceUid'>): string {
-  return series.frameOfReferenceUid || series.uid || series.id;
+/** Stable scope key matching linked MPR panes of the same patient and frame of reference (never across patients). */
+export function surgicalSceneKey(series: Series): string {
+  const frame = frameOf(series);
+  return frame ? `frame:${frame}` : `series:${series.id}`;
 }
 
 const byScope = new Map<string, Map<string, readonly SurgicalPrimitive3D[]>>();
@@ -71,5 +73,12 @@ export function useSurgicalPrimitives(scopeKey: string): readonly SurgicalPrimit
   return useSyncExternalStore(
     listener => surgicalScene.subscribe(listener),
     () => surgicalScene.getPrimitives(scopeKey),
+  );
+}
+
+export function useHasSurgicalPrimitives(scopeKey: string): boolean {
+  return useSyncExternalStore(
+    listener => surgicalScene.subscribe(listener),
+    () => surgicalScene.getPrimitives(scopeKey).length > 0,
   );
 }

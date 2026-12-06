@@ -14,6 +14,7 @@ export type SurgicalPrimitive3D =
 
 export interface MprSliceContour {
   readonly id: string;
+  readonly groupId?: string;
   readonly kind: 'polyline' | 'polygon' | 'point';
   readonly points: readonly Vec3[];
   readonly color: string;
@@ -329,6 +330,7 @@ export function sliceMeshWithMpr(
     if (pts.length < 2) return;
     contours.push({
       id: `${options.id}:${loopIdx++}`,
+      groupId: closed ? options.id : undefined,
       kind: closed ? 'polygon' : 'polyline',
       points: pts,
       color: options.color,

@@ -34,7 +34,7 @@ import { useTranslation } from '../i18n/react';
 import { usage, type GestureHandle, type InputKind } from '../usage/tracker';
 import { ValueReadout, type ReadoutSetter } from './ValueReadout';
 import { useDeformity } from '../ui/deformityStore';
-import { surgicalSceneKey, useSurgicalPrimitives } from '../ui/scene3d/surgicalSceneStore';
+import { surgicalSceneKey, useHasSurgicalPrimitives } from '../ui/scene3d/surgicalSceneStore';
 import { isSliceOrWindowOnlyChange, isWindowOnlyChange } from '../ui/slotViewStore';
 
 const PlanLayers = lazy(() => import('./DeformityOverlay').then(module => ({ default: module.PlanLayers })));
@@ -153,6 +153,7 @@ class ViewportOverlayStore {
   private fast = false;
   private windowListeners = new Set<() => void>();
   private sliceListeners = new Set<() => void>();
+  private placementListeners = new Set<() => void>();
   constructor(initial: ViewState) { this.view = initial; }
   get(): ViewState { return this.view; }
   isFast(): boolean { return this.fast; }
@@ -164,6 +165,7 @@ class ViewportOverlayStore {
     this.fast = fast;
     if (!sameOverlayWindow(previous, next)) for (const listener of this.windowListeners) listener();
     if (fastChanged || !sameOverlaySlice(previous, next)) for (const listener of this.sliceListeners) listener();
+    if (!samePlacement(previous, next)) for (const listener of this.placementListeners) listener();
   }
   subscribeWindow(listener: () => void): () => void {
     this.windowListeners.add(listener);
@@ -172,6 +174,10 @@ class ViewportOverlayStore {
   subscribeSlice(listener: () => void): () => void {
     this.sliceListeners.add(listener);
     return () => { this.sliceListeners.delete(listener); };
+  }
+  subscribePlacement(listener: () => void): () => void {
+    this.placementListeners.add(listener);
+    return () => { this.placementListeners.delete(listener); };
   }
 }
 /** Sole owner of `svg[data-slice]`: mirrors `overlayStore` immediately only when the fast paging path skips
@@ -418,7 +424,7 @@ function paintSlice(canvas: HTMLCanvasElement, current: ViewportProps, displayed
 export function Viewport(props: ViewportProps) {
   const { locale, t } = useTranslation();
   const deformity = useDeformity();
-  const hasSurgical3d = useSurgicalPrimitives(surgicalSceneKey(props.volume.series)).length > 0;
+  const hasSurgical3d = useHasSurgicalPrimitives(surgicalSceneKey(props.volume.series));
   const deformitySimRef = useRef(false);
   const deformityOpenRef = useRef(false);
   const container = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null), svgRef = useRef<SVGSVGElement>(null);
@@ -1454,7 +1460,7 @@ export function Viewport(props: ViewportProps) {
         handles={!projected} mapping={mapping} layout={labelLayouts[index]} selected={selected === annotation.id} />)}
       {!props.hideMeasurements && draft && <AnnotationDrawing annotation={draft} shown={draftShown} mapping={mapping} layout={draftLayout} selected={false} />}
       {deformity.open && <Suspense fallback={null}><PlanDrawing volume={props.volume} view={overlayView} size={dimensions} mapping={mapping} /></Suspense>}
-      {hasSurgical3d && <Suspense fallback={null}><SurgicalMprOverlay series={props.volume.series} view={overlayView} mapping={mapping} /></Suspense>}
+      {hasSurgical3d && <Suspense fallback={null}><SurgicalMprOverlay series={props.volume.series} view={overlayView} mapping={mapping} viewStore={overlayStore} dimensions={dimensions} /></Suspense>}
       {/* Overlay text last: laterality and patient identification stay on top of everything else. */}
       {props.showOverlay !== false && <g data-testid="patient-overlay" data-patient-corners fill="#e6e8eb" fontFamily="var(--font-ui)" fontSize={12} stroke="#000" strokeWidth={2.5} paintOrder="stroke" strokeLinejoin="round">
         {topLeft.map((line, index) => <text key={`l${index}`} x={10} y={18 + index * 16} data-identity={line.identity || undefined}><title>{line.text}</title>{line.fitted}</text>)}
