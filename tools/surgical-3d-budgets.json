@@ -1,0 +1,54 @@
+{
+  "about": "Ratchet accuracy, latency, frame-pacing, memory, parity, and usability gates for VEAcom's 3D surgical geometry platform (tools/bench-surgical-3d.mjs). Regressions fail CI; improvements lower the ceiling.",
+  "schema": "veacom.surgical-3d-budgets",
+  "version": 1,
+  "accuracy": {
+    "se3RoundTripMm": 1e-10,
+    "se3RoundTripDeg": 1e-10,
+    "helicalAxisPositionMm": 1e-6,
+    "helicalAxisAngleDeg": 1e-6,
+    "alignmentAngleDeg": 0.25,
+    "alignmentLengthMm": 0.30,
+    "dualShellHausdorffVoxelDiagFactor": 0.5,
+    "dualShellVolumeErrorFraction": 0.015,
+    "splitVolumeSumErrorFraction": 0.001,
+    "canalCenterlineMaxMm": 0.5,
+    "canalRadiusMaxMm": 0.4,
+    "nailBreachOracleMm": 0.25,
+    "nailFalseSafeCount": 0
+  },
+  "latencyMs": {
+    "dualShellStandard": { "native": 250, "wasm": 900 },
+    "dualShellFullRoi": { "native": 800, "wasm": 2500 },
+    "smoothAndDecimate120k": { "native": 120, "wasm": 400 },
+    "bvhBuild120k": { "native": 35, "wasm": 120 },
+    "planeSplitAndCap120k": { "native": 15, "wasm": 45 },
+    "evaluateNailFit120k": { "native": 3, "wasm": 8 },
+    "bifocalRpmSearch120k": { "native": 80, "wasm": 250 },
+    "stlExport120k": { "native": 40, "wasm": 120 }
+  },
+  "render": {
+    "dragCpuFrameP95DesktopMs": 8,
+    "dragCpuFrameP95BrowserMs": 14,
+    "dragVolumeViewRerendersPerMove": 0,
+    "gpuBufferLeakAfter20Cycles": 0
+  },
+  "memoryMb": {
+    "incrementalNativeRss": 220,
+    "incrementalWasmHeap": 180
+  },
+  "parity": {
+    "nativeVsWasmMaxDelta": 1e-5
+  },
+  "ux": {
+    "openOrtho3dClicks": 2,
+    "placeCutAtCoraAndFitClicks": 3,
+    "stlHeaderIdentifiersAllowed": 0
+  },
+  "step0Baseline": {
+    "phantomBuildFastMs": 2000,
+    "jsExtractStlRoiMs": 6000,
+    "jsMarchingTetrahedraShaftMs": 4000,
+    "baselineHausdorffP99Mm": 0.6
+  }
+}

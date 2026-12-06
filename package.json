@@ -19,7 +19,8 @@
     "test:core": "cargo test --locked --manifest-path native/Cargo.toml",
     "package": "pnpm run build && pnpm --dir packaging install --frozen-lockfile && node packaging/node_modules/electron-builder/cli.js --dir",
     "setup:runtime": "node scripts/setup-runtime.cjs",
-    "bench:eval": "node tools/check-performance-suite.cjs"
+    "bench:eval": "node tools/check-performance-suite.cjs",
+    "bench:surgical-3d": "node --import ./tests/setup.ts tools/bench-surgical-3d.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",

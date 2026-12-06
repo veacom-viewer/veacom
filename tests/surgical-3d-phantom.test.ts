@@ -1,0 +1,191 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { assertClose } from './support';
+import { HU, lowerLimbPhantom, writeLowerLimbStudy } from '../tools/fixtures/make-lowerlimb-ct.mjs';
+import {
+  auditFemurCanalSurface, auditSurfaceTopology, buildDiaphysisField, runSurgical3dBenchmarks,
+} from '../tools/bench-surgical-3d.mjs';
+import { marchingTetrahedra } from '../src/imaging/innerEarMesh';
+
+type Vec3 = readonly [number, number, number];
+const sub = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const scale = (a: Vec3, s: number): Vec3 => [a[0] * s, a[1] * s, a[2] * s];
+const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const norm = (a: Vec3) => Math.hypot(a[0], a[1], a[2]);
+const unit = (a: Vec3): Vec3 => scale(a, 1 / norm(a));
+const angleDeg = (a: Vec3, b: Vec3) => Math.acos(Math.max(-1, Math.min(1, dot(unit(a), unit(b))))) * 180 / Math.PI;
+
+/** Rodrigues rotation of `p` around axis `(pivot, axisUnit)` by `deg`. */
+function rotateAboutAxis(p: Vec3, pivot: Vec3, axisUnit: Vec3, deg: number): Vec3 {
+  const rad = deg * Math.PI / 180, c = Math.cos(rad), s = Math.sin(rad);
+  const v = sub(p, pivot);
+  const term1 = scale(v, c);
+  const term2 = scale(cross(axisUnit, v), s);
+  const term3 = scale(axisUnit, dot(axisUnit, v) * (1 - c));
+  return add(pivot, add(add(term1, term2), term3));
+}
+
+describe('synthetic 3D lower-limb CT phantom & Step 0 surgical benchmarks', () => {
+  it('encodes exact 3D coronal, sagittal, and axial alignment ground truth on both legs', () => {
+    const phantom = lowerLimbPhantom('fast');
+
+    for (const side of ['R', 'L'] as const) {
+      const leg = phantom.legs[side];
+      const lm = leg.landmarks;
+      const exp = leg.expected;
+      const sideSign = side === 'R' ? -1 : 1;
+
+      // 1. Femoral anteversion: axial (X-Y) angle between neck (neckBase -> hipCentre) and posterior condylar axis.
+      const neckXY: Vec3 = [lm.hipCentre[0] - lm.neckBase[0], lm.hipCentre[1] - lm.neckBase[1], 0];
+      const postCondMedXY: Vec3 = [lm.posteriorCondyleMedial[0] - lm.posteriorCondyleLateral[0], lm.posteriorCondyleMedial[1] - lm.posteriorCondyleLateral[1], 0];
+      assertClose(angleDeg(neckXY, postCondMedXY), exp.femoralAnteversionDeg, 3);
+      // Neck points anteriorly (-y in LPS) from base to head.
+      assert.ok(lm.hipCentre[1] < lm.neckBase[1], `${side} femoral neck is anteverted (-y)`);
+
+      // 2. Coronal mLDFA: angle between proximal mechanical femur axis and medial->lateral distal condyle line.
+      const femUp = sub(lm.hipCentre, lm.kneeCentre);
+      const condLat = sub(lm.femoralCondyleLateral, lm.femoralCondyleMedial);
+      assertClose(angleDeg(femUp, condLat), exp.mldfaDeg, 3);
+
+      // 3. Coronal MPTA: angle between distal tibial mechanical axis and lateral->medial plateau line.
+      const tibDown = sub(lm.ankleCentre, lm.tibialKnee);
+      const platMed = sub(lm.tibialPlateauMedial, lm.tibialPlateauLateral);
+      assertClose(angleDeg(tibDown, platMed), exp.mptaDeg, 3);
+
+      // 4. Coronal LDTA: angle between proximal tibial axis and medial->lateral plafond line.
+      const plafondLat = sub(lm.plafondLateral, lm.plafondMedial);
+      assertClose(angleDeg(scale(tibDown, -1), plafondLat), exp.ldtaDeg, 3);
+
+      // 5. Sagittal posterior tibial slope: angle of posterior plateau drop relative to plane perpendicular to tibial axis.
+      const platPost = sub(lm.plateauPosterior, lm.plateauAnterior);
+      const slopeDeg = 90 - angleDeg(tibDown, platPost);
+      assertClose(slopeDeg, exp.posteriorTibialSlopeDeg, 3);
+
+      // 6. Tibial external torsion: axial angle between proximal posterior tibial tangent and transmalleolar axis.
+      const proxPostLatXY: Vec3 = [lm.proximalTibialPostLateral[0] - lm.proximalTibialPostMedial[0], lm.proximalTibialPostLateral[1] - lm.proximalTibialPostMedial[1], 0];
+      const malleolarLatXY: Vec3 = [lm.lateralMalleolus[0] - lm.medialMalleolus[0], lm.lateralMalleolus[1] - lm.medialMalleolus[1], 0];
+      assertClose(angleDeg(proxPostLatXY, malleolarLatXY), exp.tibialTorsionDeg, 3);
+      // External rotation moves lateral malleolus posteriorly (+y).
+      assert.ok(lm.lateralMalleolus[1] > lm.medialMalleolus[1], `${side} tibia has external torsion (+y lateral malleolus)`);
+
+      // 7. TT-TG distance along posterior femoral condylar axis (LPS X).
+      const ttTg = (lm.tibialTubercle[0] - lm.trochlearGroove[0]) * sideSign;
+      assertClose(ttTg, exp.ttTgMm, 3);
+    }
+
+    // Left control is straight; right malunion has varus + elevated anteversion/torsion/slope/TT-TG.
+    assertClose(phantom.legs.L.expected.hkaDeg, 0, 4);
+    assert.ok(phantom.legs.R.expected.hkaDeg > 3.5);
+    assert.equal(phantom.legs.R.expected.femoralAnteversionDeg, 28);
+    assert.equal(phantom.legs.L.expected.femoralAnteversionDeg, 15);
+    assert.equal(phantom.legs.R.expected.ttTgMm, 22);
+    assert.equal(phantom.legs.L.expected.ttTgMm, 12);
+  });
+
+  it('proves by direct 3D Rodrigues kinematics that a 10 mm straight IM nail fails single-cut and passes bifocal osteotomy', () => {
+    const phantom = lowerLimbPhantom('fast');
+    const femur = phantom.legs.R.canal.femur;
+    const [p0, apex1, apex2, p3] = femur.vertices;
+    const axis = femur.bendPlaneNormal;
+    const transverse = femur.proximalTransverseDir;
+    assert.ok(axis && transverse);
+    const nailR = 5.0;
+    const innerR = femur.innerRadiusMm;
+    const oracle = femur.nailOracle;
+
+    // 1. Single-cut at midpoint M of [apex1, apex2], rotating distal half by -20° around bendPlaneNormal.
+    const cutM = oracle.singleCut.cutPoint;
+    assert.ok(cutM);
+    const apex2AfterSingle = rotateAboutAxis(apex2, cutM, axis, -20);
+    const p3AfterSingle = rotateAboutAxis(p3, cutM, axis, -20);
+
+    // Proximal p0, apex1, moved apex2, and moved p3 must all return to transverse offset 0 (collinear along u0!).
+    const offset = (p: Vec3) => dot(sub(p, p0), transverse);
+    assertClose(offset(p0), 0, 4);
+    assertClose(offset(apex1), 0, 4);
+    assertClose(offset(apex2AfterSingle), 0, 3);
+    assertClose(offset(p3AfterSingle), 0, 3);
+    // Meanwhile cutM sits displaced by exact peakOffsetMm = 47.5 * sin(10°) ≈ 8.24829 mm!
+    assertClose(offset(cutM), oracle.singleCut.peakCenterlineOffsetMm!, 3);
+
+    // Place optimal straight nail parallel to u0 at transverse offset peak/2: verify max radial breach.
+    const optimalNailLineOffset = offset(cutM) / 2;
+    const samplesAfterSingle = [p0, apex1, cutM, apex2AfterSingle, p3AfterSingle];
+    const maxCenterlineDeviation = Math.max(...samplesAfterSingle.map(p => Math.abs(offset(p) - optimalNailLineOffset)));
+    const measuredBreach = maxCenterlineDeviation + nailR - innerR;
+    assertClose(measuredBreach, oracle.singleCut.maxBreachMm, 3);
+    assert.equal(oracle.singleCut.feasible, false);
+    assert.ok(measuredBreach > 3.3 && measuredBreach < 3.45);
+
+    // 2. Bifocal 2-level cut: -10° at apex1, then -10° at moved apex2 -> entire canal is strictly collinear!
+    const apex2Step1 = rotateAboutAxis(apex2, apex1, axis, -10);
+    const p3Step1 = rotateAboutAxis(p3, apex1, axis, -10);
+    const p3Step2 = rotateAboutAxis(p3Step1, apex2Step1, axis, -10);
+    for (const pt of [p0, apex1, apex2Step1, p3Step2]) {
+      assertClose(offset(pt), 0, 3);
+      assertClose(dot(sub(pt, p0), axis), 0, 3);
+    }
+    assertClose(innerR - nailR, oracle.bifocal!.minClearanceMm, 5);
+    assert.equal(oracle.bifocal!.feasible, true);
+  });
+
+  it('samples realistic HU across cortex, medullary canal, femoral head, soft tissue, and air', () => {
+    const phantom = lowerLimbPhantom('fast');
+    const rFemur = phantom.legs.R.canal.femur;
+    const [p0, apex1] = rFemur.vertices;
+    const midProx = add(p0, scale(unit(sub(apex1, p0)), 40));
+    const radialDir = rFemur.bendPlaneNormal;
+    assert.ok(radialDir);
+    // Dead centre of canal = marrow (+30 HU).
+    assert.equal(phantom.material(midProx), HU.marrow);
+    // Mid-wall of cortex (r = 8.5 mm between 5.75 and 11.25) = cortex (+1200 HU).
+    assert.equal(phantom.material(add(midProx, scale(radialDir, 8.5))), HU.cortex);
+    // Outside cortex (r = 25 mm) = soft tissue (+40 HU).
+    assert.equal(phantom.material(add(midProx, scale(radialDir, 25))), HU.softTissue);
+    // Far outside legs = air (-1000 HU).
+    assert.equal(phantom.material([0, -100, 0]), HU.air);
+    // Femoral head centre = trabecular (+280 HU).
+    assert.equal(phantom.material(phantom.legs.L.landmarks.hipCentre), HU.trabecular);
+  });
+
+  it('writes a deterministic Part-10 DICOM CT study and verifies dual-shell mesh topology & Step 0 scorecard', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'veacom-lowerlimb-test-'));
+    try {
+      const outDir = path.join(tmp, 'study');
+      const manifest = await writeLowerLimbStudy(outDir, 'fast');
+      assert.equal(manifest.generator, 'veacom-lowerlimb-ct-v1');
+      assert.equal(Object.keys(manifest.files).length, manifest.grid.dimensions[2]);
+      const firstSlice = await fs.readFile(path.join(outDir, 'S01', 'IM0001.dcm'));
+      assert.equal(firstSlice.subarray(128, 132).toString('latin1'), 'DICM');
+      assert.equal(manifest.synthetic, true);
+      // Confirm zero patient data leaks in manifest.
+      assert.doesNotMatch(JSON.stringify(manifest), /REAL_PATIENT/);
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+
+    // Dual-shell topology + Hausdorff check on 1 mm isotropic right-femur ROI (exact sub-millimetre gate).
+    const roi = lowerLimbPhantom('roi-right');
+    const diaph = buildDiaphysisField(roi);
+    const surf = marchingTetrahedra(diaph.field, diaph.shape, diaph.affine, (HU.cortex + HU.softTissue) / 2, HU.air);
+    const topo = auditSurfaceTopology(surf.positions, surf.indices);
+    assert.equal(topo.watertight, true, 'Welded marchingTetrahedra diaphysis must be watertight');
+    assert.equal(topo.openEdges, 0);
+    assert.equal(topo.nonManifoldEdges, 0);
+    assert.ok(topo.signedVolumeMm3 > 40_000, `Expected realistic cortical volume, got ${topo.signedVolumeMm3}`);
+    const canal = auditFemurCanalSurface(surf.positions, roi.legs.R);
+    assert.ok(canal.periosteum.count > 10_000 && canal.endosteum.count > 10_000, 'Both periosteal and endosteal walls must be extracted');
+    assert.ok(canal.periosteum.p99Mm <= 0.6 && canal.endosteum.p99Mm <= 0.6,
+      `Expected <= 0.6 mm Hausdorff p99 on 1 mm CT, got outer=${canal.periosteum.p99Mm}, inner=${canal.endosteum.p99Mm}`);
+
+    // Run full Step 0 benchmark suite on roi-right and verify all implemented budgets pass.
+    const report = await runSurgical3dBenchmarks({ preset: 'roi-right' });
+    assert.equal(report.passed, true, `Step 0 benchmarks failed: ${JSON.stringify(report.results.filter(r => r.status === 'FAIL'))}`);
+    assert.ok(report.summary.pass >= 6);
+  });
+});
