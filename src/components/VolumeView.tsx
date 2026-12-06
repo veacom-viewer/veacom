@@ -20,16 +20,18 @@ import { focusOnMount } from '../ui/navigation';
 import { warningTexts } from '../i18n/core';
 import { usage, type GestureHandle } from '../usage/tracker';
 import { InnerEarPanel } from './InnerEarPanel';
-import type { CochleaScene } from '../imaging/cochleaScene';
 import { findEars, runInnerEar, SEARCH_MM, type Ears, type InnerEarResult, type InnerEarStage } from '../ui/innerEar3d';
 import { holdsBothEars } from '../imaging/earFinder';
-import { axisView, innerEarDrawing, WALL_MARKS, type InnerEarDrawing } from '../ui/innerEarScene';
+import { axisView, innerEarDrawing, innerEarLayer, type InnerEarSceneLayer } from '../ui/innerEarScene';
+import {
+  SceneLayerRegistry, sameProjectedLabels, type ProjectedSceneLabel, type SceneLayer,
+} from '../ui/scene3d/sceneLayer';
 import { ease } from '../ui/cameraView';
 
 type InteractionMode = 'orbit' | 'burr' | 'pick';
 type Stroke = Uint32Array[];
 interface Marker { x: number; y: number; visible: boolean; outsideCrop: boolean; }
-interface SurgerySession {
+export interface SurgerySession {
   mask: Uint8Array;
   crop: CropBounds;
   threshold: number;
@@ -45,16 +47,17 @@ interface SurgerySession {
   showSegmentations: (texture: SegmentationTexture | null) => void;
   /** Aims the camera at the middle of the crop, at a distance that shows all of it. */
   frameCrop: () => void;
-  /** The inner ear (research): its drawing, in front of the volume, replacing and disposing the last; null removes it. */
-  setInnerEar: (drawing: InnerEarDrawing | null) => void;
-  /** Whether the inner ear shows, how much bone shows behind it (0 none, 1 all), and whether its surface is glass rather
-   * than the cast. */
-  innerEarLook: (look: { shown?: boolean; bone?: number; glass?: boolean }) => void;
-  /** Aims the camera down the cochlea's axis from the apex, at the axis 1.6 mm above the round window's level. */
-  lookDownAxis: (frame: CochleaScene['frame']) => void;
+  /** Mounts or replaces a pluggable 3D overlay layer (patient-mm coordinates), disposing any previous layer with the same id. */
+  setLayer: (layer: SceneLayer) => void;
+  /** Updates visibility or bone-volume dimming of a mounted 3D overlay layer without recreating its GPU resources. */
+  updateLayer: (id: string, patch: { visible?: boolean; boneOpacity?: number }) => void;
+  /** Removes and disposes a mounted 3D overlay layer. */
+  removeLayer: (id: string) => void;
+  /** Retrieves a mounted 3D overlay layer by id. */
+  getLayer: (id: string) => SceneLayer | undefined;
+  /** Smoothly eases the camera to look down `axis` toward `origin + offsetAlongMm * unit(axis)` from `distanceMm`. */
+  focusAxis: (origin: Vec3, axis: Vec3, distanceMm: number, offsetAlongMm?: number) => void;
 }
-/** A word placed beside the inner ear's drawing, in canvas pixels. */
-interface EarLabel { key: string; x: number; y: number }
 /** The research inner-ear model in this view: not run, running, waiting for the reader to pick an ear, failed with a
  * reason, or drawn (and shown or hidden). */
 type InnerEarState = { phase: 'idle' } | { phase: 'running'; stage: InnerEarStage; ears?: Ears } | { phase: 'choosing'; ears: Ears }
@@ -64,8 +67,7 @@ const MAX_SEGMENT_COLORS = 64;
 const BACKGROUND_RGB = [0.025, 0.035, 0.045] as const;
 /** How much of the bone shows behind the inner ear while its switch is on: dimmed, so the meshes in front read. */
 const EAR_BONE = 0.3;
-/** The longest each inner-ear word runs, in characters (English or Turkish), for keeping words apart. */
-const LABEL_CHARACTERS: Partial<Record<string, number>> = { roundWindow: 22, A: 11, B: 11 };
+const INNER_EAR_LAYER_ID = 'inner-ear';
 /** Failures after the model ran: the cochlea may lie outside the cube it searched. */
 const SEARCH_FAILURES = new Set<string>(['innerEar.noOutline', 'innerEar.noCochlea', 'innerEar.noValues']);
 
@@ -508,7 +510,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
   const [innerEar, setInnerEar] = useState<InnerEarState>({ phase: 'idle' });
   const [boneShown, setBoneShown] = useState(true);
   const [glass, setGlass] = useState(false);
-  const [earLabels, setEarLabels] = useState<EarLabel[]>([]);
+  const [sceneLabels, setSceneLabels] = useState<ProjectedSceneLabel[]>([]);
   const minimumDiameter = voxelDiagonal(volume);
   const segmentTexture = segmentations?.length ? segmentationTexture(volume.series, segmentations) : null;
   const legend = (segmentations ?? []).flatMap(overlay => segmentTexture && overlay.labels ? overlay.labels.segments : []);
@@ -528,7 +530,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
     let labelTexture: THREE.Data3DTexture | null = null;
     let coarseTexture: THREE.Data3DTexture | null = null;
     let removeEvents = () => {};
-    let disposeEar = () => {};
+    let disposeLayers = () => {};
     // A camera move under way (the inner ear's "Down the axis"): stopped by the reader's own drag, wheel or close.
     let stopEase = () => {};
     let unregisterResidency = () => {};
@@ -537,7 +539,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
     setRendererName(null); setDisplayLevel(null);
     setError(null); setStatus(''); setDepth(null); setUndoCount(0); setRemovedCount(0); setExporting(false); setSelectionLabel('');
     setMode('orbit'); setFine(false); setDiameter(2); setMarker({ x: 0, y: 0, visible: false, outsideCrop: false });
-    setInnerEar({ phase: 'idle' }); setEarLabels([]); setBoneShown(true); setGlass(false);
+    setInnerEar({ phase: 'idle' }); setSceneLabels([]); setBoneShown(true); setGlass(false);
     function initializeScene(canvas: HTMLCanvasElement, host: HTMLDivElement) {
       const selectedCrop = fullCrop(volume);
       setCrop(selectedCrop);
@@ -687,20 +689,10 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       const quad = new THREE.Mesh(geometry, material);
       quad.frustumCulled = false;
       scene.add(quad);
-      // The inner ear (research): meshes in patient mm drawn after the volume with the same camera, in front of it (no depth
-      // is shared), so the bone behind is dimmed by a quad of the background's colour or not drawn at all.
-      const earScene = new THREE.Scene(), earPlace = new THREE.Group();
-      earPlace.position.copy(center).negate();
-      const keyLight = new THREE.DirectionalLight(0xffffff, 1.35), rimLight = new THREE.DirectionalLight(0xbcd4ff, 0.55);
-      earScene.add(new THREE.HemisphereLight(0xffffff, 0x30343c, 1.15), keyLight, keyLight.target, rimLight, rimLight.target, earPlace);
+      // Pluggable 3D overlay layers in patient mm drawn after the raymarch with the same camera.
       const background = new THREE.Color().setRGB(...BACKGROUND_RGB, THREE.SRGBColorSpace);
-      const dimGeometry = new THREE.PlaneGeometry(2, 2), dimMaterial = new THREE.MeshBasicMaterial({ color: background, transparent: true, depthTest: false, depthWrite: false });
-      const dimScene = new THREE.Scene(), dimCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-      dimCamera.position.z = 0.5;
-      dimScene.add(new THREE.Mesh(dimGeometry, dimMaterial));
-      const ear = { drawing: null as InnerEarDrawing | null, shown: true, bone: EAR_BONE, glass: false };
-      const lightRight = new THREE.Vector3(), lightUp = new THREE.Vector3();
-      disposeEar = () => { ear.drawing?.dispose(); ear.drawing = null; dimGeometry.dispose(); dimMaterial.dispose(); };
+      const layers = new SceneLayerRegistry(center, BACKGROUND_RGB);
+      disposeLayers = () => { layers.dispose(); };
       const history: Stroke[] = [];
       let historyBytes = 0, removed = 0, interactive = false;
       let stroke: Stroke | null = null, strokeDepth: number | null = null, strokeBytes = 0;
@@ -732,27 +724,9 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         setMarker(previous => previous.x === next.x && previous.y === next.y && previous.visible === next.visible && previous.outsideCrop === next.outsideCrop ? previous : next);
       }
 
-      /** Where the inner ear's words go on the canvas: the anchors in front of the camera and inside the view; a word that
-       * would cover one placed before it is left out. A and B lie inside the cast, so their words go with it; the round
-       * window and the wall's angles lie on its surface and keep theirs, as on the research demo's cast. */
-      function updateEarLabels(width: number, height: number, shown: boolean) {
-        const next: EarLabel[] = [], boxes: Array<[number, number, number, number]> = [];
-        if (shown && ear.drawing) {
-          const { anchors } = ear.drawing;
-          const points: Array<[string, Vec3 | null | undefined]> = [['roundWindow', anchors.roundWindow], ['A', anchors.A], ['B', anchors.B],
-            ...WALL_MARKS.map((degrees): [string, Vec3 | undefined] => [`wall${degrees}`, anchors.wall[degrees]])];
-          for (const [key, point] of points) {
-            if (!point || (!ear.glass && (key === 'A' || key === 'B'))) continue;
-            worldPoint.set(...point).sub(center).project(camera);
-            if (worldPoint.z < -1 || worldPoint.z > 1 || Math.abs(worldPoint.x) > 1 || Math.abs(worldPoint.y) > 1) continue;
-            const x = Math.round((worldPoint.x + 1) * width / 2), y = Math.round((1 - worldPoint.y) * height / 2);
-            // The word's box as .v3d-ear-label draws it (centred, above the point), from a generous width per character.
-            const half = ((LABEL_CHARACTERS[key] ?? 5) * 7 + 14) / 2, box: [number, number, number, number] = [x - half, y - 29, x + half, y - 7];
-            if (boxes.some(other => box[0] < other[2] && other[0] < box[2] && box[1] < other[3] && other[1] < box[3])) continue;
-            boxes.push(box); next.push({ key, x, y });
-          }
-        }
-        setEarLabels(previous => previous.length === next.length && previous.every((label, index) => label.key === next[index].key && label.x === next[index].x && label.y === next[index].y) ? previous : next);
+      function updateSceneLabels(width: number, height: number) {
+        const next = layers.projectLabels(camera, width, height);
+        setSceneLabels(previous => sameProjectedLabels(previous, next) ? previous : next);
       }
 
       function render() {
@@ -784,24 +758,13 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         uniforms.uRamp.value = session.ramp;
         uniforms.uIndexStep.value = interactive ? 1.5 : session.fine ? 0.5 : 1;
         uniforms.uStep.value = displaySpacing * uniforms.uIndexStep.value;
-        const earShown = ear.drawing !== null && ear.shown;
-        if (!earShown || ear.bone > 0) renderer.render(scene, camera);
+        const hasOverlays = layers.hasVisibleLayers();
+        const boneOpacity = hasOverlays ? layers.effectiveBoneOpacity() : 1;
+        if (boneOpacity > 0) renderer.render(scene, camera);
         else { renderer.setClearColor(background, 1); renderer.clear(); }
-        if (earShown) {
-          renderer.autoClear = false;
-          if (ear.bone < 1) { dimMaterial.opacity = 1 - ear.bone; renderer.render(dimScene, dimCamera); }
-          renderer.clearDepth();
-          // A key light above and right of the eye and a rim light behind the target, as the demo lights the ear.
-          lightRight.setFromMatrixColumn(camera.matrixWorld, 0); lightUp.setFromMatrixColumn(camera.matrixWorld, 1);
-          keyLight.position.copy(camera.position).addScaledVector(lightUp, distance * 0.6).addScaledVector(lightRight, distance * 0.4);
-          keyLight.target.position.copy(target);
-          rimLight.position.copy(target).multiplyScalar(2).sub(camera.position);
-          rimLight.target.position.copy(target);
-          renderer.render(earScene, camera);
-          renderer.autoClear = true;
-        }
+        if (hasOverlays) layers.render(renderer, camera, target, distance);
         updateMarker(width, height);
-        updateEarLabels(width, height, earShown);
+        updateSceneLabels(width, height);
         // The end of the "open 3D" task in usage timings: the first frame of the volume is on screen.
         if (!drawing.firstFrame) { drawing.firstFrame = true; usage.milestone('view3d-ready'); }
       }
@@ -901,25 +864,24 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
           target.copy(middle).sub(center); distance = Math.max(radius * 0.15, Math.min(radius * 3.2, half * 3.2));
           requestRender();
         },
-        setInnerEar(next) {
-          if (ear.drawing) { earPlace.remove(ear.drawing.group); ear.drawing.dispose(); }
-          ear.drawing = next;
-          if (next) { next.setGlass(ear.glass); earPlace.add(next.group); }
+        setLayer(layer) {
+          layers.setLayer(layer);
           requestRender();
         },
-        innerEarLook(look) {
-          if (look.shown !== undefined) ear.shown = look.shown;
-          if (look.bone !== undefined) ear.bone = look.bone;
-          if (look.glass !== undefined) { ear.glass = look.glass; ear.drawing?.setGlass(look.glass); }
-          requestRender();
+        updateLayer(id, patch) {
+          if (layers.updateLayer(id, patch)) requestRender();
         },
-        lookDownAxis(frame) {
+        removeLayer(id) {
+          if (layers.removeLayer(id)) requestRender();
+        },
+        getLayer(id) {
+          return layers.getLayer(id);
+        },
+        focusAxis(originPt, axisVec, distanceMm, offsetAlongMm = 0) {
           usage.touch('scene');
-          // The hand-over's view: along the axis towards the base, at the axis 1.6 mm up from the round window's level,
-          // from 24 mm away, which shows about 15 mm across. Eased there as the example ears' views are (ui/cameraView.ts).
-          const goal = axisView(frame.z), start = { azimuth, elevation, distance, target: target.clone() };
-          const aim = new THREE.Vector3(...frame.origin).addScaledVector(new THREE.Vector3(...frame.z).normalize(), 1.6).sub(center);
-          const far = Math.max(radius * 0.15, Math.min(radius * 20, 24));
+          const goal = axisView(axisVec), start = { azimuth, elevation, distance, target: target.clone() };
+          const aim = new THREE.Vector3(...originPt).addScaledVector(new THREE.Vector3(...axisVec).normalize(), offsetAlongMm).sub(center);
+          const far = Math.max(radius * 0.15, Math.min(radius * 20, distanceMm));
           const turn = Math.atan2(Math.sin(goal.azimuth - start.azimuth), Math.cos(goal.azimuth - start.azimuth));
           stopEase();
           stopEase = ease(t => {
@@ -1046,7 +1008,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       exportRef.current?.abort(); exportRef.current = null;
       innerEarRef.current?.abort(); innerEarRef.current = null; stopEase();
       drawing.disposed = true; sessionRef.current = null; cancelAnimationFrame(drawing.requestId); clearTimeout(drawing.settledTimer);
-      observer?.disconnect(); removeEvents(); disposeEar(); unregisterResidency();
+      observer?.disconnect(); removeEvents(); disposeLayers(); unregisterResidency();
       scalarTexture?.dispose(); coarseTexture?.dispose(); maskTexture?.dispose(); maskUploadSource?.dispose(); labelTexture?.dispose(); material?.dispose(); geometry?.dispose(); renderer?.dispose();
     };
   }, [volume]);
@@ -1123,7 +1085,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
     if (!holdsBothEars(volume, session.crop)) { await outlineEar(session); return; }
     const controller = new AbortController();
     innerEarRef.current = controller;
-    session.setInnerEar(null);
+    session.removeLayer(INNER_EAR_LAYER_ID);
     setInnerEar({ phase: 'running', stage: 'model' });
     try {
       const found = await findEars(volume, { signal: controller.signal, crop: session.crop,
@@ -1140,15 +1102,18 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
   const outlineEar = async (session: SurgerySession, ears?: Ears) => {
     const controller = new AbortController();
     innerEarRef.current = controller;
-    session.setInnerEar(null);
+    session.removeLayer(INNER_EAR_LAYER_ID);
     setInnerEar({ phase: 'running', stage: 'model', ears });
     try {
       const result = await runInnerEar(volume, { signal: controller.signal, crop: session.crop, ear: ears?.side && ears.found[ears.side].point,
         onStage: stage => { if (!controller.signal.aborted) setInnerEar({ phase: 'running', stage, ears }); } });
       if (sessionRef.current !== session) return;
-      session.innerEarLook({ shown: true, bone: boneShown ? EAR_BONE : 0, glass });
-      session.setInnerEar(innerEarDrawing(result.surface, result.scene));
-      session.lookDownAxis(result.scene.frame);
+      const layer = innerEarLayer(innerEarDrawing(result.surface, result.scene), {
+        boneOpacity: boneShown ? EAR_BONE : 0, glass, visible: true,
+      });
+      session.setLayer(layer);
+      // Look along the cochlea's axis towards the base, 1.6 mm up from the round window's level, from 24 mm away.
+      session.focusAxis(result.scene.frame.origin, result.scene.frame.z, 24, 1.6);
       setInnerEar({ phase: 'ready', result, shown: true, ears });
     } catch (error) {
       if (sessionRef.current === session) setInnerEar(controller.signal.aborted ? (ears ? { phase: 'choosing', ears: { found: ears.found } } : { phase: 'idle' })
@@ -1163,12 +1128,16 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
   };
   const toggleInnerEar = () => {
     if (innerEar.phase === 'ready') {
-      sessionRef.current?.innerEarLook({ shown: !innerEar.shown });
+      sessionRef.current?.updateLayer(INNER_EAR_LAYER_ID, { visible: !innerEar.shown });
       setInnerEar({ ...innerEar, shown: !innerEar.shown });
     } else if (innerEar.phase !== 'running') void findInnerEar();
   };
-  const changeBone = (shown: boolean) => { setBoneShown(shown); sessionRef.current?.innerEarLook({ bone: shown ? EAR_BONE : 0 }); };
-  const changeGlass = (next: boolean) => { setGlass(next); sessionRef.current?.innerEarLook({ glass: next }); };
+  const changeBone = (shown: boolean) => { setBoneShown(shown); sessionRef.current?.updateLayer(INNER_EAR_LAYER_ID, { boneOpacity: shown ? EAR_BONE : 0 }); };
+  const changeGlass = (next: boolean) => {
+    setGlass(next);
+    const layer = sessionRef.current?.getLayer(INNER_EAR_LAYER_ID) as InnerEarSceneLayer | undefined;
+    if (layer) { layer.setGlass(next); sessionRef.current?.requestRender(); }
+  };
   /** The word beside one of the inner ear's anchors. */
   const earLabelText = (key: string): string => {
     if (innerEar.phase !== 'ready') return '';
@@ -1229,7 +1198,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         <button type="button" className="secondary-button compact" data-testid="volume-view-side" onClick={() => sessionRef.current?.resetCamera('side')}>{t('view3d.side')}</button>
         <button type="button" className="secondary-button compact" data-testid="volume-view-top" onClick={() => sessionRef.current?.resetCamera('top')}>{t('view3d.top')}</button>
         {research && innerEar.phase === 'ready' && innerEar.shown && <button type="button" className="secondary-button compact" data-usage-ignore
-          onClick={() => sessionRef.current?.lookDownAxis(innerEar.result.scene.frame)}>{t('innerEar.downAxis')}</button>}
+          onClick={() => sessionRef.current?.focusAxis(innerEar.result.scene.frame.origin, innerEar.result.scene.frame.z, 24, 1.6)}>{t('innerEar.downAxis')}</button>}
       </div>
       {/* Research: kept out of usage data, which names only VEAcom's own actions. */}
       {research && canRender && volume.series.modality === 'CT' && <button type="button" className="secondary-button compact" data-usage-ignore
@@ -1272,7 +1241,9 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
             <span key={index} style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}><span style={{ width: 8, height: 8, borderRadius: 2, background: segment.color }} />{segment.label}</span>)}</div>}
           {crosshair && <div>{marker.outsideCrop ? t('view3d.outsideCrop') : t('view3d.markerHint')}</div>}
         </div>
-        {earLabels.map(label => <span key={label.key} className="v3d-ear-label" style={{ left: label.x, top: label.y }}>{earLabelText(label.key)}</span>)}
+        {sceneLabels.map(label => <span key={label.id} className="v3d-ear-label" style={{ left: label.x, top: label.y, ...(label.color ? { color: label.color } : {}) }}>
+          {label.text ?? (label.layerId === INNER_EAR_LAYER_ID ? earLabelText(label.key) : label.key)}
+        </span>)}
         {error && <div role="alert" className="v3d-error">{error}</div>}
       </div>
       {research && innerEar.phase !== 'idle' && <aside className="anatomy-panel" data-usage-ignore aria-label={t('innerEar.panel')}>
