@@ -46,7 +46,14 @@ export interface BenchmarkReport {
 }
 
 export function auditSurfaceTopology(positions: ArrayLike<number>, indices: ArrayLike<number>): SurfaceTopologyAudit;
-export function auditFemurCanalSurface(positions: ArrayLike<number>, leg: PhantomLeg, zMin?: number, zMax?: number, indices?: ArrayLike<number> | null): FemurCanalAudit;
+export function auditFemurCanalSurface(
+  positions: ArrayLike<number>,
+  leg: PhantomLeg,
+  zMin?: number,
+  zMax?: number,
+  indices?: ArrayLike<number> | null,
+  options?: { isolatedRoi?: boolean },
+): FemurCanalAudit;
 export function phantomToVolume(phantom: LowerLimbPhantom): Volume;
 export function buildDiaphysisField(
   phantom: LowerLimbPhantom,

@@ -390,6 +390,7 @@ function buildLeg(side) {
   const trocSeg = makeSegment(neckBase, greaterTrochanter);
   const subTrocSeg = makeSegment(neckBase, canalTop);
   const tibSeg = makeSegment(tibCanalTop, tibCanalBot);
+  const tubercleSeg = makeSegment(tibialTubercle, add(tibialKnee, scale(tibiaDistalDir, 42)));
   const ankleSeg = makeSegment(tibCanalBot, ankleCentre);
   const condyleCentre = add(kneeCentre, [0, -2, 24]);
   const plateauBoxCentre = add(tibialKnee, scale(plateauNormal, -20));
@@ -457,7 +458,7 @@ function buildLeg(side) {
       if (Math.abs(px) <= plateauHalfSpan && Math.abs(py) <= 22 && Math.abs(pz) <= 20) {
         return Math.abs(px) > plateauHalfSpan - 3 || Math.abs(py) > 19 || Math.abs(pz) > 17 ? HU.cortex : HU.trabecular;
       }
-      if (dSq3(x, y, z, tibialTubercle) <= 72.25) return HU.cortex;
+      if (dSq3(x, y, z, tibialTubercle) <= 72.25 || segDistSq(x, y, z, tubercleSeg) <= 64) return HU.cortex;
       if (dSq3(x, y, z, proximalTibialPostMedial) <= 100 || dSq3(x, y, z, proximalTibialPostLateral) <= 100) return HU.cortex;
     }
 

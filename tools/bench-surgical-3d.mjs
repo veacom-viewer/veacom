@@ -59,7 +59,7 @@ export function auditSurfaceTopology(positions, indices) {
     openEdges,
     nonManifoldEdges: nonManifoldEdges + duplicateDirectedEdges,
     signedVolumeMm3: signedVolume6 / 6,
-    watertight: openEdges === 0 && nonManifoldEdges === 0 && duplicateDirectedEdges === 0 && nanVertices === 0,
+    watertight: openEdges === 0 && nonManifoldEdges === 0 && duplicateDirectedEdges === 0 && nanVertices === 0 && degenerateTriangles === 0,
   };
 }
 
@@ -221,7 +221,8 @@ function buildVertexGrid(points, cellMm = 4) {
 }
 
 /** Measure bidirectional (forward mesh->truth AND reverse truth->mesh) periosteal & endosteal Hausdorff p99 (mm). */
-export function auditFemurCanalSurface(positions, leg, zMin = 105, zMax = 305, indices = null) {
+export function auditFemurCanalSurface(positions, leg, zMin = 105, zMax = 305, indices = null, options = {}) {
+  const isolatedRoi = options.isolatedRoi ?? true;
   const outerR = leg.canal.femur.outerRadiusMm;
   const innerR = leg.canal.femur.innerRadiusMm;
   const midR = (outerR + innerR) / 2;
@@ -234,7 +235,7 @@ export function auditFemurCanalSurface(positions, leg, zMin = 105, zMax = 305, i
     const x = positions[3 * i], y = positions[3 * i + 1], z = positions[3 * i + 2];
     if (z < zMin - 4 || z > zMax + 4) continue;
     const sdf = leg.analyticalFemurCanalSdf([x, y, z]);
-    if (sdf.centerlineDistance > outerR + 4) continue; // ignore non-femur structures if bilateral
+    if (!isolatedRoi && sdf.centerlineDistance > outerR + 4) continue; // only filter distant anatomy on bilateral scans
     if (sdf.centerlineDistance >= midR) {
       if (!indices) outerVerts.push(x, y, z);
       if (z >= zMin && z <= zMax) outerErrors.push(Math.abs(sdf.outerSignedDistance));
@@ -257,7 +258,7 @@ export function auditFemurCanalSurface(positions, leg, zMin = 105, zMax = 305, i
       const cz = (positions[3 * i0 + 2] + positions[3 * i1 + 2] + positions[3 * i2 + 2]) / 3;
       if (cz < zMin - 4 || cz > zMax + 4) continue;
       const sdf = leg.analyticalFemurCanalSdf([cx, cy, cz]);
-      if (sdf.centerlineDistance > outerR + 4) continue;
+      if (!isolatedRoi && sdf.centerlineDistance > outerR + 4) continue;
       if (sdf.centerlineDistance >= midR) outerTris.push(i0, i1, i2);
       else innerTris.push(i0, i1, i2);
     }
@@ -466,11 +467,12 @@ export async function runSurgical3dBenchmarks(options = {}) {
     : voxelDiag * 0.6).toFixed(3));
   const worstP99 = Math.max(canalAudit.periosteum.p99Mm, canalAudit.endosteum.p99Mm);
 
+  const topoDefects = topo.openEdges + topo.nonManifoldEdges + topo.nanVertices + topo.degenerateTriangles;
   record(
     'Bench 1', `Dual-shell topology (JS baseline, ${roiPreset})`,
-    topo.watertight && topo.signedVolumeMm3 > 0 ? 'PASS' : 'FAIL',
-    topo.openEdges + topo.nonManifoldEdges + topo.nanVertices, 0, 'defects',
-    `${topo.triangleCount.toLocaleString()} tris, vol ${Math.round(topo.signedVolumeMm3)} mm³`,
+    topo.watertight && topoDefects === 0 && topo.signedVolumeMm3 > 0 ? 'PASS' : 'FAIL',
+    topoDefects, 0, 'defects',
+    `${topo.triangleCount.toLocaleString()} tris, vol ${Math.round(topo.signedVolumeMm3)} mm³, deg=${topo.degenerateTriangles}`,
   );
   record(
     'Bench 1', `Dual-shell Hausdorff p99 (${roiPreset}: outer & endosteal canal)`,

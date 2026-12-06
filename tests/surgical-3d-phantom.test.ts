@@ -221,6 +221,48 @@ describe('synthetic 3D lower-limb CT phantom & Step 0 surgical benchmarks', () =
         const zBone = findDistalBoneZ(pt[0], pt[1]);
         assert.ok(zBone !== null && Math.abs(zBone - pt[2]) <= sz, `${side} voxel plafond surface within 1 voxel of manifest`);
       }
+
+      // Regression check (#11): 6-connected 1 mm bone flood-fill at >= 200 HU connects tibialTubercle to proximal tibial shaft!
+      const tt = lm.tibialTubercle;
+      const shaftPt = add(lm.tibialKnee, scale(unit(sub(lm.ankleCentre, lm.tibialKnee)), 42));
+      const minX = Math.floor(Math.min(tt[0], shaftPt[0])) - 12;
+      const maxX = Math.ceil(Math.max(tt[0], shaftPt[0])) + 12;
+      const minY = Math.floor(Math.min(tt[1], shaftPt[1])) - 12;
+      const maxY = Math.ceil(Math.max(tt[1], shaftPt[1])) + 12;
+      const minZ = Math.floor(Math.min(tt[2], shaftPt[2])) - 12;
+      const maxZ = Math.ceil(Math.max(tt[2], shaftPt[2])) + 12;
+      const gx = maxX - minX + 1, gy = maxY - minY + 1, gz = maxZ - minZ + 1;
+      const bone = new Uint8Array(gx * gy * gz);
+      const idxOf = (ix: number, iy: number, iz: number) => (iz * gy + iy) * gx + ix;
+      for (let iz = 0; iz < gz; iz++) {
+        for (let iy = 0; iy < gy; iy++) {
+          for (let ix = 0; ix < gx; ix++) {
+            if (phantom.material([minX + ix, minY + iy, minZ + iz]) >= 200) bone[idxOf(ix, iy, iz)] = 1;
+          }
+        }
+      }
+      const startIdx = idxOf(Math.round(tt[0]) - minX, Math.round(tt[1]) - minY, Math.round(tt[2]) - minZ);
+      const targetIdx = idxOf(Math.round(shaftPt[0]) - minX, Math.round(shaftPt[1]) - minY, Math.round(shaftPt[2]) - minZ);
+      assert.equal(bone[startIdx], 1, `${side} tibialTubercle must be bone (>= 200 HU)`);
+      assert.equal(bone[targetIdx], 1, `${side} proximal tibial shaft must be bone (>= 200 HU)`);
+      const visited = new Uint8Array(bone.length);
+      const queue: number[] = [startIdx];
+      visited[startIdx] = 1;
+      let reached = false;
+      for (let q = 0; q < queue.length; q++) {
+        const cur = queue[q];
+        if (cur === targetIdx) { reached = true; break; }
+        const ix = cur % gx;
+        const iy = Math.floor(cur / gx) % gy;
+        const iz = Math.floor(cur / (gx * gy));
+        for (const [dx, dy, dz] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]] as const) {
+          const nx2 = ix + dx, ny2 = iy + dy, nz2 = iz + dz;
+          if (nx2 < 0 || nx2 >= gx || ny2 < 0 || ny2 >= gy || nz2 < 0 || nz2 >= gz) continue;
+          const nb = idxOf(nx2, ny2, nz2);
+          if (bone[nb] && !visited[nb]) { visited[nb] = 1; queue.push(nb); }
+        }
+      }
+      assert.equal(reached, true, `${side} tibialTubercle must be 6-connected to the tibia at >= 200 HU`);
     }
   });
 
@@ -268,6 +310,29 @@ describe('synthetic 3D lower-limb CT phantom & Step 0 surgical benchmarks', () =
     const truncAudit = auditFemurCanalSurface(surf.positions, roi.legs.R, 105, 305, truncIndices);
     assert.ok(truncAudit.periosteum.reverseP99Mm > 20, `Truncated shaft must fail reverse Hausdorff, got ${truncAudit.periosteum.reverseP99Mm} mm`);
     assert.ok(truncAudit.endosteum.reverseP99Mm > 20, `Truncated canal must fail reverse Hausdorff, got ${truncAudit.endosteum.reverseP99Mm} mm`);
+
+    // Regression check (#10b): adding a spurious floating cylinder inside the shaft ROI MUST fail isolated ROI Hausdorff.
+    const extraVerts = new Float32Array(surf.positions.length + 1200 * 3);
+    extraVerts.set(surf.positions);
+    const baseV = surf.positions.length / 3;
+    for (let k = 0; k < 1200; k++) {
+      const a = (k % 24) / 24 * Math.PI * 2;
+      const z = 150 + Math.floor(k / 24) * 2;
+      extraVerts[(baseV + k) * 3] = -90 + Math.cos(a) * 6;
+      extraVerts[(baseV + k) * 3 + 1] = 35 + Math.sin(a) * 6;
+      extraVerts[(baseV + k) * 3 + 2] = z;
+    }
+    const extraAudit = auditFemurCanalSurface(extraVerts, roi.legs.R, 105, 305, surf.indices);
+    assert.ok(extraAudit.periosteum.p99Mm > 5, `Spurious extra bone in ROI must fail Hausdorff p99, got ${extraAudit.periosteum.p99Mm} mm`);
+
+    // Regression check (#12): appending a degenerate face [1,1,1] to a closed tetrahedron MUST fail watertight & count defects.
+    const tetPos = new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10]);
+    const tetClean = new Uint32Array([0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3]);
+    assert.equal(auditSurfaceTopology(tetPos, tetClean).watertight, true);
+    const tetDegen = new Uint32Array([...tetClean, 1, 1, 1]);
+    const degenTopo = auditSurfaceTopology(tetPos, tetDegen);
+    assert.equal(degenTopo.degenerateTriangles, 1);
+    assert.equal(degenTopo.watertight, false);
 
     // Run full Step 0 benchmark suite on roi-right and verify all implemented budgets pass.
     const report = await runSurgical3dBenchmarks({ preset: 'roi-right', jsBaselineMultiplier: 2.5 });
