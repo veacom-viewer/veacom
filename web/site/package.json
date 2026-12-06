@@ -5,7 +5,7 @@
   "description": "wrangler, which publishes viewer.veacom.app, installed apart from the root so a root install never fetches it",
   "type": "module",
   "devDependencies": {
-    "wrangler": "4.166.0"
+    "wrangler": "4.169.1"
   },
   "packageManager": "pnpm@12.18.0"
 }
