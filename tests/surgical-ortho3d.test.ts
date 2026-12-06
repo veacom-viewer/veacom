@@ -6,7 +6,8 @@ import {
   type Ortho3dLandmarks,
 } from '../src/imaging/surgical/ortho3d';
 import {
-  allowsSurface3dPlacement, applyOrtho3dPoint, applyOrtho3dUndo, createInitialOrtho3dDrafts,
+  allowsSurface3dPlacement, applyOrtho3dDragCommit, applyOrtho3dPoint, applyOrtho3dUndo, assessOrtho3dSphere,
+  createInitialOrtho3dDrafts, reconcileDraftForWorkflow,
 } from '../src/ui/scene3d/ortho3dDraft';
 import {
   applyRigid3, dist3, projectOntoPlane, quatFromAxisAngle, quatRotateVec3, rigid3AboutPivot, sub3, unit3,
@@ -148,23 +149,50 @@ describe('Stage 1 Ortho 3D CT alignment engine', () => {
     };
     assert.equal(computeOrtho3dMeasurements('R', partialSlope).metrics.posteriorTibialSlope, undefined);
 
-    // Once anatomical condyles are added, 90° rotation preserves exact HKA and slope to < 1e-9.
-    const withPcl: Ortho3dLandmarks = {
+    // Once anatomical femoral condyles are added, HKA is SE(3)-invariant under 90° rotation,
+    // while posteriorTibialSlope STILL requires a tibial lateral reference (#3: never depends on femur rotation!).
+    const withFemPcl: Ortho3dLandmarks = {
       ...partialLimb,
       plateauAnterior: [0, -20, 4],
       plateauPosterior: [0, 20, -4],
       posteriorCondyleMedial: [25, 28, 0],
       posteriorCondyleLateral: [-25, 28, 0],
     };
-    const withPclRot90: Ortho3dLandmarks = Object.fromEntries(
-      Object.entries(withPcl).map(([k, v]) => [k, applyRigid3(rot90, v)]),
+    const withFemPclRot90: Ortho3dLandmarks = Object.fromEntries(
+      Object.entries(withFemPcl).map(([k, v]) => [k, applyRigid3(rot90, v)]),
     );
-    const m0 = computeOrtho3dMeasurements('R', withPcl);
-    const m90 = computeOrtho3dMeasurements('R', withPclRot90);
+    const m0 = computeOrtho3dMeasurements('R', withFemPcl);
+    const m90 = computeOrtho3dMeasurements('R', withFemPclRot90);
     assert.ok(m0.metrics.hka && m90.metrics.hka);
     assert.ok(Math.abs(m0.metrics.hka.value - m90.metrics.hka.value) < 1e-9);
-    assert.ok(m0.metrics.posteriorTibialSlope && m90.metrics.posteriorTibialSlope);
-    assert.ok(Math.abs(m0.metrics.posteriorTibialSlope.value - m90.metrics.posteriorTibialSlope.value) < 1e-9);
+    assert.equal(m0.metrics.posteriorTibialSlope, undefined, 'Femoral PCL alone must not define tibial sagittal plane');
+
+    // Regression (#3): adding tibial proximal posterior condyles gives a slope strictly independent of 25° femur rotation!
+    const kneeWithTibRef: Ortho3dLandmarks = {
+      ...withFemPcl,
+      proximalTibialPostMedial: [25, 24, -12],
+      proximalTibialPostLateral: [-25, 24, -12],
+    };
+    const rotFem25 = rigid3AboutPivot([0, 0, 0], [0, 0, 1], 25, [0, 0, 0]);
+    const rotatedFemurOnly: Ortho3dLandmarks = {
+      ...kneeWithTibRef,
+      posteriorCondyleMedial: applyRigid3(rotFem25, kneeWithTibRef.posteriorCondyleMedial as Vec3),
+      posteriorCondyleLateral: applyRigid3(rotFem25, kneeWithTibRef.posteriorCondyleLateral as Vec3),
+    };
+    const slopeBase = computeOrtho3dMeasurements('R', kneeWithTibRef).metrics.posteriorTibialSlope?.value;
+    const slopeFemRot = computeOrtho3dMeasurements('R', rotatedFemurOnly).metrics.posteriorTibialSlope?.value;
+    assert.ok(slopeBase !== undefined && slopeFemRot !== undefined);
+    assert.ok(Math.abs(slopeBase - slopeFemRot) < 1e-12, `Tibial slope drifted by ${Math.abs(slopeBase - slopeFemRot)}° when only femur rotated`);
+    const kneeWorkflowIds = new Set(landmarksForWorkflow('knee').map(s => s.id));
+    assert.ok(kneeWorkflowIds.has('proximalTibialPostMedial') && kneeWorkflowIds.has('proximalTibialPostLateral'),
+      'Knee workflow must expose proximal tibial posterior condylar reference');
+
+    // Same tibial slope stays invariant under full 90° rotation of the whole limb.
+    const kneeAllRot90: Ortho3dLandmarks = Object.fromEntries(
+      Object.entries(kneeWithTibRef).map(([k, v]) => [k, applyRigid3(rot90, v)]),
+    );
+    const slopeRot90 = computeOrtho3dMeasurements('R', kneeAllRot90).metrics.posteriorTibialSlope?.value;
+    assert.ok(slopeRot90 !== undefined && Math.abs(slopeBase - slopeRot90) < 1e-9);
 
     // Regression (#5): raising one posterior condylar pick by 5 mm MUST NOT change CT-axial TT-TG.
     const levelPcl = computeOrtho3dMeasurements('R', {
@@ -221,9 +249,54 @@ describe('Stage 1 Ortho 3D CT alignment engine', () => {
     assert.ok(drafts.L.landmarks.hipCentre && dist3(drafts.L.landmarks.hipCentre, centre) < 1e-9);
 
     // Undoing on Left does not disturb Right's draft.
-    drafts.L = applyOrtho3dUndo(drafts.L);
+    drafts.L = applyOrtho3dUndo(drafts.L, 'all');
     assert.equal(drafts.L.sphereSamples.length, 3);
     assert.deepEqual(drafts.R.landmarks.hipCentre, [-130, 0, 400]);
+
+    // Regression (#5): manually dragging a fitted hipCentre clears the superseded sphere fit; Undo restores it!
+    const fittedStep = applyOrtho3dPoint(drafts.L, 'all', [centre[0], centre[1], centre[2] + r], 'surface-3d');
+    assert.equal(fittedStep.accepted, true);
+    if (!fittedStep.accepted) return;
+    assert.equal(assessOrtho3dSphere(fittedStep.draft.sphereSamples).status, 'fitted');
+    const draggedHip = applyOrtho3dDragCommit(fittedStep.draft, 'hipCentre', [centre[0] + 12, centre[1], centre[2]]);
+    assert.equal(draggedHip.sphereSamples.length, 0, 'Manual drag of hipCentre must clear superseded sphere samples');
+    assert.equal(assessOrtho3dSphere(draggedHip.sphereSamples).fit, null);
+    const undoneDrag = applyOrtho3dUndo(draggedHip, 'all');
+    assert.equal(undoneDrag.sphereSamples.length, 4);
+    assert.ok(undoneDrag.landmarks.hipCentre && dist3(undoneDrag.landmarks.hipCentre, centre) < 1e-9);
+
+    // Regression (#2): poorly constrained / nearly coplanar sphere samples MUST NOT produce a runaway hipCentre!
+    const shallowPts: Vec3[] = [[20, 0, 0], [-20, 0, 0], [0, 20, 0], [0, -19, 0.1]];
+    assert.equal(fitSphere3D(shallowPts), null);
+    assert.equal(assessOrtho3dSphere(shallowPts).status, 'underconstrained');
+    let shallowDraft = { ...createInitialOrtho3dDrafts('all').R, sphereMode: true };
+    let lastOutcome;
+    for (const pt of shallowPts) {
+      lastOutcome = applyOrtho3dPoint(shallowDraft, 'all', pt, 'surface-3d');
+      assert.equal(lastOutcome.accepted, true);
+      if (lastOutcome.accepted) shallowDraft = lastOutcome.draft;
+    }
+    assert.equal(shallowDraft.landmarks.hipCentre, undefined, 'Underconstrained sphere fit must not overwrite hipCentre');
+    assert.equal(lastOutcome?.accepted && lastOutcome.sphereUnderconstrained, true);
+
+    // Regression (#6): switching to a fresh Left draft while in Knee workflow reconciles armed target & disables sphereMode.
+    const hiddenDraft = { ...createInitialOrtho3dDrafts('all').L, sphereMode: true };
+    const kneeReconciled = reconcileDraftForWorkflow(hiddenDraft, 'knee');
+    assert.equal(kneeReconciled.sphereMode, false);
+    assert.ok(kneeReconciled.armed && landmarksForWorkflow('knee').some(s => s.id === kneeReconciled.armed));
+    assert.notEqual(kneeReconciled.armed, 'hipCentre');
+
+    // Regression (#7): placing hipCentre and pressing Undo restores armed='hipCentre' (not neckBase).
+    let undoDraft = createInitialOrtho3dDrafts('all').R;
+    assert.equal(undoDraft.armed, 'hipCentre');
+    const hipPlaced = applyOrtho3dPoint(undoDraft, 'all', [-130, 0, 400], 'crosshair-2d');
+    assert.equal(hipPlaced.accepted, true);
+    if (!hipPlaced.accepted) return;
+    undoDraft = hipPlaced.draft;
+    assert.equal(undoDraft.armed, 'neckBase');
+    undoDraft = applyOrtho3dUndo(undoDraft, 'all');
+    assert.equal(undoDraft.landmarks.hipCentre, undefined);
+    assert.equal(undoDraft.armed, 'hipCentre', 'Undo must restore the armed landmark so retrying places hipCentre again');
 
     // Surface landmarks (e.g. trochlearGroove) accept 3D surface clicks cleanly.
     const armedSurface = { ...drafts.R, armed: 'trochlearGroove' as const };

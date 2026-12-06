@@ -69,8 +69,8 @@ export const ORTHO3D_LANDMARK_SPECS: readonly Ortho3dLandmarkSpec[] = [
   { id: 'tibialPlateauLateral', region: 'tibia', mark: 'TPL', surfaceSnap: true, workflows: ['coronal'] },
   { id: 'plateauAnterior', region: 'tibia', mark: 'PA', surfaceSnap: true, workflows: ['knee'] },
   { id: 'plateauPosterior', region: 'tibia', mark: 'PP', surfaceSnap: true, workflows: ['knee'] },
-  { id: 'proximalTibialPostMedial', region: 'tibia', mark: 'PTM', surfaceSnap: true, workflows: ['rotation'] },
-  { id: 'proximalTibialPostLateral', region: 'tibia', mark: 'PTL', surfaceSnap: true, workflows: ['rotation'] },
+  { id: 'proximalTibialPostMedial', region: 'tibia', mark: 'PTM', surfaceSnap: true, workflows: ['rotation', 'knee'] },
+  { id: 'proximalTibialPostLateral', region: 'tibia', mark: 'PTL', surfaceSnap: true, workflows: ['rotation', 'knee'] },
   { id: 'tibialTubercle', region: 'tibia', mark: 'TT', surfaceSnap: true, workflows: ['knee'] },
   { id: 'ankleCentre', region: 'ankle', mark: 'A', surfaceSnap: false, workflows: ['rotation', 'knee', 'coronal'] },
   { id: 'plafondMedial', region: 'ankle', mark: 'PM', surfaceSnap: true, workflows: ['coronal'] },
@@ -181,10 +181,47 @@ export interface SphereFitResult {
   readonly pointCount: number;
 }
 
+/** Eigenvalues (descending) of a 3x3 symmetric matrix via cyclic Jacobi rotations (exact to ~1e-14). */
+function symmetric3x3Eigenvalues(
+  a00: number, a01: number, a02: number,
+  a11: number, a12: number,
+  a22: number,
+): [number, number, number] {
+  const m = [
+    [a00, a01, a02],
+    [a01, a11, a12],
+    [a02, a12, a22],
+  ];
+  for (let sweep = 0; sweep < 24; sweep++) {
+    let p = 0, q = 1;
+    let maxOff = Math.abs(m[0][1]);
+    if (Math.abs(m[0][2]) > maxOff) { maxOff = Math.abs(m[0][2]); p = 0; q = 2; }
+    if (Math.abs(m[1][2]) > maxOff) { maxOff = Math.abs(m[1][2]); p = 1; q = 2; }
+    if (maxOff <= 1e-14) break;
+    const app = m[p][p], aqq = m[q][q], apq = m[p][q];
+    const tau = (aqq - app) / (2 * apq);
+    const t = tau >= 0 ? 1 / (tau + Math.hypot(1, tau)) : -1 / (-tau + Math.hypot(1, tau));
+    const c = 1 / Math.hypot(1, t);
+    const s = t * c;
+    const r = 3 - p - q;
+    const arp = m[r][p], arq = m[r][q];
+    m[p][p] = app - t * apq;
+    m[q][q] = aqq + t * apq;
+    m[p][q] = 0;
+    m[q][p] = 0;
+    m[r][p] = c * arp - s * arq;
+    m[p][r] = m[r][p];
+    m[r][q] = s * arp + c * arq;
+    m[q][r] = m[r][q];
+  }
+  const vals = [m[0][0], m[1][1], m[2][2]].sort((x, y) => y - x);
+  return [vals[0], vals[1], vals[2]];
+}
+
 /**
- * Algebraic least-squares 3D sphere fit from `>= 4` non-coplanar patient-mm surface points (e.g. femoral head
- * subchondral cortex). Shifts coordinates to the centroid before solving the 4x4 normal equations for stability.
- * Returns null if fewer than 4 points are supplied or if the points are coplanar/collinear.
+ * Algebraic least-squares 3D sphere fit from `>= 4` well-distributed patient-mm cortical points (e.g. femoral head
+ * subchondral cortex). Shifts coordinates to the centroid before solving the 4x4 normal equations and rejects
+ * nearly coplanar / shallow point clouds whose out-of-plane depth cannot constrain a stable 3D centre.
  */
 export function fitSphere3D(points: readonly Vec3[]): SphereFitResult | null {
   const n = points.length;
@@ -192,6 +229,21 @@ export function fitSphere3D(points: readonly Vec3[]): SphereFitResult | null {
   let mx = 0, my = 0, mz = 0;
   for (const p of points) { mx += p[0]; my += p[1]; mz += p[2]; }
   mx /= n; my /= n; mz /= n;
+
+  // Check 3D spatial conditioning via principal spread of centered points before solving normal equations.
+  let c00 = 0, c01 = 0, c02 = 0, c11 = 0, c12 = 0, c22 = 0;
+  let maxDistFromMean = 0;
+  for (const p of points) {
+    const qx = p[0] - mx, qy = p[1] - my, qz = p[2] - mz;
+    c00 += qx * qx; c01 += qx * qy; c02 += qx * qz;
+    c11 += qy * qy; c12 += qy * qz; c22 += qz * qz;
+    const d = Math.hypot(qx, qy, qz);
+    if (d > maxDistFromMean) maxDistFromMean = d;
+  }
+  const [eMax, , eMin] = symmetric3x3Eigenvalues(c00 / n, c01 / n, c02 / n, c11 / n, c12 / n, c22 / n);
+  const sigmaMax = Math.sqrt(Math.max(0, eMax));
+  const sigmaMin = Math.sqrt(Math.max(0, eMin));
+  if (!(sigmaMax > 1e-6) || sigmaMin < 1.5 || sigmaMin / sigmaMax < 0.10) return null;
 
   // Normal equations A^T A x = A^T b where row i of A is [2 qx, 2 qy, 2 qz, 1], b_i = |q_i|^2,
   // and x = [cx, cy, cz, r^2 - |c|^2].
@@ -206,8 +258,10 @@ export function fitSphere3D(points: readonly Vec3[]): SphereFitResult | null {
     const row = [2 * qx, 2 * qy, 2 * qz, 1];
     const rhs = qx * qx + qy * qy + qz * qz;
     for (let r = 0; r < 4; r++) {
-      for (let c = 0; c < 4; c++) M[r][c] += row[r] * row[c];
-      M[r][4] += row[r] * rhs;
+      for (let c = 0; c < 5; c++) {
+        if (c < 4) M[r][c] += row[r] * row[c];
+        else M[r][4] += row[r] * rhs;
+      }
     }
   }
 
@@ -236,6 +290,8 @@ export function fitSphere3D(points: readonly Vec3[]): SphereFitResult | null {
   const rSq = d + cx * cx + cy * cy + cz * cz;
   if (!Number.isFinite(rSq) || rSq <= 1e-6) return null;
   const radiusMm = Math.sqrt(rSq);
+  // Reject geometrically runaway spheres whose fitted radius far exceeds the sampled point cloud span.
+  if (radiusMm > maxDistFromMean * 4.0) return null;
   const center: Vec3 = [mx + cx, my + cy, mz + cz];
   let errSqSum = 0;
   for (const p of points) {
@@ -296,10 +352,10 @@ export function computeOrtho3dMeasurements(side: Ortho3dSide, lm: Ortho3dLandmar
   const tibMechUp = tibialKnee && ankleCentre ? unit3(sub3(tibialKnee, ankleCentre)) : null;
   const limbMechUp = lm.hipCentre && ankleCentre ? unit3(sub3(lm.hipCentre, ankleCentre)) : null;
 
-  // Mechanical anatomical frames MUST come from real anatomical medial-lateral landmarks (never CT-table axes),
-  // so partial landmark sets cannot report rotation-dependent mechanical verdicts.
+  // Mechanical anatomical frames MUST come from that bone's own anatomical medial-lateral landmarks (never CT-table
+  // axes, and never a femoral reference for the tibial frame) so tibial slope is strictly independent of femur rotation.
   const femLatHint = pclVec ?? femCondyleVec;
-  const tibLatHint = proxTibPostVec ?? plateauCorVec ?? pclVec ?? plafondCorVec;
+  const tibLatHint = proxTibPostVec ?? plateauCorVec ?? plafondCorVec;
   const limbLatHint = pclVec ?? femCondyleVec ?? plateauCorVec ?? proxTibPostVec;
 
   const femFrame = femMechUp && femLatHint && lm.kneeCentre

@@ -13,8 +13,8 @@ import {
   scale3, sub3, unit3,
 } from '../imaging/surgical/se3';
 import {
-  disposeObject3D, type SceneLabelAnchor, type SceneLayer, type ScenePointerContext, type ScenePointerHandler,
-  type ScenePointerRay,
+  disposeObject3D, type SceneHoverResult, type SceneLabelAnchor, type SceneLayer, type ScenePointerContext,
+  type ScenePointerHandler, type ScenePointerRay,
 } from './scene3d/sceneLayer';
 
 const ARC_SEGMENTS = 36;
@@ -414,6 +414,7 @@ interface ActiveDrag {
   readonly kind: GizmoSpec['kind'];
   readonly part: HandleTarget['part'];
   readonly pointerId: number;
+  readonly initialSpec: GizmoSpec;
   readonly startRayOrigin: Vec3;
   readonly planeNormal: Vec3;
   readonly startPlaneS: number;
@@ -425,8 +426,10 @@ interface ActiveDrag {
 export interface GizmoControllerOptions {
   readonly id?: string;
   readonly boneOpacity?: number;
+  readonly onDragStart?: (id: string) => void;
   readonly onDragLive?: (event: GizmoDragEvent) => void;
   readonly onCommit?: (event: GizmoDragEvent) => void;
+  readonly onCancel?: (id: string) => void;
   /** Optional fallback handler invoked when a left click misses all handles (e.g. placing the next landmark). */
   readonly onBackgroundClick?: (ctx: ScenePointerContext, event: PointerEvent) => boolean;
 }
@@ -450,6 +453,7 @@ export class GizmoController {
       onPointerDown: (ctx, event) => this.handlePointerDown(ctx, event),
       onPointerMove: (ctx, event) => this.handlePointerMove(ctx, event),
       onPointerUp: (ctx, event) => this.handlePointerUp(ctx, event),
+      onPointerCancel: (ctx, event) => this.handlePointerCancel(ctx, event),
       onPointerClick: (ctx, event) => this.handlePointerClick(ctx, event),
       onPointerHover: ctx => this.handlePointerHover(ctx),
     };
@@ -588,13 +592,13 @@ export class GizmoController {
     return best?.target ?? null;
   }
 
-  handlePointerHover(ctx: ScenePointerContext): string | null {
-    if (this.drag) return 'grabbing';
+  handlePointerHover(ctx: ScenePointerContext): SceneHoverResult | null {
+    if (this.drag) return { cursor: 'grabbing', redraw: false };
     const hit = this.hitTest(ctx);
     const prev = this.hovered;
     const next = hit ? { id: hit.id, part: hit.part } : null;
     if (prev?.id === next?.id && prev?.part === next?.part) {
-      return next ? 'grab' : null;
+      return next ? { cursor: 'grab', redraw: false } : null;
     }
     this.hovered = next;
     if (prev) {
@@ -605,7 +609,7 @@ export class GizmoController {
       const newNode = this.nodes.get(next.id);
       if (newNode) this.syncNode(newNode, newNode.spec);
     }
-    return next ? 'grab' : null;
+    return { cursor: next ? 'grab' : null, redraw: true };
   }
 
   handlePointerDown(ctx: ScenePointerContext, event: PointerEvent): boolean {
@@ -627,6 +631,7 @@ export class GizmoController {
       kind: hit.kind,
       part: hit.part,
       pointerId: event.pointerId,
+      initialSpec: node.spec,
       startRayOrigin: ctx.ray.origin,
       planeNormal: ctx.cameraForward,
       startPlaneS,
@@ -636,6 +641,7 @@ export class GizmoController {
     };
     this.hovered = { id: hit.id, part: hit.part };
     this.syncNode(node, node.spec);
+    this.options.onDragStart?.(hit.id);
     return true;
   }
 
@@ -725,10 +731,30 @@ export class GizmoController {
     return true;
   }
 
-  handlePointerUp(_ctx: ScenePointerContext, event: PointerEvent): boolean {
+  /** Aborts any active drag, restoring the handle to its pre-drag position without firing onCommit. */
+  cancelDrag(): boolean {
+    const drag = this.drag;
+    if (!drag) return false;
+    this.drag = null;
+    this.hovered = null;
+    const node = this.nodes.get(drag.id);
+    if (node) this.syncNode(node, drag.initialSpec);
+    this.options.onCancel?.(drag.id);
+    return true;
+  }
+
+  handlePointerCancel(_ctx: ScenePointerContext, event: PointerEvent): boolean {
     const drag = this.drag;
     if (!drag) return false;
     if (event.pointerId !== drag.pointerId) return false;
+    return this.cancelDrag();
+  }
+
+  handlePointerUp(ctx: ScenePointerContext, event: PointerEvent): boolean {
+    const drag = this.drag;
+    if (!drag) return false;
+    if (event.pointerId !== drag.pointerId) return false;
+    if (event.type === 'pointercancel') return this.handlePointerCancel(ctx, event);
     this.drag = null;
     const node = this.nodes.get(drag.id);
     if (node) this.syncNode(node, node.spec);

@@ -48,17 +48,25 @@ export interface ScenePointerContext {
   readonly pickSurface: () => Vec3 | null;
 }
 
+export interface SceneHoverResult {
+  readonly cursor: string | null;
+  /** True when the layer's visual hover highlight changed and requires a 3D redraw even if the cursor string did not change. */
+  readonly redraw?: boolean;
+}
+
 export interface ScenePointerHandler {
   /** Return true to claim the pointer down + subsequent drag, suppressing VolumeView camera orbit/pick. */
   onPointerDown?: (ctx: ScenePointerContext, event: PointerEvent) => boolean;
   /** Invoked imperatively on each pointer move while claimed (must avoid VolumeView React re-renders). */
   onPointerMove?: (ctx: ScenePointerContext, event: PointerEvent) => boolean;
-  /** Invoked on pointer up / cancel to commit the completed gesture. */
+  /** Invoked on pointer up to commit the completed gesture. */
   onPointerUp?: (ctx: ScenePointerContext, event: PointerEvent) => boolean;
+  /** Invoked on pointer cancel to roll back an in-progress gesture without committing. */
+  onPointerCancel?: (ctx: ScenePointerContext, event: PointerEvent) => boolean;
   /** Invoked on a still left click (pointer down + up without orbit/pan drag) when no handle claimed the press. */
   onPointerClick?: (ctx: ScenePointerContext, event: PointerEvent) => boolean;
-  /** Optional hover check when no drag is active; returns preferred CSS cursor or null. */
-  onPointerHover?: (ctx: ScenePointerContext) => string | null;
+  /** Optional hover check when no drag is active; returns preferred CSS cursor / redraw flag, or null. */
+  onPointerHover?: (ctx: ScenePointerContext) => SceneHoverResult | string | null;
 }
 
 export interface SceneLayer {

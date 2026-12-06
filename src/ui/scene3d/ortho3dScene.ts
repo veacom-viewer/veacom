@@ -183,8 +183,10 @@ export interface Ortho3dSceneCallbacks {
   readonly boneOpacity?: number;
   /** Fired imperatively during 60 fps drag (no VolumeView React re-render). */
   readonly onLandmarkDragLive?: (key: Ortho3dLandmarkKey, position: Vec3, measured: Ortho3dMeasurements) => void;
-  /** Fired once on pointer up after dragging a landmark handle. */
-  readonly onLandmarkCommit?: (key: Ortho3dLandmarkKey, position: Vec3) => void;
+  /** Fired once on pointer up after dragging a landmark handle, bound to the limb side active when the drag began. */
+  readonly onLandmarkCommit?: (key: Ortho3dLandmarkKey, position: Vec3, side: Ortho3dSide) => void;
+  /** Fired when an in-progress drag is cancelled (pointercancel or side switch) after rolling back the scene. */
+  readonly onLandmarkCancel?: () => void;
   /** Fired when user left-clicks the bone surface while a landmark is armed for placement. */
   readonly onSurfacePlace?: (position: Vec3) => boolean;
 }
@@ -215,6 +217,8 @@ export class Ortho3dSceneLayer {
   private sphereSamples: readonly Vec3[] = [];
   private measurements: Ortho3dMeasurements;
   private cachedLabels: SceneLabelAnchor[] = [];
+  private dragSide: Ortho3dSide | null = null;
+  private dragInitialLandmarks: Ortho3dLandmarks | null = null;
   private disposed = false;
 
   constructor(callbacks: Ortho3dSceneCallbacks) {
@@ -236,8 +240,10 @@ export class Ortho3dSceneLayer {
 
     this.gizmos = new GizmoController({
       id: `${ORTHO3D_LAYER_ID}-gizmos`,
+      onDragStart: () => this.handleGizmoStart(),
       onDragLive: event => this.handleGizmoLive(event),
       onCommit: event => this.handleGizmoCommit(event),
+      onCancel: () => this.handleGizmoCancel(),
       onBackgroundClick: ctx => this.handleBackgroundClick(ctx),
     });
 
@@ -270,12 +276,27 @@ export class Ortho3dSceneLayer {
     return this.measurements;
   }
 
+  /** Cancels any active handle drag and rolls back the 3D scene and 2D MPR overlay cleanly. */
+  cancelDrag(): boolean {
+    return this.gizmos.cancelDrag();
+  }
+
+  private handleGizmoStart(): void {
+    this.dragSide = this.side;
+    this.dragInitialLandmarks = { ...this.landmarks };
+  }
+
   private handleGizmoLive(event: GizmoDragEvent): void {
     if (event.kind !== 'point') return;
     const key = event.id as Ortho3dLandmarkKey;
+    const activeSide = this.dragSide ?? this.side;
+    if (key === 'hipCentre') {
+      this.headSphere.visible = false;
+      this.spherePointsGroup.visible = false;
+    }
     const nextLandmarks: Ortho3dLandmarks = { ...this.landmarks, [key]: event.position };
     this.landmarks = nextLandmarks;
-    this.measurements = computeOrtho3dMeasurements(this.side, nextLandmarks);
+    this.measurements = computeOrtho3dMeasurements(activeSide, nextLandmarks);
     this.rebuildGeometryAndMpr();
     this.callbacks.onLandmarkDragLive?.(key, event.position, this.measurements);
   }
@@ -283,7 +304,25 @@ export class Ortho3dSceneLayer {
   private handleGizmoCommit(event: GizmoDragEvent): void {
     if (event.kind !== 'point') return;
     const key = event.id as Ortho3dLandmarkKey;
-    this.callbacks.onLandmarkCommit?.(key, event.position);
+    const commitSide = this.dragSide ?? this.side;
+    this.dragSide = null;
+    this.dragInitialLandmarks = null;
+    this.callbacks.onLandmarkCommit?.(key, event.position, commitSide);
+  }
+
+  private handleGizmoCancel(): void {
+    const initial = this.dragInitialLandmarks;
+    const cancelSide = this.dragSide ?? this.side;
+    this.dragSide = null;
+    this.dragInitialLandmarks = null;
+    if (initial) {
+      this.landmarks = initial;
+      this.measurements = computeOrtho3dMeasurements(cancelSide, initial);
+      this.headSphere.visible = Boolean(this.sphereFit);
+      this.spherePointsGroup.visible = true;
+      this.rebuildGeometryAndMpr();
+    }
+    this.callbacks.onLandmarkCancel?.();
   }
 
   private handleBackgroundClick(ctx: ScenePointerContext): boolean {
@@ -302,10 +341,14 @@ export class Ortho3dSceneLayer {
     sphereSamples: readonly Vec3[];
   }): Ortho3dMeasurements {
     if (this.disposed) return this.measurements;
+    if (this.gizmos.isDragging && state.side !== this.side) {
+      this.gizmos.cancelDrag();
+    }
     this.side = state.side;
     this.landmarks = state.landmarks;
     this.sphereFit = state.sphereFit;
     this.sphereSamples = state.sphereSamples;
+    this.spherePointsGroup.visible = true;
     this.measurements = computeOrtho3dMeasurements(state.side, state.landmarks);
 
     // Sync draggable 3D landmark handles in place (reusing GPU buffers).

@@ -8,14 +8,14 @@ import type { Vec3, Volume } from '../model';
 import { useTranslation } from '../i18n/react';
 import type { MessageKey } from '../i18n';
 import {
-  computeOrtho3dMeasurements, fitSphere3D, formatOrtho3dSummary, landmarksForWorkflow, ORTHO3D_NORMALS,
+  computeOrtho3dMeasurements, formatOrtho3dSummary, landmarksForWorkflow, ORTHO3D_NORMALS,
   type Ortho3dLandmarkKey, type Ortho3dMeasurements, type Ortho3dMetricKey,
-  type Ortho3dSide, type Ortho3dWorkflow, type SphereFitResult,
+  type Ortho3dSide, type Ortho3dWorkflow,
 } from '../imaging/surgical/ortho3d';
 import {
   applyOrtho3dClearLandmark, applyOrtho3dDragCommit, applyOrtho3dPoint, applyOrtho3dReset, applyOrtho3dUndo,
-  createInitialOrtho3dDrafts, landmarkSpecOf, nextUnplacedLandmark,
-  type Ortho3dDrafts, type Ortho3dPlaceSource, type Ortho3dSideDraft,
+  assessOrtho3dSphere, createInitialOrtho3dDrafts, landmarkSpecOf, nextUnplacedLandmark, reconcileDraftForWorkflow,
+  workflowSupportsSphere, type Ortho3dDrafts, type Ortho3dPlaceSource, type Ortho3dSideDraft,
 } from '../ui/scene3d/ortho3dDraft';
 import { ORTHO3D_LAYER_ID, Ortho3dSceneLayer } from '../ui/scene3d/ortho3dScene';
 import { surgicalSceneKey } from '../ui/scene3d/surgicalSceneStore';
@@ -76,12 +76,13 @@ const METRIC_I18N: Record<Ortho3dMetricKey, MessageKey> = {
   LDTA: 'ortho3d.metric.LDTA',
 };
 
-export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCrosshairChange, onClose }: {
+export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crosshairSource = 'crosshair-2d', onCrosshairChange, onClose }: {
   volume: Volume;
   sessionRef: RefObject<SurgerySession | null>;
   sceneReady: boolean;
   crosshair: Vec3 | null;
-  onCrosshairChange: (point: Vec3) => void;
+  crosshairSource?: Ortho3dPlaceSource;
+  onCrosshairChange: (point: Vec3, fromSurface?: boolean) => void;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -97,7 +98,8 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCros
 
   const draft = drafts[side];
   const { landmarks, armed, sphereMode, sphereSamples, history } = draft;
-  const sphereFit: SphereFitResult | null = sphereSamples.length >= 4 ? fitSphere3D(sphereSamples) : null;
+  const sphereAssessment = assessOrtho3dSphere(sphereSamples);
+  const sphereFit = sphereAssessment.fit;
   const measurements = computeOrtho3dMeasurements(side, landmarks);
   const visibleSpecs = landmarksForWorkflow(workflow);
   const visibleMetrics = WORKFLOW_METRICS[workflow];
@@ -116,12 +118,13 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCros
       }
       return false;
     }
-    setStatusMessage('');
+    setStatusMessage(outcome.sphereUnderconstrained ? t('ortho3d.sphereUnderconstrained') : '');
     setDrafts(prev => ({ ...prev, [side]: outcome.draft }));
-    onCrosshairChange(point);
+    onCrosshairChange(point, source === 'surface-3d');
     return true;
   };
   const handleSurfacePlace = useEffectEvent((point: Vec3) => placePoint(point, 'surface-3d'));
+  const initialBoneOpacity = useEffectEvent(() => (boneDimmed ? 0.65 : 1));
 
   const handleDragLive = useEffectEvent((key: Ortho3dLandmarkKey, _pos: Vec3, live: Ortho3dMeasurements) => {
     const el = liveReadoutRef.current;
@@ -135,10 +138,14 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCros
     el.textContent = parts.join(' · ');
   });
 
-  const handleDragCommit = useEffectEvent((key: Ortho3dLandmarkKey, position: Vec3) => {
+  const handleDragCommit = useEffectEvent((key: Ortho3dLandmarkKey, position: Vec3, commitSide: Ortho3dSide) => {
     if (liveReadoutRef.current) liveReadoutRef.current.textContent = '';
-    setDrafts(prev => ({ ...prev, [side]: applyOrtho3dDragCommit(prev[side], key, position) }));
-    onCrosshairChange(position);
+    setDrafts(prev => ({ ...prev, [commitSide]: applyOrtho3dDragCommit(prev[commitSide], key, position) }));
+    onCrosshairChange(position, landmarkSpecOf(key).surfaceSnap);
+  });
+
+  const handleDragCancel = useEffectEvent(() => {
+    if (liveReadoutRef.current) liveReadoutRef.current.textContent = '';
   });
 
   // Mount and dispose the imperative Ortho 3D SceneLayer on VolumeView's SurgerySession.
@@ -147,35 +154,45 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCros
     if (!sceneReady || !session) return;
     const orthoLayer = new Ortho3dSceneLayer({
       scopeKey,
-      boneOpacity: 0.65,
+      boneOpacity: initialBoneOpacity(),
       onLandmarkDragLive: (key, pos, live) => handleDragLive(key, pos, live),
-      onLandmarkCommit: (key, pos) => handleDragCommit(key, pos),
+      onLandmarkCommit: (key, pos, commitSide) => handleDragCommit(key, pos, commitSide),
+      onLandmarkCancel: () => handleDragCancel(),
       onSurfacePlace: pos => handleSurfacePlace(pos),
     });
     layerRef.current = orthoLayer;
     session.setLayer(orthoLayer.layer);
     return () => {
       if (layerRef.current === orthoLayer) layerRef.current = null;
-      sessionRef.current?.removeLayer(ORTHO3D_LAYER_ID);
+      if (session.getLayer(ORTHO3D_LAYER_ID) === orthoLayer.layer) {
+        session.removeLayer(ORTHO3D_LAYER_ID);
+      }
     };
   }, [sceneReady, scopeKey, sessionRef]);
 
-  // Keep 3D handles, axes, arcs, and 2D MPR primitives synced whenever React state commits.
+  // Sync committed state into the imperative Three.js layer; depends only on state references (never newly allocated derived fits).
   useEffect(() => {
     const orthoLayer = layerRef.current;
-    if (!orthoLayer) return;
-    orthoLayer.sync({ side, landmarks, selectedLandmark: armed, sphereFit, sphereSamples });
+    if (!sceneReady || !orthoLayer) return;
+    const fit = assessOrtho3dSphere(sphereSamples).fit;
+    orthoLayer.sync({ side, landmarks, selectedLandmark: armed, sphereFit: fit, sphereSamples });
     sessionRef.current?.requestRender();
-  }, [side, landmarks, armed, sphereFit, sphereSamples, sessionRef]);
+  }, [sceneReady, scopeKey, side, landmarks, armed, sphereSamples, sessionRef]);
 
-  useEffect(() => {
-    sessionRef.current?.updateLayer(ORTHO3D_LAYER_ID, { boneOpacity: boneDimmed ? 0.65 : 1 });
-  }, [boneDimmed, sceneReady, sessionRef]);
+  const changeBoneDimmed = (dimmed: boolean) => {
+    setBoneDimmed(dimmed);
+    sessionRef.current?.updateLayer(ORTHO3D_LAYER_ID, { boneOpacity: dimmed ? 0.65 : 1 });
+  };
 
   const switchSide = (nextSide: Ortho3dSide) => {
     if (nextSide === side) return;
+    layerRef.current?.cancelDrag();
     if (liveReadoutRef.current) liveReadoutRef.current.textContent = '';
     setStatusMessage('');
+    setDrafts(prev => {
+      const reconciled = reconcileDraftForWorkflow(prev[nextSide], workflow);
+      return reconciled === prev[nextSide] ? prev : { ...prev, [nextSide]: reconciled };
+    });
     setSide(nextSide);
   };
 
@@ -197,13 +214,13 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCros
     const pt = landmarks[key];
     if (!pt) return;
     updateCurrentDraft(prev => ({ ...prev, armed: key }));
-    onCrosshairChange(pt);
+    onCrosshairChange(pt, landmarkSpecOf(key).surfaceSnap);
     sessionRef.current?.focusAxis(pt, [0, -1, 0], 210, 0);
   };
 
   const undo = () => {
     setStatusMessage('');
-    updateCurrentDraft(prev => applyOrtho3dUndo(prev));
+    updateCurrentDraft(prev => applyOrtho3dUndo(prev, workflow));
   };
 
   const resetAll = () => {
@@ -243,7 +260,9 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCros
   const placedCount = visibleSpecs.filter(spec => Boolean(landmarks[spec.id])).length;
   const armedSpec = armed ? landmarkSpecOf(armed) : null;
   const placementHint = sphereMode
-    ? t('ortho3d.sphereHint', { count: sphereSamples.length })
+    ? sphereAssessment.status === 'underconstrained'
+      ? t('ortho3d.sphereUnderconstrained')
+      : t('ortho3d.sphereHint', { count: sphereSamples.length })
     : armedSpec
       ? armedSpec.id === 'hipCentre'
         ? t('ortho3d.placeHintHip')
@@ -269,7 +288,7 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCros
       </div>
       <label className="anatomy-row">
         <span className="anatomy-name">{t('ortho3d.dimBone')}</span>
-        <input data-action="ortho3d-dim-bone" type="checkbox" role="switch" checked={boneDimmed} onChange={event => setBoneDimmed(event.target.checked)} />
+        <input data-action="ortho3d-dim-bone" type="checkbox" role="switch" checked={boneDimmed} onChange={event => changeBoneDimmed(event.target.checked)} />
       </label>
     </div>
 
@@ -332,13 +351,13 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCros
       <div className="ortho3d-row">
         <h3>{t('ortho3d.landmarksCount', { placed: placedCount, total: visibleSpecs.length })}</h3>
         <button type="button" className="secondary-button compact" data-action="ortho3d-place-crosshair"
-          disabled={!crosshair || (!armed && !sphereMode)} onClick={() => { if (crosshair) placePoint(crosshair, 'crosshair-2d'); }}>
+          disabled={!crosshair || (!armed && !sphereMode)} onClick={() => { if (crosshair) placePoint(crosshair, crosshairSource); }}>
           {t('ortho3d.useCrosshair')}
         </button>
       </div>
       <p className="field-help">{placementHint}</p>
 
-      {(workflow === 'all' || workflow === 'rotation' || workflow === 'coronal') && <div className="ortho3d-sphere">
+      {workflowSupportsSphere(workflow) && <div className="ortho3d-sphere">
         <div className="ortho3d-row">
           <button type="button" className="secondary-button compact" data-action="ortho3d-sphere-toggle"
             aria-pressed={sphereMode} onClick={() => {
@@ -351,7 +370,9 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCros
             onClick={() => updateCurrentDraft(prev => ({
               ...prev,
               sphereSamples: [],
-              history: [...prev.history.slice(-39), { landmarks: prev.landmarks, sphereSamples: prev.sphereSamples }],
+              history: [...prev.history.slice(-39), {
+                landmarks: prev.landmarks, armed: prev.armed, sphereMode: prev.sphereMode, sphereSamples: prev.sphereSamples,
+              }],
             }))}>
             {t('ortho3d.clearSphere')}
           </button>}

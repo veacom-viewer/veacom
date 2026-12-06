@@ -15,7 +15,8 @@ import { SceneLayerRegistry, type ScenePointerContext } from '../src/ui/scene3d/
 import { surgicalScene } from '../src/ui/scene3d/surgicalSceneStore';
 import type { Vec3 } from '../src/model';
 
-const fakePointerEvent = (button = 0, pointerId = 1): PointerEvent => ({ button, shiftKey: false, pointerId } as PointerEvent);
+const fakePointerEvent = (button = 0, pointerId = 1, type = 'pointerup'): PointerEvent =>
+  ({ button, shiftKey: false, pointerId, type } as PointerEvent);
 
 function makeCtx(
   cameraPos: Vec3,
@@ -72,8 +73,10 @@ describe('Reusable 3D gizmo kit (gizmos3d)', () => {
     ]);
 
     const cam: Vec3 = [10, -200, 20];
-    // Hover over pt-a -> grab cursor; hover over non-interactive pt-locked -> null.
-    assert.equal(controller.handlePointerHover(makeCtx(cam, [10, 0, 20])), 'grab');
+    // Regression (#9): hover reports redraw=true on enter/switch/leave even when cursor stays 'grab' (Orbit mode).
+    assert.deepEqual(controller.handlePointerHover(makeCtx(cam, [10, 0, 20])), { cursor: 'grab', redraw: true });
+    assert.deepEqual(controller.handlePointerHover(makeCtx(cam, [10, 0, 20])), { cursor: 'grab', redraw: false });
+    assert.deepEqual(controller.handlePointerHover(makeCtx(cam, [50, 0, 20])), { cursor: null, redraw: true });
     assert.equal(controller.handlePointerHover(makeCtx(cam, [50, 0, 20])), null);
 
     // Regression (#16): background pointerDown leaves orbit drags unclaimed; only still handlePointerClick invokes onBackgroundClick.
@@ -179,12 +182,15 @@ describe('Reusable 3D gizmo kit (gizmos3d)', () => {
 
     let liveCount = 0;
     let commitCount = 0;
+    let cancelCount = 0;
+    let lastCommitSide: string | null = null;
     let placedClicks = 0;
     let lastLive: Ortho3dMeasurements | null = null;
     const orthoLayer = new Ortho3dSceneLayer({
       scopeKey,
       onLandmarkDragLive: (_key, _pos, m) => { liveCount++; lastLive = m; },
-      onLandmarkCommit: () => { commitCount++; },
+      onLandmarkCommit: (_key, _pos, commitSide) => { commitCount++; lastCommitSide = commitSide; },
+      onLandmarkCancel: () => { cancelCount++; },
       onSurfacePlace: () => { placedClicks++; return true; },
     });
     registry.setLayer(orthoLayer.layer);
@@ -254,9 +260,31 @@ describe('Reusable 3D gizmo kit (gizmos3d)', () => {
     const p95 = frameTimes[Math.floor(frameTimes.length * 0.95)];
     assert.equal(liveCount, 120);
     assert.equal(commitCount, 1);
+    assert.equal(lastCommitSide, 'R');
     assert.ok(lastLive !== null);
     assert.ok(Math.abs(((lastLive as Ortho3dMeasurements).metrics.ttTg?.value ?? 0) - 28.0) < 0.05);
     assert.ok(p95 < 8, `Expected drag + 3-pane MPR sync p95 < 8 ms, got ${p95.toFixed(3)} ms`);
+
+    // Regression (#8): pointercancel rolls back both 3D handle and 2D MPR primitives without committing!
+    orthoLayer.sync({ side: 'R', landmarks: lmR, selectedLandmark: 'tibialTubercle', sphereFit: null, sphereSamples: [] });
+    const commitBeforeCancel = commitCount;
+    assert.equal(orthoLayer.gizmos.handlePointerDown(makeCtx(cam, ttStart), fakePointerEvent(0, 7, 'pointerdown')), true);
+    orthoLayer.gizmos.handlePointerMove(makeCtx(cam, [ttStart[0] - 9, ttStart[1], ttStart[2]]), fakePointerEvent(0, 7, 'pointermove'));
+    assert.ok(Math.abs((orthoLayer.currentMeasurements.metrics.ttTg?.value ?? 0) - 31.0) < 0.05);
+    assert.equal(orthoLayer.gizmos.handlePointerCancel(makeCtx(cam, [ttStart[0] - 9, ttStart[1], ttStart[2]]), fakePointerEvent(0, 7, 'pointercancel')), true);
+    assert.equal(commitCount, commitBeforeCancel, 'pointercancel must NEVER commit');
+    assert.equal(cancelCount, 1);
+    assert.ok(Math.abs((orthoLayer.currentMeasurements.metrics.ttTg?.value ?? 0) - 22.0) < 0.05, 'pointercancel must roll back measurements');
+    const rolledBackTt = surgicalScene.getPrimitives(scopeKey).find(p => p.id === 'ortho3d-pt-tibialTubercle');
+    assert.ok(rolledBackTt && rolledBackTt.kind === 'point' && dist3(rolledBackTt.point, ttStart) < 1e-6, 'pointercancel must roll back 2D MPR primitive');
+
+    // Regression (#1): switching sides mid-drag cancels the drag and NEVER commits into the new side!
+    assert.equal(orthoLayer.gizmos.handlePointerDown(makeCtx(cam, ttStart), fakePointerEvent(0, 9, 'pointerdown')), true);
+    orthoLayer.gizmos.handlePointerMove(makeCtx(cam, [ttStart[0] - 8, ttStart[1], ttStart[2]]), fakePointerEvent(0, 9, 'pointermove'));
+    orthoLayer.sync({ side: 'L', landmarks: {}, selectedLandmark: 'hipCentre', sphereFit: null, sphereSamples: [] });
+    orthoLayer.gizmos.handlePointerUp(makeCtx(cam, [ttStart[0] - 8, ttStart[1], ttStart[2]]), fakePointerEvent(0, 9, 'pointerup'));
+    assert.equal(commitCount, commitBeforeCancel, 'Switching sides mid-drag must cancel and never commit into the other limb');
+    assert.equal(orthoLayer.gizmos.isDragging, false);
 
     // Dispose and verify surgicalScene cleaned up completely.
     registry.removeLayer(ORTHO3D_LAYER_ID);

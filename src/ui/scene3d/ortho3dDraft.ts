@@ -1,14 +1,17 @@
 // Pure per-side draft state and placement guard for Ortho 3D CT alignment: keeps landmarks, sphere-fit samples,
-// active armed target, and undo history strictly isolated between Right and Left limbs (#3), and prevents raw 3D
-// bone-surface clicks from placing internal volumetric centres like the femoral head centre (#6).
+// active armed target, and undo history strictly isolated between Right and Left limbs, blocks raw 3D surface picks
+// from placing internal centres, rejects poorly constrained sphere fits, and reconciles targets across workflows.
 import type { Vec3 } from '../../model';
 import {
   fitSphere3D, landmarksForWorkflow, ORTHO3D_LANDMARK_SPECS,
   type Ortho3dLandmarkKey, type Ortho3dLandmarks, type Ortho3dLandmarkSpec, type Ortho3dSide, type Ortho3dWorkflow,
+  type SphereFitResult,
 } from '../../imaging/surgical/ortho3d';
 
 export interface Ortho3dSnapshot {
   readonly landmarks: Ortho3dLandmarks;
+  readonly armed: Ortho3dLandmarkKey | null;
+  readonly sphereMode: boolean;
   readonly sphereSamples: readonly Vec3[];
 }
 
@@ -31,6 +34,11 @@ export function landmarkSpecOf(key: Ortho3dLandmarkKey): Ortho3dLandmarkSpec {
   const spec = SPEC_BY_ID.get(key);
   if (!spec) throw new Error(`Unknown Ortho 3D landmark: ${key}`);
   return spec;
+}
+
+/** Whether the active workflow exposes the femoral head sphere-fit tool. */
+export function workflowSupportsSphere(workflow: Ortho3dWorkflow): boolean {
+  return workflow === 'all' || workflow === 'rotation' || workflow === 'coronal';
 }
 
 /** True when a 3D bone-surface pick is clinically valid for the active draft state. */
@@ -56,6 +64,17 @@ export function nextUnplacedLandmark(
   return null;
 }
 
+/** Ensures armed landmark and sphereMode stay visible and valid inside the currently active workflow tab. */
+export function reconcileDraftForWorkflow(draft: Ortho3dSideDraft, workflow: Ortho3dWorkflow): Ortho3dSideDraft {
+  const visibleIds = new Set(landmarksForWorkflow(workflow).map(item => item.id));
+  const nextSphereMode = workflowSupportsSphere(workflow) ? draft.sphereMode : false;
+  const nextArmed = draft.armed && visibleIds.has(draft.armed)
+    ? draft.armed
+    : nextUnplacedLandmark(workflow, draft.landmarks);
+  if (nextSphereMode === draft.sphereMode && nextArmed === draft.armed) return draft;
+  return { ...draft, sphereMode: nextSphereMode, armed: nextArmed };
+}
+
 export function createEmptySideDraft(workflow: Ortho3dWorkflow = 'all'): Ortho3dSideDraft {
   return {
     landmarks: {},
@@ -74,14 +93,35 @@ export function createInitialOrtho3dDrafts(workflow: Ortho3dWorkflow = 'all'): O
 }
 
 function pushSnapshot(draft: Ortho3dSideDraft): readonly Ortho3dSnapshot[] {
-  return [...draft.history.slice(-39), { landmarks: draft.landmarks, sphereSamples: draft.sphereSamples }];
+  return [
+    ...draft.history.slice(-39),
+    {
+      landmarks: draft.landmarks,
+      armed: draft.armed,
+      sphereMode: draft.sphereMode,
+      sphereSamples: draft.sphereSamples,
+    },
+  ];
+}
+
+export type SphereFitAssessment =
+  | { readonly status: 'none' | 'need-more' | 'underconstrained'; readonly fit: null }
+  | { readonly status: 'fitted'; readonly fit: SphereFitResult };
+
+/** Classifies sphere samples so UI distinguishes < 4 points from nearly coplanar / ill-conditioned sets. */
+export function assessOrtho3dSphere(samples: readonly Vec3[]): SphereFitAssessment {
+  if (samples.length === 0) return { status: 'none', fit: null };
+  if (samples.length < 4) return { status: 'need-more', fit: null };
+  const fit = fitSphere3D(samples);
+  if (!fit) return { status: 'underconstrained', fit: null };
+  return { status: 'fitted', fit };
 }
 
 export type PlacePointOutcome =
-  | { readonly accepted: true; readonly draft: Ortho3dSideDraft }
+  | { readonly accepted: true; readonly draft: Ortho3dSideDraft; readonly sphereUnderconstrained?: boolean }
   | { readonly accepted: false; readonly reason: 'no-target' | 'internal-landmark'; readonly landmark?: Ortho3dLandmarkKey };
 
-/** Places a point on one limb's draft, enforcing surface vs internal landmark rules. */
+/** Places a point on one limb's draft, enforcing surface vs internal landmark rules and sphere conditioning. */
 export function applyOrtho3dPoint(
   draft: Ortho3dSideDraft,
   workflow: Ortho3dWorkflow,
@@ -90,10 +130,13 @@ export function applyOrtho3dPoint(
 ): PlacePointOutcome {
   if (draft.sphereMode) {
     const nextSamples = [...draft.sphereSamples, point];
-    const fit = fitSphere3D(nextSamples);
-    const nextLandmarks = fit ? { ...draft.landmarks, hipCentre: fit.center } : draft.landmarks;
+    const assessed = assessOrtho3dSphere(nextSamples);
+    const nextLandmarks = assessed.status === 'fitted'
+      ? { ...draft.landmarks, hipCentre: assessed.fit.center }
+      : draft.landmarks;
     return {
       accepted: true,
+      sphereUnderconstrained: assessed.status === 'underconstrained',
       draft: {
         ...draft,
         landmarks: nextLandmarks,
@@ -108,12 +151,16 @@ export function applyOrtho3dPoint(
     return { accepted: false, reason: 'internal-landmark', landmark: draft.armed };
   }
   const nextLandmarks: Ortho3dLandmarks = { ...draft.landmarks, [draft.armed]: point };
+  // Manual placement of hipCentre supersedes any previous sphere fit.
+  const clearSphere = draft.armed === 'hipCentre';
   return {
     accepted: true,
     draft: {
       ...draft,
       landmarks: nextLandmarks,
       armed: nextUnplacedLandmark(workflow, nextLandmarks, draft.armed),
+      sphereMode: clearSphere ? false : draft.sphereMode,
+      sphereSamples: clearSphere ? [] : draft.sphereSamples,
       history: pushSnapshot(draft),
     },
   };
@@ -124,9 +171,13 @@ export function applyOrtho3dDragCommit(
   key: Ortho3dLandmarkKey,
   position: Vec3,
 ): Ortho3dSideDraft {
+  // Manually dragging hipCentre supersedes the previous sphere fit so the wireframe never contradicts the centre.
+  const clearSphere = key === 'hipCentre';
   return {
     ...draft,
     landmarks: { ...draft.landmarks, [key]: position },
+    sphereMode: clearSphere ? false : draft.sphereMode,
+    sphereSamples: clearSphere ? [] : draft.sphereSamples,
     history: pushSnapshot(draft),
   };
 }
@@ -135,23 +186,27 @@ export function applyOrtho3dClearLandmark(draft: Ortho3dSideDraft, key: Ortho3dL
   if (!draft.landmarks[key]) return draft;
   const next: Ortho3dLandmarks = { ...draft.landmarks };
   delete next[key];
+  const clearSphere = key === 'hipCentre';
   return {
     ...draft,
     landmarks: next,
     armed: key,
+    sphereMode: clearSphere ? false : draft.sphereMode,
+    sphereSamples: clearSphere ? [] : draft.sphereSamples,
     history: pushSnapshot(draft),
   };
 }
 
-export function applyOrtho3dUndo(draft: Ortho3dSideDraft): Ortho3dSideDraft {
+export function applyOrtho3dUndo(draft: Ortho3dSideDraft, workflow: Ortho3dWorkflow = 'all'): Ortho3dSideDraft {
   const prev = draft.history.at(-1);
   if (!prev) return draft;
-  return {
-    ...draft,
+  return reconcileDraftForWorkflow({
     landmarks: prev.landmarks,
+    armed: prev.armed,
+    sphereMode: prev.sphereMode,
     sphereSamples: [...prev.sphereSamples],
     history: draft.history.slice(0, -1),
-  };
+  }, workflow);
 }
 
 export function applyOrtho3dReset(draft: Ortho3dSideDraft, workflow: Ortho3dWorkflow): Ortho3dSideDraft {

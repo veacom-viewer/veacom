@@ -487,8 +487,12 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
   const sessionRef = useRef<SurgerySession | null>(null);
   // The 2D chrome becomes inert while this view is open, so focus moves here (and back to the 3D button on close).
   const exportRef = useRef<AbortController | null>(null);
+  const [surfaceCrosshair, setSurfaceCrosshair] = useState<Vec3 | null>(null);
   const readCrosshair = useEffectEvent(() => crosshair);
-  const pickPoint = useEffectEvent(onCrosshairChange);
+  const pickPoint = useEffectEvent((point: Vec3) => {
+    setSurfaceCrosshair(point);
+    onCrosshairChange(point);
+  });
   const [mode, setMode] = useState<InteractionMode>('orbit');
   const [threshold, setThreshold] = useState(volume.series.modality === 'CT' ? 300 : volume.series.windowCenter);
   const [range, setRange] = useState<[number, number]>([-1000, 3000]);
@@ -543,7 +547,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
     setRendererName(null); setDisplayLevel(null);
     setError(null); setStatus(''); setDepth(null); setUndoCount(0); setRemovedCount(0); setExporting(false); setSelectionLabel('');
     setMode('orbit'); setFine(false); setDiameter(2); setMarker({ x: 0, y: 0, visible: false, outsideCrop: false });
-    setInnerEar({ phase: 'idle' }); setSceneLabels([]); setBoneShown(true); setGlass(false); setOrtho3dOpen(false); setSceneReady(false);
+    setInnerEar({ phase: 'idle' }); setSceneLabels([]); setBoneShown(true); setGlass(false); setOrtho3dOpen(false); setSurfaceCrosshair(null); setSceneReady(false);
     function initializeScene(canvas: HTMLCanvasElement, host: HTMLDivElement) {
       const selectedCrop = fullCrop(volume);
       setCrop(selectedCrop);
@@ -1002,12 +1006,18 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
             const ctx = pointerContext(event);
             const visible = layers.visibleLayers();
             let hoverCursor: string | null = null;
+            let needsHoverRedraw = false;
             for (let i = visible.length - 1; i >= 0; i--) {
-              const c = visible[i].interaction?.onPointerHover?.(ctx);
-              if (c) { hoverCursor = c; break; }
+              const res = visible[i].interaction?.onPointerHover?.(ctx);
+              if (typeof res === 'string') {
+                if (!hoverCursor) hoverCursor = res;
+              } else if (res) {
+                if (!hoverCursor && res.cursor) hoverCursor = res.cursor;
+                if (res.redraw) needsHoverRedraw = true;
+              }
             }
             const targetCursor = hoverCursor ?? defaultCursor();
-            if (canvas.style.cursor !== targetCursor) {
+            if (canvas.style.cursor !== targetCursor || needsHoverRedraw) {
               canvas.style.cursor = targetCursor;
               requestRender(false);
             }
@@ -1042,7 +1052,11 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
           if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
           const { layer } = activeInteraction;
           activeInteraction = null;
-          layer.interaction?.onPointerUp?.(pointerContext(event), event);
+          if (event.type === 'pointercancel') {
+            layer.interaction?.onPointerCancel?.(pointerContext(event), event);
+          } else {
+            layer.interaction?.onPointerUp?.(pointerContext(event), event);
+          }
           canvas.style.cursor = defaultCursor();
           requestRender(false);
           return;
@@ -1231,18 +1245,22 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       setInnerEar({ ...innerEar, shown: !innerEar.shown });
     } else if (innerEar.phase !== 'running') void findInnerEar();
   };
-  // Suspend the Inner Ear layer and cancel any in-flight ear run while Ortho 3D is open so boneOpacity=0 or late camera focus cannot interfere.
-  const syncEarSuspension = useEffectEvent((suspended: boolean) => {
-    if (suspended) {
+  const setOrtho3d = (open: boolean) => {
+    setOrtho3dOpen(open);
+    if (open) {
       innerEarRef.current?.abort();
       sessionRef.current?.updateLayer(INNER_EAR_LAYER_ID, { visible: false });
     } else if (innerEar.phase === 'ready' && innerEar.shown) {
       sessionRef.current?.updateLayer(INNER_EAR_LAYER_ID, { visible: true });
     }
-  });
-  useEffect(() => { syncEarSuspension(ortho3dOpen); }, [ortho3dOpen]);
+  };
   const toggleOrtho3d = () => {
-    setOrtho3dOpen(open => !open);
+    setOrtho3d(!ortho3dOpen);
+  };
+  const orthoCrosshairSource = crosshair && crosshair === surfaceCrosshair ? 'surface-3d' : 'crosshair-2d';
+  const handleOrthoCrosshairChange = (point: Vec3, fromSurface = false) => {
+    setSurfaceCrosshair(fromSurface ? point : null);
+    onCrosshairChange(point);
   };
   const changeBone = (shown: boolean) => { setBoneShown(shown); sessionRef.current?.updateLayer(INNER_EAR_LAYER_ID, { boneOpacity: shown ? EAR_BONE : 0 }); };
   const changeGlass = (next: boolean) => {
@@ -1361,8 +1379,9 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         {error && <div role="alert" className="v3d-error">{error}</div>}
       </div>
       {ortho3dOpen && <Suspense fallback={null}>
-        <Ortho3dPanel volume={volume} sessionRef={sessionRef} sceneReady={sceneReady} crosshair={crosshair}
-          onCrosshairChange={onCrosshairChange} onClose={() => setOrtho3dOpen(false)} />
+        <Ortho3dPanel key={volume.series.id} volume={volume} sessionRef={sessionRef} sceneReady={sceneReady}
+          crosshair={crosshair} crosshairSource={orthoCrosshairSource}
+          onCrosshairChange={handleOrthoCrosshairChange} onClose={() => setOrtho3d(false)} />
       </Suspense>}
       {!ortho3dOpen && research && innerEar.phase !== 'idle' && <aside className="anatomy-panel" data-usage-ignore aria-label={t('innerEar.panel')}>
         <p className="anatomy-notice">{t('innerEar.notice')}</p>
