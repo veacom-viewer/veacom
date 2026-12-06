@@ -639,6 +639,7 @@ export async function runSurgical3dBenchmarks(options = {}) {
       return out;
     };
     const rot = rigid3AboutPivot([0, 0, 0], [0.32, -0.71, 0.62], 27.6, [48.5, -23.1, 91.4]);
+    const axialRot = rigid3AboutPivot([0, 0, 0], [0, 0, 1], 37.5, [48.5, -23.1, 91.4]);
     let maxAngleErr = 0;
     let maxLenErr = 0;
     let maxSe3Delta = 0;
@@ -648,6 +649,8 @@ export async function runSurgical3dBenchmarks(options = {}) {
       const res = computeOrtho3dMeasurements(side, lm);
       const rotLm = Object.fromEntries(Object.entries(lm).map(([k, v]) => [k, applyRigid3(rot, v)]));
       const rotRes = computeOrtho3dMeasurements(side, rotLm);
+      const axialLm = Object.fromEntries(Object.entries(lm).map(([k, v]) => [k, applyRigid3(axialRot, v)]));
+      const axialRes = computeOrtho3dMeasurements(side, axialLm);
       const exp = leg.expected;
       const angles = [
         [res.metrics.femoralAnteversion?.value, exp.femoralAnteversionDeg, rotRes.metrics.femoralAnteversion?.value],
@@ -664,7 +667,7 @@ export async function runSurgical3dBenchmarks(options = {}) {
         maxSe3Delta = Math.max(maxSe3Delta, Math.abs(got - rotGot));
       }
       const dists = [
-        [res.metrics.ttTg?.value, exp.ttTgMm, rotRes.metrics.ttTg?.value],
+        [res.metrics.ttTg?.value, exp.ttTgMm, axialRes.metrics.ttTg?.value],
         [res.lengths.femurMm, exp.femurLengthMm, rotRes.lengths.femurMm],
         [res.lengths.tibiaMm, exp.tibiaLengthMm, rotRes.lengths.tibiaMm],
         [res.lengths.limbMm, exp.limbLengthMm, rotRes.lengths.limbMm],
@@ -704,21 +707,29 @@ export async function runSurgical3dBenchmarks(options = {}) {
     }
     const scopeKey = 'bench-ortho3d-drag';
     surgicalScene.clearAll();
-    const orthoLayer = new Ortho3dSceneLayer({ scopeKey });
+    let liveCount = 0;
+    let commitCount = 0;
+    let committedPos = null;
+    const orthoLayer = new Ortho3dSceneLayer({
+      scopeKey,
+      onLandmarkDragLive: () => { liveCount++; },
+      onLandmarkCommit: (_key, pos) => { commitCount++; committedPos = pos; },
+    });
     orthoLayer.sync({ side: 'R', landmarks: lmR, selectedLandmark: 'tibialTubercle', sphereFit: null, sphereSamples: [] });
+    const ttTgBefore = orthoLayer.currentMeasurements.metrics.ttTg?.value ?? NaN;
     const tt = lmR.tibialTubercle;
     const cam = [tt[0], tt[1] - 260, tt[2]];
     const mkCtx = target => ({
       ray: { origin: cam, direction: unit3([target[0] - cam[0], target[1] - cam[1], target[2] - cam[2]]) },
       cameraPosition: cam, cameraForward: [0, 1, 0], fovDeg: 35, viewportHeight: 720, pickSurface: () => null,
     });
-    const fakeEvt = { button: 0, shiftKey: false };
+    const fakeEvt = { button: 0, shiftKey: false, pointerId: 1 };
     const mprPlanes = [
       { center: tt, u: [1, 0, 0], v: [0, 1, 0], normal: [0, 0, 1], widthMm: 300, heightMm: 300, step: 1, slices: 1, minNormal: 0 },
       { center: tt, u: [1, 0, 0], v: [0, 0, -1], normal: [0, 1, 0], widthMm: 300, heightMm: 300, step: 1, slices: 1, minNormal: 0 },
       { center: tt, u: [0, 1, 0], v: [0, 0, -1], normal: [1, 0, 0], widthMm: 300, heightMm: 300, step: 1, slices: 1, minNormal: 0 },
     ];
-    orthoLayer.gizmos.handlePointerDown(mkCtx(tt), fakeEvt);
+    const grabbed = orthoLayer.gizmos.handlePointerDown(mkCtx(tt), fakeEvt);
     const times = [];
     for (let i = 1; i <= 120; i++) {
       const target = [tt[0] - i * 0.05, tt[1], tt[2]];
@@ -729,15 +740,21 @@ export async function runSurgical3dBenchmarks(options = {}) {
       times.push(performance.now() - t0);
     }
     orthoLayer.gizmos.handlePointerUp(mkCtx([tt[0] - 6, tt[1], tt[2]]), fakeEvt);
+    const ttTgAfter = orthoLayer.currentMeasurements.metrics.ttTg?.value ?? NaN;
+    const movedMm = committedPos ? dist3(tt, committedPos) : 0;
     orthoLayer.dispose();
     times.sort((a, b) => a - b);
     const p95 = Number(times[Math.floor(times.length * 0.95)].toFixed(3));
     const maxMs = Number(times[times.length - 1].toFixed(3));
+    const dragOk = grabbed && liveCount === 120 && commitCount === 1
+      && Math.abs(movedMm - 6.0) < 0.05
+      && Math.abs((ttTgAfter - ttTgBefore) - 6.0) < 0.05
+      && p95 <= budgets.render.dragCpuFrameP95DesktopMs;
     record(
       'Bench 3', '60 fps 3D gizmo drag + 3-pane MPR sync frame time',
-      p95 <= budgets.render.dragCpuFrameP95DesktopMs ? 'PASS' : 'FAIL',
+      dragOk ? 'PASS' : 'FAIL',
       p95, budgets.render.dragCpuFrameP95DesktopMs, 'ms p95',
-      `120 frames: p95=${p95} ms, max=${maxMs} ms, 0 VolumeView React re-renders`,
+      `120 frames: p95=${p95} ms, max=${maxMs} ms, moved ${movedMm.toFixed(2)} mm (TT-TG ${ttTgBefore.toFixed(1)} -> ${ttTgAfter.toFixed(1)} mm), commits=${commitCount}`,
     );
   }
 

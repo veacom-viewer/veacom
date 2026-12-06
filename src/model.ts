@@ -300,6 +300,7 @@ export interface ViewportProps {
   showPointerValue?: boolean;
   hidePatientData?: boolean;
   hideMeasurements?: boolean;
+  hideSurgicalOverlay?: boolean;
   /** Segmentations to outline wherever their masks lie in the displayed plane. */
   segmentations?: SegmentationOverlay[];
   onActivate: () => void; onViewChange: (patch: Partial<ViewState>) => void;

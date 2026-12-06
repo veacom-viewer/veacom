@@ -5,7 +5,12 @@ import {
   computeOrtho3dMeasurements, fitSphere3D, formatOrtho3dSummary, landmarksForWorkflow, ORTHO3D_LANDMARKS,
   type Ortho3dLandmarks,
 } from '../src/imaging/surgical/ortho3d';
-import { applyRigid3, dist3, rigid3AboutPivot } from '../src/imaging/surgical/se3';
+import {
+  allowsSurface3dPlacement, applyOrtho3dPoint, applyOrtho3dUndo, createInitialOrtho3dDrafts,
+} from '../src/ui/scene3d/ortho3dDraft';
+import {
+  applyRigid3, dist3, projectOntoPlane, quatFromAxisAngle, quatRotateVec3, rigid3AboutPivot, sub3, unit3,
+} from '../src/imaging/surgical/se3';
 import type { Vec3 } from '../src/model';
 
 const toLandmarks = (raw: Record<string, unknown>): Ortho3dLandmarks => {
@@ -63,29 +68,168 @@ describe('Stage 1 Ortho 3D CT alignment engine', () => {
       }
       assert.ok(res.arcs.femoralAnteversion && res.arcs.tibialTorsion && res.arcs.posteriorTibialSlope);
       assert.ok(res.ttTgGeometry);
+
+      // Regression check (#13): every 3D angle arc endpoint must match its projected anatomical vector to < 1e-9!
+      const avArc = res.arcs.femoralAnteversion;
+      const avEndDir = quatRotateVec3(quatFromAxisAngle(avArc.axis, avArc.angleDeg), avArc.zeroDir);
+      const femUp = unit3(sub3(lm.hipCentre as Vec3, lm.kneeCentre as Vec3)) as Vec3;
+      const expectedNeckDir = unit3(projectOntoPlane(sub3(lm.hipCentre as Vec3, lm.neckBase as Vec3), femUp)) as Vec3;
+      assert.ok(dist3(avEndDir, expectedNeckDir) < 1e-9, `${side} anteversion arc ended at ${avEndDir}, expected ${expectedNeckDir}`);
+
+      const ttArc = res.arcs.tibialTorsion;
+      const ttEndDir = quatRotateVec3(quatFromAxisAngle(ttArc.axis, ttArc.angleDeg), ttArc.zeroDir);
+      const tibUp = unit3(sub3(lm.tibialKnee as Vec3, lm.ankleCentre as Vec3)) as Vec3;
+      const expectedMallDir = unit3(projectOntoPlane(sub3(lm.lateralMalleolus as Vec3, lm.medialMalleolus as Vec3), tibUp)) as Vec3;
+      assert.ok(dist3(ttEndDir, expectedMallDir) < 1e-9, `${side} torsion arc ended at ${ttEndDir}, expected ${expectedMallDir}`);
+
+      const slArc = res.arcs.posteriorTibialSlope;
+      const slEndDir = quatRotateVec3(quatFromAxisAngle(slArc.axis, slArc.angleDeg), slArc.zeroDir);
+      const tibFrame = res.frames.tibia;
+      assert.ok(tibFrame);
+      const expectedSlopeDir = unit3(projectOntoPlane(sub3(lm.plateauPosterior as Vec3, lm.plateauAnterior as Vec3), tibFrame.lateral)) as Vec3;
+      assert.ok(dist3(slEndDir, expectedSlopeDir) < 1e-9, `${side} slope arc ended at ${slEndDir}, expected ${expectedSlopeDir}`);
     }
   });
 
-  it('is strictly SE(3) rigid-body invariant under arbitrary 3D rotation and translation', () => {
+  it('is strictly SE(3) invariant for all mechanical metrics and axial-invariant for CT-axial TT-TG (#5)', () => {
     const xf = rigid3AboutPivot([0, 0, 0], [0.32, -0.71, 0.62], 27.6, [48.5, -23.1, 91.4]);
+    const axialXf = rigid3AboutPivot([0, 0, 0], [0, 0, 1], 37.5, [48.5, -23.1, 91.4]);
     for (const side of ['R', 'L'] as const) {
       const raw = toLandmarks(phantom.legs[side].landmarks);
       const rotated: Ortho3dLandmarks = {};
+      const axialRotated: Ortho3dLandmarks = {};
       for (const [key, pt] of Object.entries(raw)) {
-        if (pt) rotated[key as keyof Ortho3dLandmarks] = applyRigid3(xf, pt);
+        if (pt) {
+          rotated[key as keyof Ortho3dLandmarks] = applyRigid3(xf, pt);
+          axialRotated[key as keyof Ortho3dLandmarks] = applyRigid3(axialXf, pt);
+        }
       }
       const base = computeOrtho3dMeasurements(side, raw);
       const moved = computeOrtho3dMeasurements(side, rotated);
+      const axialMoved = computeOrtho3dMeasurements(side, axialRotated);
 
-      for (const key of Object.keys(base.metrics) as Array<keyof typeof base.metrics>) {
+      for (const key of ['femoralAnteversion', 'tibialTorsion', 'posteriorTibialSlope', 'hka', 'mLDFA', 'MPTA', 'LDTA'] as const) {
         const a = base.metrics[key], b = moved.metrics[key];
         assert.ok(a && b);
         assert.ok(Math.abs(a.value - b.value) < 1e-9, `${side} ${key} shifted by ${Math.abs(a.value - b.value)}`);
       }
+      assert.equal(base.metrics.ttTg?.referenceAxis, 'axial-ct');
+      assert.ok(Math.abs((base.metrics.ttTg?.value ?? 0) - (axialMoved.metrics.ttTg?.value ?? 0)) < 1e-9);
       assert.ok(Math.abs((base.lengths.femurMm ?? 0) - (moved.lengths.femurMm ?? 0)) < 1e-9);
       assert.ok(Math.abs((base.lengths.tibiaMm ?? 0) - (moved.lengths.tibiaMm ?? 0)) < 1e-9);
       assert.ok(Math.abs((base.lengths.limbMm ?? 0) - (moved.lengths.limbMm ?? 0)) < 1e-9);
     }
+  });
+
+  it('prevents rotation-dependent partial mechanical verdicts (#4) and condylar-height TT-TG drift (#5)', () => {
+    // Regression (#4): hip/knee/ankle without any medial-lateral anatomical reference MUST NOT report HKA.
+    const partialLimb: Ortho3dLandmarks = {
+      hipCentre: [0, 0, 400],
+      kneeCentre: [0, 0, 0],
+      tibialKnee: [0, 0, 0],
+      ankleCentre: [50, 0, -400],
+    };
+    const rot90 = rigid3AboutPivot([0, 0, 0], [0, 0, 1], 90, [0, 0, 0]);
+    assert.equal(computeOrtho3dMeasurements('R', partialLimb).metrics.hka, undefined);
+    const rotatedPartial: Ortho3dLandmarks = {
+      hipCentre: applyRigid3(rot90, partialLimb.hipCentre as Vec3),
+      kneeCentre: applyRigid3(rot90, partialLimb.kneeCentre as Vec3),
+      tibialKnee: applyRigid3(rot90, partialLimb.tibialKnee as Vec3),
+      ankleCentre: applyRigid3(rot90, partialLimb.ankleCentre as Vec3),
+    };
+    assert.equal(computeOrtho3dMeasurements('R', rotatedPartial).metrics.hka, undefined);
+
+    // Same for posterior tibial slope without any medial-lateral tibial reference.
+    const partialSlope: Ortho3dLandmarks = {
+      tibialKnee: [0, 0, 0],
+      ankleCentre: [0, 0, -380],
+      plateauAnterior: [0, -20, 4],
+      plateauPosterior: [0, 20, -4],
+    };
+    assert.equal(computeOrtho3dMeasurements('R', partialSlope).metrics.posteriorTibialSlope, undefined);
+
+    // Once anatomical condyles are added, 90° rotation preserves exact HKA and slope to < 1e-9.
+    const withPcl: Ortho3dLandmarks = {
+      ...partialLimb,
+      plateauAnterior: [0, -20, 4],
+      plateauPosterior: [0, 20, -4],
+      posteriorCondyleMedial: [25, 28, 0],
+      posteriorCondyleLateral: [-25, 28, 0],
+    };
+    const withPclRot90: Ortho3dLandmarks = Object.fromEntries(
+      Object.entries(withPcl).map(([k, v]) => [k, applyRigid3(rot90, v)]),
+    );
+    const m0 = computeOrtho3dMeasurements('R', withPcl);
+    const m90 = computeOrtho3dMeasurements('R', withPclRot90);
+    assert.ok(m0.metrics.hka && m90.metrics.hka);
+    assert.ok(Math.abs(m0.metrics.hka.value - m90.metrics.hka.value) < 1e-9);
+    assert.ok(m0.metrics.posteriorTibialSlope && m90.metrics.posteriorTibialSlope);
+    assert.ok(Math.abs(m0.metrics.posteriorTibialSlope.value - m90.metrics.posteriorTibialSlope.value) < 1e-9);
+
+    // Regression (#5): raising one posterior condylar pick by 5 mm MUST NOT change CT-axial TT-TG.
+    const levelPcl = computeOrtho3dMeasurements('R', {
+      posteriorCondyleMedial: [0, 28, 0],
+      posteriorCondyleLateral: [-50, 28, 0],
+      trochlearGroove: [-25, -24, 0],
+      tibialTubercle: [-41, -34, -40],
+    });
+    const raisedPcl = computeOrtho3dMeasurements('R', {
+      posteriorCondyleMedial: [0, 28, 0],
+      posteriorCondyleLateral: [-50, 28, 5],
+      trochlearGroove: [-25, -24, 0],
+      tibialTubercle: [-41, -34, -40],
+    });
+    assert.ok(levelPcl.metrics.ttTg && raisedPcl.metrics.ttTg);
+    assert.ok(Math.abs(levelPcl.metrics.ttTg.value - 16.0) < 1e-9);
+    assert.ok(Math.abs(raisedPcl.metrics.ttTg.value - 16.0) < 1e-9);
+    assert.equal(raisedPcl.metrics.ttTg.referenceAxis, 'axial-ct');
+  });
+
+  it('isolates Right and Left drafts (#3) and blocks raw 3D surface clicks for internal centres (#6)', () => {
+    const drafts = createInitialOrtho3dDrafts('all');
+    // Initial armed landmark is hipCentre (internal): raw 3D surface click MUST be rejected!
+    assert.equal(drafts.R.armed, 'hipCentre');
+    assert.equal(allowsSurface3dPlacement(drafts.R), false);
+    const rejected = applyOrtho3dPoint(drafts.R, 'all', [-130, -24, 400], 'surface-3d');
+    assert.equal(rejected.accepted, false);
+    if (!rejected.accepted) {
+      assert.equal(rejected.reason, 'internal-landmark');
+      assert.equal(rejected.landmark, 'hipCentre');
+    }
+
+    // 2D MPR crosshair placement IS accepted for internal centres like hipCentre.
+    const placedHip = applyOrtho3dPoint(drafts.R, 'all', [-130, 0, 400], 'crosshair-2d');
+    assert.equal(placedHip.accepted, true);
+    if (!placedHip.accepted) return;
+    drafts.R = placedHip.draft;
+    assert.deepEqual(drafts.R.landmarks.hipCentre, [-130, 0, 400]);
+
+    // Switching to Left leaves Right landmarks and history untouched; Left starts empty.
+    assert.equal(Object.keys(drafts.L.landmarks).length, 0);
+    assert.equal(drafts.L.history.length, 0);
+
+    // Sphere-fit mode accepts 4+ 3D cortical surface points and recovers exact internal hipCentre.
+    drafts.L = { ...drafts.L, sphereMode: true };
+    assert.equal(allowsSurface3dPlacement(drafts.L), true);
+    const centre: Vec3 = [130, 0, 400];
+    const r = 24;
+    for (const d of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, 0, 1]] as const) {
+      const step = applyOrtho3dPoint(drafts.L, 'all', [centre[0] + d[0] * r, centre[1] + d[1] * r, centre[2] + d[2] * r], 'surface-3d');
+      assert.equal(step.accepted, true);
+      if (step.accepted) drafts.L = step.draft;
+    }
+    assert.ok(drafts.L.landmarks.hipCentre && dist3(drafts.L.landmarks.hipCentre, centre) < 1e-9);
+
+    // Undoing on Left does not disturb Right's draft.
+    drafts.L = applyOrtho3dUndo(drafts.L);
+    assert.equal(drafts.L.sphereSamples.length, 3);
+    assert.deepEqual(drafts.R.landmarks.hipCentre, [-130, 0, 400]);
+
+    // Surface landmarks (e.g. trochlearGroove) accept 3D surface clicks cleanly.
+    const armedSurface = { ...drafts.R, armed: 'trochlearGroove' as const };
+    assert.equal(allowsSurface3dPlacement(armedSurface), true);
+    const placedTg = applyOrtho3dPoint(armedSurface, 'all', [-125, -24, 18], 'surface-3d');
+    assert.equal(placedTg.accepted, true);
   });
 
   it('fits the 3D femoral head sphere accurately and rejects degenerate inputs', () => {
@@ -190,12 +334,17 @@ describe('Stage 1 Ortho 3D CT alignment engine', () => {
       limbLength: 'Hip-to-ankle length',
       normalWord: 'normal',
       outOfRangeWord: 'out of range',
+      axialReferenceLabel: 'CT axial',
       emptyNotice: 'No complete 3D measurements yet.',
     };
     const summary = formatOrtho3dSummary(full, summaryLabels);
-    assert.match(summary, /Femoral anteversion: 28\.1°/);
-    assert.match(summary, /TT-TG distance: 22\.0 mm/);
+    assert.match(summary, /Femoral anteversion: 28\.1° \(10-20°, out of range\)/);
+    assert.match(summary, /TT-TG distance: 22\.0 mm \(9-15 mm, out of range, CT axial\)/);
     assert.doesNotMatch(summary, /SYNTHETIC|PATIENT/i);
+
+    // Regression (#14): partial CT-axial anteversion summary preserves the CT axial label.
+    const partialSummary = formatOrtho3dSummary(avOnly, summaryLabels);
+    assert.match(partialSummary, /Femoral anteversion: 28\.0° \(10-20°, out of range, CT axial\)/);
 
     const emptySummary = formatOrtho3dSummary(computeOrtho3dMeasurements('L', {}), summaryLabels);
     assert.match(emptySummary, /No complete 3D measurements yet/);

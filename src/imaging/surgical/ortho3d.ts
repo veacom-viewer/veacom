@@ -271,7 +271,6 @@ function metricResult(
  * omitted rather than approximated.
  */
 export function computeOrtho3dMeasurements(side: Ortho3dSide, lm: Ortho3dLandmarks): Ortho3dMeasurements {
-  const defaultLat: Vec3 = side === 'R' ? [-1, 0, 0] : [1, 0, 0];
   const defaultUp: Vec3 = [0, 0, 1];
 
   const pclVec = lm.posteriorCondyleMedial && lm.posteriorCondyleLateral
@@ -286,6 +285,9 @@ export function computeOrtho3dMeasurements(side: Ortho3dSide, lm: Ortho3dLandmar
   const plateauCorVec = lm.tibialPlateauMedial && lm.tibialPlateauLateral
     ? sub3(lm.tibialPlateauLateral, lm.tibialPlateauMedial)
     : null;
+  const plafondCorVec = lm.plafondMedial && lm.plafondLateral
+    ? sub3(lm.plafondLateral, lm.plafondMedial)
+    : null;
 
   const tibialKnee = lm.tibialKnee ?? midpoint(lm.tibialPlateauMedial, lm.tibialPlateauLateral);
   const ankleCentre = lm.ankleCentre ?? midpoint(lm.plafondMedial, lm.plafondLateral);
@@ -294,17 +296,19 @@ export function computeOrtho3dMeasurements(side: Ortho3dSide, lm: Ortho3dLandmar
   const tibMechUp = tibialKnee && ankleCentre ? unit3(sub3(tibialKnee, ankleCentre)) : null;
   const limbMechUp = lm.hipCentre && ankleCentre ? unit3(sub3(lm.hipCentre, ankleCentre)) : null;
 
-  const femLatHint = pclVec ?? femCondyleVec ?? defaultLat;
-  const tibLatHint = proxTibPostVec ?? plateauCorVec ?? pclVec ?? defaultLat;
-  const limbLatHint = pclVec ?? femCondyleVec ?? plateauCorVec ?? defaultLat;
+  // Mechanical anatomical frames MUST come from real anatomical medial-lateral landmarks (never CT-table axes),
+  // so partial landmark sets cannot report rotation-dependent mechanical verdicts.
+  const femLatHint = pclVec ?? femCondyleVec;
+  const tibLatHint = proxTibPostVec ?? plateauCorVec ?? pclVec ?? plafondCorVec;
+  const limbLatHint = pclVec ?? femCondyleVec ?? plateauCorVec ?? proxTibPostVec;
 
-  const femFrame = femMechUp && lm.kneeCentre
+  const femFrame = femMechUp && femLatHint && lm.kneeCentre
     ? frameFromAxes(lm.kneeCentre, femMechUp, femLatHint, side)
     : null;
-  const tibFrame = tibMechUp && tibialKnee
+  const tibFrame = tibMechUp && tibLatHint && tibialKnee
     ? frameFromAxes(tibialKnee, tibMechUp, tibLatHint, side)
     : null;
-  const limbFrame = limbMechUp && (lm.kneeCentre ?? tibialKnee)
+  const limbFrame = limbMechUp && limbLatHint && (lm.kneeCentre ?? tibialKnee)
     ? frameFromAxes((lm.kneeCentre ?? tibialKnee) as Vec3, limbMechUp, limbLatHint, side)
     : null;
 
@@ -328,8 +332,9 @@ export function computeOrtho3dMeasurements(side: Ortho3dSide, lm: Ortho3dLandmar
         const medialComp = -dot3(neckProj, frame.lateral);
         const angle = Math.atan2(anteriorComp, medialComp) * DEG;
         metrics.femoralAnteversion = metricResult('femoralAnteversion', angle, refMode);
-        // Arc in axial plane at neckBase from medial direction (-lateral) towards anterior (-posterior).
-        const rotAxis = side === 'R' ? frame.superior : scale3(frame.superior, -1);
+        // Right-hand axis rotating medial (-lateral) towards anterior (-posterior) equals cross(lateral, posterior):
+        // -superior on Right, +superior on Left.
+        const rotAxis = side === 'R' ? scale3(frame.superior, -1) : frame.superior;
         anteversionArc = {
           pivot: lm.neckBase,
           axis: rotAxis,
@@ -355,7 +360,9 @@ export function computeOrtho3dMeasurements(side: Ortho3dSide, lm: Ortho3dLandmar
         // External tibial torsion rotates lateral malleolus posteriorly (+frame.posterior).
         const angle = Math.atan2(dot3(mallProj, frame.posterior), dot3(mallProj, frame.lateral)) * DEG;
         metrics.tibialTorsion = metricResult('tibialTorsion', angle, refMode);
-        const rotAxis = side === 'R' ? frame.superior : scale3(frame.superior, -1);
+        // Right-hand axis rotating +lateral towards +posterior equals cross(lateral, posterior):
+        // -superior on Right, +superior on Left.
+        const rotAxis = side === 'R' ? scale3(frame.superior, -1) : frame.superior;
         torsionArc = {
           pivot,
           axis: rotAxis,
@@ -393,21 +400,24 @@ export function computeOrtho3dMeasurements(side: Ortho3dSide, lm: Ortho3dLandmar
   }
 
   // 4. TT-TG distance (Dejour 1994 / Schoettle 2006): signed lateral offset (mm) from trochlear groove to
-  // tibial tubercle measured strictly parallel to the posterior femoral condylar line (SE(3)-invariant).
-  if (pclVec && lm.posteriorCondyleMedial && lm.trochlearGroove && lm.tibialTubercle) {
-    const pclUnit = unit3(pclVec);
-    if (pclUnit) {
-      const ttTgMm = dot3(sub3(lm.tibialTubercle, lm.trochlearGroove), pclUnit);
-      metrics.ttTg = metricResult('ttTg', ttTgMm);
-      const origin = lm.posteriorCondyleMedial;
-      const gProj = dot3(sub3(lm.trochlearGroove, origin), pclUnit);
-      const tProj = dot3(sub3(lm.tibialTubercle, origin), pclUnit);
+  // tibial tubercle measured in the CT axial (transverse) plane parallel to the projected posterior femoral
+  // condylar line so through-plane height differences between condylar picks cannot bias the offset.
+  if (pclVec && lm.posteriorCondyleMedial && lm.posteriorCondyleLateral && lm.trochlearGroove && lm.tibialTubercle) {
+    const pclAxial = unit3(projectOntoPlane(pclVec, defaultUp));
+    if (pclAxial) {
+      const deltaAxial = projectOntoPlane(sub3(lm.tibialTubercle, lm.trochlearGroove), defaultUp);
+      const ttTgMm = dot3(deltaAxial, pclAxial);
+      metrics.ttTg = metricResult('ttTg', ttTgMm, 'axial-ct');
+      const pclZ = (lm.posteriorCondyleMedial[2] + lm.posteriorCondyleLateral[2]) * 0.5;
+      const origin: Vec3 = [lm.posteriorCondyleMedial[0], lm.posteriorCondyleMedial[1], pclZ];
+      const gProj = dot3(projectOntoPlane(sub3(lm.trochlearGroove, origin), defaultUp), pclAxial);
+      const tProj = dot3(projectOntoPlane(sub3(lm.tibialTubercle, origin), defaultUp), pclAxial);
       ttTgGeometry = {
         trochlearGroove: lm.trochlearGroove,
         tibialTubercle: lm.tibialTubercle,
-        grooveOnPcl: add3(origin, scale3(pclUnit, gProj)),
-        tubercleOnPcl: add3(origin, scale3(pclUnit, tProj)),
-        pclDirection: pclUnit,
+        grooveOnPcl: add3(origin, scale3(pclAxial, gProj)),
+        tubercleOnPcl: add3(origin, scale3(pclAxial, tProj)),
+        pclDirection: pclAxial,
       };
     }
   }
@@ -481,6 +491,7 @@ export function formatOrtho3dSummary(
     limbLength: string;
     normalWord: string;
     outOfRangeWord: string;
+    axialReferenceLabel?: string;
     emptyNotice: string;
   },
 ): string {
@@ -496,7 +507,10 @@ export function formatOrtho3dSummary(
     const status = item.verdict === 'normal' ? labels.normalWord : labels.outOfRangeWord;
     const range = `${item.normal.low}-${item.normal.high}${item.unit === '°' ? '°' : ' mm'}`;
     const valueText = item.unit === '°' ? `${item.value.toFixed(1)}°` : `${item.value.toFixed(1)} mm`;
-    lines.push(`- ${labels.metricNames[key]}: ${valueText} (${range}, ${status})`);
+    const refTag = item.referenceAxis === 'axial-ct' && labels.axialReferenceLabel
+      ? `, ${labels.axialReferenceLabel}`
+      : '';
+    lines.push(`- ${labels.metricNames[key]}: ${valueText} (${range}, ${status}${refTag})`);
   }
   if (result.lengths.femurMm !== null) { count++; lines.push(`- ${labels.femurLength}: ${result.lengths.femurMm.toFixed(1)} mm`); }
   if (result.lengths.tibiaMm !== null) { count++; lines.push(`- ${labels.tibiaLength}: ${result.lengths.tibiaMm.toFixed(1)} mm`); }

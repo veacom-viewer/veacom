@@ -15,7 +15,7 @@ import { SceneLayerRegistry, type ScenePointerContext } from '../src/ui/scene3d/
 import { surgicalScene } from '../src/ui/scene3d/surgicalSceneStore';
 import type { Vec3 } from '../src/model';
 
-const fakePointerEvent = (button = 0): PointerEvent => ({ button, shiftKey: false } as PointerEvent);
+const fakePointerEvent = (button = 0, pointerId = 1): PointerEvent => ({ button, shiftKey: false, pointerId } as PointerEvent);
 
 function makeCtx(
   cameraPos: Vec3,
@@ -76,16 +76,24 @@ describe('Reusable 3D gizmo kit (gizmos3d)', () => {
     assert.equal(controller.handlePointerHover(makeCtx(cam, [10, 0, 20])), 'grab');
     assert.equal(controller.handlePointerHover(makeCtx(cam, [50, 0, 20])), null);
 
-    // Background click misses all interactive handles and invokes onBackgroundClick.
-    assert.equal(controller.handlePointerDown(makeCtx(cam, [-80, 0, 20]), fakePointerEvent()), true);
+    // Regression (#16): background pointerDown leaves orbit drags unclaimed; only still handlePointerClick invokes onBackgroundClick.
+    assert.equal(controller.handlePointerDown(makeCtx(cam, [-80, 0, 20]), fakePointerEvent()), false);
+    assert.equal(backgroundClicks, 0);
+    assert.equal(controller.handlePointerClick(makeCtx(cam, [-80, 0, 20]), fakePointerEvent()), true);
     assert.equal(backgroundClicks, 1);
 
-    // Grab pt-a and drag: first with surface snap hit, then without surface hit (camera-plane fallback).
-    assert.equal(controller.handlePointerDown(makeCtx(cam, [10, 0, 20]), fakePointerEvent()), true);
+    // Grab pt-a with pointerId=1; a second touch (pointerId=2) MUST NOT move or release the active drag (#17).
+    assert.equal(controller.handlePointerDown(makeCtx(cam, [10, 0, 20]), fakePointerEvent(0, 1)), true);
     assert.equal(controller.isDragging, true);
+    assert.equal(controller.handlePointerMove(makeCtx(cam, [90, 0, 90]), fakePointerEvent(0, 2)), false);
+    assert.equal(controller.handlePointerUp(makeCtx(cam, [90, 0, 90]), fakePointerEvent(0, 2)), false);
+    assert.equal(controller.isDragging, true);
+    assert.equal(live.length, 0);
+    assert.equal(committed.length, 0);
 
-    controller.handlePointerMove(makeCtx(cam, [15, 0, 25], [14.5, -2.0, 24.5]), fakePointerEvent());
-    controller.handlePointerMove(makeCtx(cam, [22, 0, 30], null), fakePointerEvent());
+    // Continue dragging with original pointerId=1: surface snap then camera-plane fallback.
+    controller.handlePointerMove(makeCtx(cam, [15, 0, 25], [14.5, -2.0, 24.5]), fakePointerEvent(0, 1));
+    controller.handlePointerMove(makeCtx(cam, [22, 0, 30], null), fakePointerEvent(0, 1));
     assert.equal(committed.length, 0);
     assert.equal(live.length, 2);
     assert.equal(live[0].kind === 'point' && live[0].snapped, true);
@@ -93,7 +101,7 @@ describe('Reusable 3D gizmo kit (gizmos3d)', () => {
     // Perspective ray from [10, -200, 20] through [22, 0, 30] meets plane y = -2.0 at t = 198/200 = 0.99.
     if (live[1].kind === 'point') assert.ok(dist3(live[1].position, [10 + 12 * 0.99, -2.0, 20 + 10 * 0.99]) < 1e-6);
 
-    controller.handlePointerUp(makeCtx(cam, [22, 0, 30]), fakePointerEvent());
+    controller.handlePointerUp(makeCtx(cam, [22, 0, 30]), fakePointerEvent(0, 1));
     assert.equal(controller.isDragging, false);
     assert.equal(committed.length, 1);
 
@@ -188,11 +196,36 @@ describe('Reusable 3D gizmo kit (gizmos3d)', () => {
       sphereSamples: [lmR.hipCentre as Vec3],
     });
     assert.ok(orthoLayer.currentMeasurements.metrics.ttTg);
-    // Background click onto bone surface triggers onSurfacePlace.
-    assert.equal(orthoLayer.gizmos.handlePointerDown(makeCtx([0, -300, 0], [50, 0, 0], [50, 0, 0]), fakePointerEvent()), true);
+    // Regression (#16): background pointerDown leaves orbit drags free; still click triggers onSurfacePlace.
+    assert.equal(orthoLayer.gizmos.handlePointerDown(makeCtx([0, -300, 0], [50, 0, 0], [50, 0, 0]), fakePointerEvent()), false);
+    assert.equal(placedClicks, 0);
+    assert.equal(orthoLayer.gizmos.handlePointerClick(makeCtx([0, -300, 0], [50, 0, 0], [50, 0, 0]), fakePointerEvent()), true);
     assert.equal(placedClicks, 1);
     // Re-syncing without sphere samples exercises clean sample disposal.
     orthoLayer.sync({ side: 'R', landmarks: lmR, selectedLandmark: 'tibialTubercle', sphereFit: null, sphereSamples: [] });
+
+    // Regression (#18): dynamic lines/arcs disable frustum culling so moving an axis from x=0 to x=200 never culls it.
+    const shiftX = (lm: Ortho3dLandmarks, dx: number): Ortho3dLandmarks => Object.fromEntries(
+      Object.entries(lm).map(([k, v]) => [k, [v[0] + dx, v[1], v[2]]]),
+    );
+    orthoLayer.sync({ side: 'R', landmarks: shiftX(lmR, 330), selectedLandmark: 'tibialTubercle', sphereFit: null, sphereSamples: [] });
+    let checkedLines = 0;
+    orthoLayer.layer.group.traverse(obj => {
+      if ((obj instanceof THREE.Line || obj instanceof THREE.LineSegments) && obj.visible) {
+        checkedLines++;
+        assert.equal(obj.frustumCulled, false, 'Dynamic line/arc must disable stale frustum culling');
+      }
+    });
+    assert.ok(checkedLines >= 5);
+    orthoLayer.sync({ side: 'R', landmarks: lmR, selectedLandmark: 'tibialTubercle', sphereFit: null, sphereSamples: [] });
+
+    // Regression (#19): suspending a boneOpacity=0 Inner Ear layer restores Ortho 3D bone visibility cleanly.
+    const earGroup = new THREE.Group();
+    registry.setLayer({ id: 'inner-ear', group: earGroup, visible: true, boneOpacity: 0, dispose: () => {} });
+    assert.equal(registry.effectiveBoneOpacity(), 0);
+    registry.updateLayer('inner-ear', { visible: false });
+    assert.equal(registry.effectiveBoneOpacity(), 0.65);
+    registry.removeLayer('inner-ear');
 
     assert.ok(surgicalScene.getPrimitives(scopeKey).length > 20);
     assert.ok((orthoLayer.layer.labels?.().length ?? 0) > 5);

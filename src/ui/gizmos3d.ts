@@ -229,6 +229,7 @@ function createPointNode(spec: PointGizmoSpec): PointNode {
   const sphere = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14), material);
   const ringMaterial = new THREE.LineBasicMaterial({ color: spec.color, transparent: true, opacity: 0.85 });
   const ring = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(unitCirclePoints(28)), ringMaterial);
+  ring.frustumCulled = false;
   group.add(sphere, ring);
   const node: PointNode = { kind: 'point', spec, group, sphere, ring, material, ringMaterial };
   syncPointNode(node, spec, false, false);
@@ -312,16 +313,19 @@ function createHingeArcNode(spec: HingeArcGizmoSpec): HingeArcNode {
   const arcGeo = new THREE.BufferGeometry();
   arcGeo.setAttribute('position', new THREE.BufferAttribute(arcPositions, 3));
   const arcLine = new THREE.Line(arcGeo, new THREE.LineBasicMaterial({ color: spec.color }));
+  arcLine.frustumCulled = false;
 
   const zeroPositions = new Float32Array(2 * 3);
   const zeroGeo = new THREE.BufferGeometry();
   zeroGeo.setAttribute('position', new THREE.BufferAttribute(zeroPositions, 3));
   const zeroLine = new THREE.Line(zeroGeo, new THREE.LineBasicMaterial({ color: spec.color, transparent: true, opacity: 0.55 }));
+  zeroLine.frustumCulled = false;
 
   const axisPositions = new Float32Array(2 * 3);
   const axisGeo = new THREE.BufferGeometry();
   axisGeo.setAttribute('position', new THREE.BufferAttribute(axisPositions, 3));
   const axisLine = new THREE.Line(axisGeo, new THREE.LineBasicMaterial({ color: spec.color, transparent: true, opacity: 0.45 }));
+  axisLine.frustumCulled = false;
 
   const tipMat = new THREE.MeshStandardMaterial({ color: spec.color, emissive: spec.color, emissiveIntensity: 0.3, roughness: 0.35 });
   const tipHandle = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), tipMat);
@@ -409,6 +413,7 @@ interface ActiveDrag {
   readonly id: string;
   readonly kind: GizmoSpec['kind'];
   readonly part: HandleTarget['part'];
+  readonly pointerId: number;
   readonly startRayOrigin: Vec3;
   readonly planeNormal: Vec3;
   readonly startPlaneS: number;
@@ -445,6 +450,7 @@ export class GizmoController {
       onPointerDown: (ctx, event) => this.handlePointerDown(ctx, event),
       onPointerMove: (ctx, event) => this.handlePointerMove(ctx, event),
       onPointerUp: (ctx, event) => this.handlePointerUp(ctx, event),
+      onPointerClick: (ctx, event) => this.handlePointerClick(ctx, event),
       onPointerHover: ctx => this.handlePointerHover(ctx),
     };
     this.layer = {
@@ -603,11 +609,10 @@ export class GizmoController {
   }
 
   handlePointerDown(ctx: ScenePointerContext, event: PointerEvent): boolean {
-    if (event.button !== 0 || event.shiftKey) return false;
+    if (event.button !== 0 || event.shiftKey || this.drag) return false;
     const hit = this.hitTest(ctx);
-    if (!hit) {
-      return this.options.onBackgroundClick?.(ctx, event) ?? false;
-    }
+    // Never claim background presses on pointerDown so orbit drags starting on bone never place a landmark.
+    if (!hit) return false;
     const node = this.nodes.get(hit.id);
     if (!node) return false;
     let startPlaneS = 0;
@@ -621,6 +626,7 @@ export class GizmoController {
       id: hit.id,
       kind: hit.kind,
       part: hit.part,
+      pointerId: event.pointerId,
       startRayOrigin: ctx.ray.origin,
       planeNormal: ctx.cameraForward,
       startPlaneS,
@@ -633,9 +639,16 @@ export class GizmoController {
     return true;
   }
 
-  handlePointerMove(ctx: ScenePointerContext, _event: PointerEvent): boolean {
+  handlePointerClick(ctx: ScenePointerContext, event: PointerEvent): boolean {
+    if (event.button !== 0 || event.shiftKey || this.drag) return false;
+    if (this.hitTest(ctx)) return false;
+    return this.options.onBackgroundClick?.(ctx, event) ?? false;
+  }
+
+  handlePointerMove(ctx: ScenePointerContext, event: PointerEvent): boolean {
     const drag = this.drag;
     if (!drag) return false;
+    if (event.pointerId !== drag.pointerId) return false;
     const node = this.nodes.get(drag.id);
     if (!node) return false;
 
@@ -712,9 +725,10 @@ export class GizmoController {
     return true;
   }
 
-  handlePointerUp(_ctx: ScenePointerContext, _event: PointerEvent): boolean {
+  handlePointerUp(_ctx: ScenePointerContext, event: PointerEvent): boolean {
     const drag = this.drag;
     if (!drag) return false;
+    if (event.pointerId !== drag.pointerId) return false;
     this.drag = null;
     const node = this.nodes.get(drag.id);
     if (node) this.syncNode(node, node.spec);

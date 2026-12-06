@@ -56,7 +56,9 @@ function createDynamicSegments(color: number, opacity = 0.95): DynamicSegments {
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geometry.setDrawRange(0, 0);
   const material = new THREE.LineBasicMaterial({ color, transparent: opacity < 1, opacity });
-  return { line: new THREE.LineSegments(geometry, material), positions, count: 0 };
+  const line = new THREE.LineSegments(geometry, material);
+  line.frustumCulled = false;
+  return { line, positions, count: 0 };
 }
 
 function resetSegments(buf: DynamicSegments): void {
@@ -88,6 +90,7 @@ function createDynamicArc(color: number): DynamicArc {
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geometry.setDrawRange(0, 0);
   const line = new THREE.Line(geometry, new THREE.LineBasicMaterial({ color }));
+  line.frustumCulled = false;
   line.visible = false;
   return { line, positions };
 }

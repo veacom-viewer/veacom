@@ -9,18 +9,18 @@ import { useTranslation } from '../i18n/react';
 import type { MessageKey } from '../i18n';
 import {
   computeOrtho3dMeasurements, fitSphere3D, formatOrtho3dSummary, landmarksForWorkflow, ORTHO3D_NORMALS,
-  type Ortho3dLandmarkKey, type Ortho3dLandmarks, type Ortho3dMeasurements, type Ortho3dMetricKey,
+  type Ortho3dLandmarkKey, type Ortho3dMeasurements, type Ortho3dMetricKey,
   type Ortho3dSide, type Ortho3dWorkflow, type SphereFitResult,
 } from '../imaging/surgical/ortho3d';
+import {
+  applyOrtho3dClearLandmark, applyOrtho3dDragCommit, applyOrtho3dPoint, applyOrtho3dReset, applyOrtho3dUndo,
+  createInitialOrtho3dDrafts, landmarkSpecOf, nextUnplacedLandmark,
+  type Ortho3dDrafts, type Ortho3dPlaceSource, type Ortho3dSideDraft,
+} from '../ui/scene3d/ortho3dDraft';
 import { ORTHO3D_LAYER_ID, Ortho3dSceneLayer } from '../ui/scene3d/ortho3dScene';
 import { surgicalSceneKey } from '../ui/scene3d/surgicalSceneStore';
 import type { SurgerySession } from './VolumeView';
 import './Ortho3dPanel.css';
-
-interface Ortho3dSnapshot {
-  readonly landmarks: Ortho3dLandmarks;
-  readonly sphereSamples: readonly Vec3[];
-}
 
 const METRIC_ORDER: readonly Ortho3dMetricKey[] = [
   'femoralAnteversion',
@@ -76,18 +76,6 @@ const METRIC_I18N: Record<Ortho3dMetricKey, MessageKey> = {
   LDTA: 'ortho3d.metric.LDTA',
 };
 
-function nextUnplaced(workflow: Ortho3dWorkflow, lm: Ortho3dLandmarks, after?: Ortho3dLandmarkKey): Ortho3dLandmarkKey | null {
-  const list = landmarksForWorkflow(workflow);
-  const start = after ? Math.max(0, list.findIndex(item => item.id === after) + 1) : 0;
-  for (let i = start; i < list.length; i++) {
-    if (!lm[list[i].id]) return list[i].id;
-  }
-  for (let i = 0; i < start; i++) {
-    if (!lm[list[i].id]) return list[i].id;
-  }
-  return null;
-}
-
 export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCrosshairChange, onClose }: {
   volume: Volume;
   sessionRef: RefObject<SurgerySession | null>;
@@ -100,47 +88,40 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCros
   const scopeKey = surgicalSceneKey(volume.series);
   const [side, setSide] = useState<Ortho3dSide>('R');
   const [workflow, setWorkflow] = useState<Ortho3dWorkflow>('all');
-  const [landmarks, setLandmarks] = useState<Ortho3dLandmarks>({});
-  const [armed, setArmed] = useState<Ortho3dLandmarkKey | null>('hipCentre');
-  const [sphereMode, setSphereMode] = useState(false);
-  const [sphereSamples, setSphereSamples] = useState<Vec3[]>([]);
+  const [drafts, setDrafts] = useState<Ortho3dDrafts>(() => createInitialOrtho3dDrafts('all'));
   const [boneDimmed, setBoneDimmed] = useState(true);
-  const [history, setHistory] = useState<Ortho3dSnapshot[]>([]);
   const [statusMessage, setStatusMessage] = useState('');
 
   const layerRef = useRef<Ortho3dSceneLayer | null>(null);
   const liveReadoutRef = useRef<HTMLDivElement>(null);
 
+  const draft = drafts[side];
+  const { landmarks, armed, sphereMode, sphereSamples, history } = draft;
   const sphereFit: SphereFitResult | null = sphereSamples.length >= 4 ? fitSphere3D(sphereSamples) : null;
   const measurements = computeOrtho3dMeasurements(side, landmarks);
   const visibleSpecs = landmarksForWorkflow(workflow);
   const visibleMetrics = WORKFLOW_METRICS[workflow];
 
-  const pushHistory = (prevLandmarks: Ortho3dLandmarks, prevSamples: readonly Vec3[]) => {
-    setHistory(stack => [...stack.slice(-39), { landmarks: prevLandmarks, sphereSamples: prevSamples }]);
+  const updateCurrentDraft = (updater: (prev: Ortho3dSideDraft) => Ortho3dSideDraft) => {
+    setDrafts(prev => ({ ...prev, [side]: updater(prev[side]) }));
   };
 
-  const placePoint = (point: Vec3): boolean => {
-    if (sphereMode) {
-      pushHistory(landmarks, sphereSamples);
-      const nextSamples = [...sphereSamples, point];
-      setSphereSamples(nextSamples);
-      const fit = fitSphere3D(nextSamples);
-      if (fit) {
-        setLandmarks(prev => ({ ...prev, hipCentre: fit.center }));
+  const placePoint = (point: Vec3, source: Ortho3dPlaceSource): boolean => {
+    const outcome = applyOrtho3dPoint(draft, workflow, point, source);
+    if (!outcome.accepted) {
+      if (outcome.reason === 'internal-landmark' && outcome.landmark) {
+        setStatusMessage(outcome.landmark === 'hipCentre'
+          ? t('ortho3d.internalRejectedHip')
+          : t('ortho3d.internalRejected', { name: t(LANDMARK_I18N[outcome.landmark]) }));
       }
-      onCrosshairChange(point);
-      return true;
+      return false;
     }
-    if (!armed) return false;
-    pushHistory(landmarks, sphereSamples);
-    const nextLandmarks: Ortho3dLandmarks = { ...landmarks, [armed]: point };
-    setLandmarks(nextLandmarks);
-    setArmed(nextUnplaced(workflow, nextLandmarks, armed));
+    setStatusMessage('');
+    setDrafts(prev => ({ ...prev, [side]: outcome.draft }));
     onCrosshairChange(point);
     return true;
   };
-  const handleSurfacePlace = useEffectEvent((point: Vec3) => placePoint(point));
+  const handleSurfacePlace = useEffectEvent((point: Vec3) => placePoint(point, 'surface-3d'));
 
   const handleDragLive = useEffectEvent((key: Ortho3dLandmarkKey, _pos: Vec3, live: Ortho3dMeasurements) => {
     const el = liveReadoutRef.current;
@@ -156,8 +137,7 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCros
 
   const handleDragCommit = useEffectEvent((key: Ortho3dLandmarkKey, position: Vec3) => {
     if (liveReadoutRef.current) liveReadoutRef.current.textContent = '';
-    pushHistory(landmarks, sphereSamples);
-    setLandmarks(prev => ({ ...prev, [key]: position }));
+    setDrafts(prev => ({ ...prev, [side]: applyOrtho3dDragCommit(prev[side], key, position) }));
     onCrosshairChange(position);
   });
 
@@ -192,45 +172,43 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCros
     sessionRef.current?.updateLayer(ORTHO3D_LAYER_ID, { boneOpacity: boneDimmed ? 0.65 : 1 });
   }, [boneDimmed, sceneReady, sessionRef]);
 
+  const switchSide = (nextSide: Ortho3dSide) => {
+    if (nextSide === side) return;
+    if (liveReadoutRef.current) liveReadoutRef.current.textContent = '';
+    setStatusMessage('');
+    setSide(nextSide);
+  };
+
   const switchWorkflow = (next: Ortho3dWorkflow) => {
     setWorkflow(next);
-    setSphereMode(false);
-    setArmed(nextUnplaced(next, landmarks));
+    setStatusMessage('');
+    updateCurrentDraft(prev => ({
+      ...prev,
+      sphereMode: false,
+      armed: nextUnplacedLandmark(next, prev.landmarks),
+    }));
   };
 
   const clearLandmark = (key: Ortho3dLandmarkKey) => {
-    if (!landmarks[key]) return;
-    pushHistory(landmarks, sphereSamples);
-    const next: Ortho3dLandmarks = { ...landmarks };
-    delete next[key];
-    setLandmarks(next);
-    setArmed(key);
+    updateCurrentDraft(prev => applyOrtho3dClearLandmark(prev, key));
   };
 
   const focusLandmark = (key: Ortho3dLandmarkKey) => {
     const pt = landmarks[key];
     if (!pt) return;
-    setArmed(key);
+    updateCurrentDraft(prev => ({ ...prev, armed: key }));
     onCrosshairChange(pt);
     sessionRef.current?.focusAxis(pt, [0, -1, 0], 210, 0);
   };
 
   const undo = () => {
-    const prev = history.at(-1);
-    if (!prev) return;
-    setHistory(stack => stack.slice(0, -1));
-    setLandmarks(prev.landmarks);
-    setSphereSamples([...prev.sphereSamples]);
+    setStatusMessage('');
+    updateCurrentDraft(prev => applyOrtho3dUndo(prev));
   };
 
   const resetAll = () => {
-    if (!Object.keys(landmarks).length && !sphereSamples.length) return;
-    pushHistory(landmarks, sphereSamples);
-    setLandmarks({});
-    setSphereSamples([]);
-    setSphereMode(false);
-    setArmed(nextUnplaced(workflow, {}));
     setStatusMessage('');
+    updateCurrentDraft(prev => applyOrtho3dReset(prev, workflow));
   };
 
   const copySummary = async () => {
@@ -246,6 +224,7 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCros
       limbLength: t('ortho3d.length.limb'),
       normalWord: t('ortho3d.normal'),
       outOfRangeWord: t('ortho3d.outOfRange'),
+      axialReferenceLabel: t('ortho3d.refAxial'),
       emptyNotice: t('ortho3d.emptySummary'),
     });
     try {
@@ -262,6 +241,16 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCros
   };
 
   const placedCount = visibleSpecs.filter(spec => Boolean(landmarks[spec.id])).length;
+  const armedSpec = armed ? landmarkSpecOf(armed) : null;
+  const placementHint = sphereMode
+    ? t('ortho3d.sphereHint', { count: sphereSamples.length })
+    : armedSpec
+      ? armedSpec.id === 'hipCentre'
+        ? t('ortho3d.placeHintHip')
+        : armedSpec.surfaceSnap
+          ? t('ortho3d.placeHint', { name: t(LANDMARK_I18N[armedSpec.id]) })
+          : t('ortho3d.placeHintInternal', { name: t(LANDMARK_I18N[armedSpec.id]) })
+      : t('ortho3d.dragHint');
 
   return <aside className="anatomy-panel ortho3d-panel" data-testid="ortho3d-panel" aria-label={t('ortho3d.title')}>
     <div className="ortho3d-head">
@@ -273,7 +262,7 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCros
       <div className="v3d-group" role="group" aria-label={t('ortho3d.side')}>
         {(['R', 'L'] as const).map(value => (
           <button key={value} type="button" className="secondary-button compact" data-action="ortho3d-side" data-side={value}
-            aria-pressed={side === value} onClick={() => setSide(value)}>
+            aria-pressed={side === value} onClick={() => switchSide(value)}>
             {t(value === 'R' ? 'ortho3d.right' : 'ortho3d.left')}
           </button>
         ))}
@@ -343,26 +332,27 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCros
       <div className="ortho3d-row">
         <h3>{t('ortho3d.landmarksCount', { placed: placedCount, total: visibleSpecs.length })}</h3>
         <button type="button" className="secondary-button compact" data-action="ortho3d-place-crosshair"
-          disabled={!crosshair || (!armed && !sphereMode)} onClick={() => { if (crosshair) placePoint(crosshair); }}>
+          disabled={!crosshair || (!armed && !sphereMode)} onClick={() => { if (crosshair) placePoint(crosshair, 'crosshair-2d'); }}>
           {t('ortho3d.useCrosshair')}
         </button>
       </div>
-      <p className="field-help">
-        {sphereMode
-          ? t('ortho3d.sphereHint', { count: sphereSamples.length })
-          : armed
-            ? t('ortho3d.placeHint', { name: t(LANDMARK_I18N[armed]) })
-            : t('ortho3d.dragHint')}
-      </p>
+      <p className="field-help">{placementHint}</p>
 
       {(workflow === 'all' || workflow === 'rotation' || workflow === 'coronal') && <div className="ortho3d-sphere">
         <div className="ortho3d-row">
           <button type="button" className="secondary-button compact" data-action="ortho3d-sphere-toggle"
-            aria-pressed={sphereMode} onClick={() => setSphereMode(active => !active)}>
+            aria-pressed={sphereMode} onClick={() => {
+              setStatusMessage('');
+              updateCurrentDraft(prev => ({ ...prev, sphereMode: !prev.sphereMode }));
+            }}>
             {t('ortho3d.fitHipSphere')}
           </button>
           {sphereSamples.length > 0 && <button type="button" className="ortho3d-link" data-action="ortho3d-sphere-clear"
-            onClick={() => { pushHistory(landmarks, sphereSamples); setSphereSamples([]); }}>
+            onClick={() => updateCurrentDraft(prev => ({
+              ...prev,
+              sphereSamples: [],
+              history: [...prev.history.slice(-39), { landmarks: prev.landmarks, sphereSamples: prev.sphereSamples }],
+            }))}>
             {t('ortho3d.clearSphere')}
           </button>}
         </div>
@@ -378,7 +368,10 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, onCros
           return <li key={spec.id} className={isArmed ? 'is-armed' : undefined} data-landmark={spec.id} data-placed={placed ? 'true' : 'false'}>
             <span className="ortho3d-badge">{spec.mark}</span>
             <button type="button" className="ortho3d-lm-button" data-action="ortho3d-landmark"
-              onClick={() => { setSphereMode(false); setArmed(spec.id); }}>
+              onClick={() => {
+                setStatusMessage('');
+                updateCurrentDraft(prev => ({ ...prev, sphereMode: false, armed: spec.id }));
+              }}>
               {t(LANDMARK_I18N[spec.id])}
             </button>
             <span className="ortho3d-lm-actions">
