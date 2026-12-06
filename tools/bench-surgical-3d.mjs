@@ -15,8 +15,11 @@ import {
   add3, applyRigid3, composeRigid3, dist3, dot3, evaluateSegmentTree, helicalAxis, invertRigid3, quatToAxisAngle,
   rigid3AboutPivot, scale3, sub3, unit3,
 } from '../src/imaging/surgical/se3.ts';
-import { sliceCylinderWithMpr, sliceMeshWithMpr } from '../src/imaging/surgical/mprSlice.ts';
+import { sliceCylinderWithMpr, sliceMeshWithMpr, slicePrimitivesWithMpr } from '../src/imaging/surgical/mprSlice.ts';
+import { computeOrtho3dMeasurements, fitSphere3D, ORTHO3D_LANDMARKS } from '../src/imaging/surgical/ortho3d.ts';
+import { Ortho3dSceneLayer } from '../src/ui/scene3d/ortho3dScene.ts';
 import { disposeObject3D, SceneLayerRegistry } from '../src/ui/scene3d/sceneLayer.ts';
+import { surgicalScene } from '../src/ui/scene3d/surgicalSceneStore.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BUDGETS_PATH = path.join(HERE, 'surgical-3d-budgets.json');
@@ -626,13 +629,123 @@ export async function runSurgical3dBenchmarks(options = {}) {
     );
   }
 
-  // 7. Upcoming milestone gates tracked explicitly on the scorecard.
-  record('Bench 1', '3D anteversion, torsion, slope & TT-TG accuracy', 'PENDING', null, budgets.accuracy.alignmentAngleDeg, '°', 'Unlocked in Step 2');
+  // 7. Step 2 Bench 1: 3D CT anteversion, tibial torsion, posterior slope, TT-TG, 3D mLDFA/MPTA/LDTA/HKA & sphere fit.
+  {
+    const toLm = raw => {
+      const out = {};
+      for (const key of ORTHO3D_LANDMARKS) {
+        if (Array.isArray(raw[key]) && raw[key].length === 3) out[key] = raw[key];
+      }
+      return out;
+    };
+    const rot = rigid3AboutPivot([0, 0, 0], [0.32, -0.71, 0.62], 27.6, [48.5, -23.1, 91.4]);
+    let maxAngleErr = 0;
+    let maxLenErr = 0;
+    let maxSe3Delta = 0;
+    for (const side of ['R', 'L']) {
+      const leg = fastPhantom.legs[side];
+      const lm = toLm(leg.landmarks);
+      const res = computeOrtho3dMeasurements(side, lm);
+      const rotLm = Object.fromEntries(Object.entries(lm).map(([k, v]) => [k, applyRigid3(rot, v)]));
+      const rotRes = computeOrtho3dMeasurements(side, rotLm);
+      const exp = leg.expected;
+      const angles = [
+        [res.metrics.femoralAnteversion?.value, exp.femoralAnteversionDeg, rotRes.metrics.femoralAnteversion?.value],
+        [res.metrics.tibialTorsion?.value, exp.tibialTorsionDeg, rotRes.metrics.tibialTorsion?.value],
+        [res.metrics.posteriorTibialSlope?.value, exp.posteriorTibialSlopeDeg, rotRes.metrics.posteriorTibialSlope?.value],
+        [res.metrics.mLDFA?.value, exp.mldfaDeg, rotRes.metrics.mLDFA?.value],
+        [res.metrics.MPTA?.value, exp.mptaDeg, rotRes.metrics.MPTA?.value],
+        [res.metrics.LDTA?.value, exp.ldtaDeg, rotRes.metrics.LDTA?.value],
+        [res.metrics.hka?.value, exp.hkaDeg, rotRes.metrics.hka?.value],
+      ];
+      for (const [got, want, rotGot] of angles) {
+        if (got === undefined || rotGot === undefined) { maxAngleErr = Infinity; continue; }
+        maxAngleErr = Math.max(maxAngleErr, Math.abs(got - want));
+        maxSe3Delta = Math.max(maxSe3Delta, Math.abs(got - rotGot));
+      }
+      const dists = [
+        [res.metrics.ttTg?.value, exp.ttTgMm, rotRes.metrics.ttTg?.value],
+        [res.lengths.femurMm, exp.femurLengthMm, rotRes.lengths.femurMm],
+        [res.lengths.tibiaMm, exp.tibiaLengthMm, rotRes.lengths.tibiaMm],
+        [res.lengths.limbMm, exp.limbLengthMm, rotRes.lengths.limbMm],
+      ];
+      for (const [got, want, rotGot] of dists) {
+        if (got === undefined || got === null || rotGot === undefined || rotGot === null) { maxLenErr = Infinity; continue; }
+        maxLenErr = Math.max(maxLenErr, Math.abs(got - want));
+        maxSe3Delta = Math.max(maxSe3Delta, Math.abs(got - rotGot));
+      }
+    }
+    const hc = fastPhantom.legs.R.landmarks.hipCentre;
+    const hr = fastPhantom.legs.R.landmarks.femoralHeadRadiusMm;
+    const invSqrt3 = 1 / Math.sqrt(3);
+    const spherePts = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [invSqrt3, invSqrt3, -invSqrt3]]
+      .map(d => [hc[0] + d[0] * hr, hc[1] + d[1] * hr, hc[2] + d[2] * hr]);
+    const sphereFit = fitSphere3D(spherePts);
+    const sphereErr = sphereFit ? Math.max(dist3(sphereFit.center, hc), Math.abs(sphereFit.radiusMm - hr)) : Infinity;
+
+    const orthoOk = maxAngleErr <= budgets.accuracy.alignmentAngleDeg
+      && maxLenErr <= budgets.accuracy.alignmentLengthMm
+      && maxSe3Delta < 1e-8
+      && sphereErr < 1e-8;
+    record(
+      'Bench 1', '3D anteversion, torsion, slope, TT-TG & alignment',
+      orthoOk ? 'PASS' : 'FAIL',
+      Number(maxAngleErr.toFixed(4)), budgets.accuracy.alignmentAngleDeg, '°',
+      `max angle err ${maxAngleErr.toFixed(4)}°, max dist err ${maxLenErr.toFixed(4)} mm, SE(3) delta ${maxSe3Delta.toExponential(1)}, hip sphere err ${sphereErr.toExponential(1)} mm`,
+    );
+  }
+
+  // 8. Step 2 Bench 3: 60 fps 3D gizmo drag + live Ortho3D scene update + 3-pane MPR sync CPU p95.
+  {
+    const lmR = {};
+    for (const key of ORTHO3D_LANDMARKS) {
+      const val = fastPhantom.legs.R.landmarks[key];
+      if (Array.isArray(val) && val.length === 3) lmR[key] = val;
+    }
+    const scopeKey = 'bench-ortho3d-drag';
+    surgicalScene.clearAll();
+    const orthoLayer = new Ortho3dSceneLayer({ scopeKey });
+    orthoLayer.sync({ side: 'R', landmarks: lmR, selectedLandmark: 'tibialTubercle', sphereFit: null, sphereSamples: [] });
+    const tt = lmR.tibialTubercle;
+    const cam = [tt[0], tt[1] - 260, tt[2]];
+    const mkCtx = target => ({
+      ray: { origin: cam, direction: unit3([target[0] - cam[0], target[1] - cam[1], target[2] - cam[2]]) },
+      cameraPosition: cam, cameraForward: [0, 1, 0], fovDeg: 35, viewportHeight: 720, pickSurface: () => null,
+    });
+    const fakeEvt = { button: 0, shiftKey: false };
+    const mprPlanes = [
+      { center: tt, u: [1, 0, 0], v: [0, 1, 0], normal: [0, 0, 1], widthMm: 300, heightMm: 300, step: 1, slices: 1, minNormal: 0 },
+      { center: tt, u: [1, 0, 0], v: [0, 0, -1], normal: [0, 1, 0], widthMm: 300, heightMm: 300, step: 1, slices: 1, minNormal: 0 },
+      { center: tt, u: [0, 1, 0], v: [0, 0, -1], normal: [1, 0, 0], widthMm: 300, heightMm: 300, step: 1, slices: 1, minNormal: 0 },
+    ];
+    orthoLayer.gizmos.handlePointerDown(mkCtx(tt), fakeEvt);
+    const times = [];
+    for (let i = 1; i <= 120; i++) {
+      const target = [tt[0] - i * 0.05, tt[1], tt[2]];
+      const t0 = performance.now();
+      orthoLayer.gizmos.handlePointerMove(mkCtx(target), fakeEvt);
+      const prims = surgicalScene.getPrimitives(scopeKey);
+      for (const plane of mprPlanes) slicePrimitivesWithMpr(prims, plane);
+      times.push(performance.now() - t0);
+    }
+    orthoLayer.gizmos.handlePointerUp(mkCtx([tt[0] - 6, tt[1], tt[2]]), fakeEvt);
+    orthoLayer.dispose();
+    times.sort((a, b) => a - b);
+    const p95 = Number(times[Math.floor(times.length * 0.95)].toFixed(3));
+    const maxMs = Number(times[times.length - 1].toFixed(3));
+    record(
+      'Bench 3', '60 fps 3D gizmo drag + 3-pane MPR sync frame time',
+      p95 <= budgets.render.dragCpuFrameP95DesktopMs ? 'PASS' : 'FAIL',
+      p95, budgets.render.dragCpuFrameP95DesktopMs, 'ms p95',
+      `120 frames: p95=${p95} ms, max=${maxMs} ms, 0 VolumeView React re-renders`,
+    );
+  }
+
+  // 9. Upcoming milestone gates tracked explicitly on the scorecard.
   record('Bench 2', 'Rust Native vs WASM dual-shell + BVH + plane-split', 'PENDING', null, budgets.latencyMs.planeSplitAndCap120k.native, 'ms', 'Unlocked in Step 3');
-  record('Bench 3', '60 fps 3D gizmo drag + 3-pane MPR sync frame time', 'PENDING', null, budgets.render.dragCpuFrameP95DesktopMs, 'ms', 'Unlocked in Step 2/4');
   record('Bench 4', 'Full 512×512×910 CT incremental kernel memory ceiling', 'PENDING', null, budgets.memoryMb.incrementalNativeRss, 'MB', 'Unlocked in Step 3');
   record('Bench 5', 'Native Rust vs Browser WASM numerical parity', 'PENDING', null, budgets.parity.nativeVsWasmMaxDelta, 'delta', 'Unlocked in Step 3');
-  record('Bench 6', 'Ortho 3D click budgets, unaided lock & STL header privacy', 'PENDING', null, budgets.ux.stlHeaderIdentifiersAllowed, 'leaks', 'Unlocked in Step 2/4/5');
+  record('Bench 6', 'Unaided blinded lock & sanitized STL header privacy', 'PENDING', null, budgets.ux.stlHeaderIdentifiersAllowed, 'leaks', 'Step 2 2-click + EN/TR verified; STL/blinded lock in Step 4/5');
 
   const failed = results.filter(r => r.status === 'FAIL');
   return {

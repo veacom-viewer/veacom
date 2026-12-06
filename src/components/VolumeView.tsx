@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import * as THREE from 'three';
 import type { Annotation, Plane, Vec3, ViewState, Volume, VolumeViewProps } from '../model';
@@ -24,9 +24,11 @@ import { findEars, runInnerEar, SEARCH_MM, type Ears, type InnerEarResult, type 
 import { holdsBothEars } from '../imaging/earFinder';
 import { axisView, innerEarDrawing, innerEarLayer, type InnerEarSceneLayer } from '../ui/innerEarScene';
 import {
-  SceneLayerRegistry, sameProjectedLabels, type ProjectedSceneLabel, type SceneLayer,
+  SceneLayerRegistry, sameProjectedLabels, type ProjectedSceneLabel, type SceneLayer, type ScenePointerContext,
 } from '../ui/scene3d/sceneLayer';
 import { ease } from '../ui/cameraView';
+
+const Ortho3dPanel = lazy(() => import('./Ortho3dPanel'));
 
 type InteractionMode = 'orbit' | 'burr' | 'pick';
 type Stroke = Uint32Array[];
@@ -441,7 +443,7 @@ function VoiEditor({ volume, initialView, annotations, disabled, onApply }: {
     <div ref={previewRef} data-testid="voi-slice-preview" style={{ position: 'relative', flex: '1 1 auto', minHeight: 190, pointerEvents: disabled ? 'none' : 'auto' }}
       onPointerDownCapture={startFreehand} onPointerMoveCapture={moveFreehand} onPointerUpCapture={finishFreehand} onPointerCancelCapture={finishFreehand}
       onKeyDownCapture={event => { if (event.key === 'Enter' && tool !== 'polygon' && preview?.kind !== 'key') { event.preventDefault(); event.stopPropagation(); confirm(); } }}>
-      <Viewport volume={volume} view={view} tool={tool === 'freehand' ? 'pan' : tool} annotations={[]} active crosshair={null}
+      <Viewport volume={volume} view={view} tool={tool === 'freehand' ? 'pan' : tool} annotations={[]} active crosshair={null} hideMeasurements
         onActivate={() => {}} onViewChange={patchView}
         onAnnotationsChange={items => { const drawn = items.at(-1); if (drawn) acceptDrawing(drawn); }} onCrosshairChange={() => {}} />
       <svg width="100%" height="100%" viewBox={`0 0 ${size[0]} ${size[1]}`} style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
@@ -510,6 +512,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
   const [innerEar, setInnerEar] = useState<InnerEarState>({ phase: 'idle' });
   const [boneShown, setBoneShown] = useState(true);
   const [glass, setGlass] = useState(false);
+  const [ortho3dOpen, setOrtho3dOpen] = useState(false);
+  const [sceneReady, setSceneReady] = useState(false);
   const [sceneLabels, setSceneLabels] = useState<ProjectedSceneLabel[]>([]);
   const minimumDiameter = voxelDiagonal(volume);
   const segmentTexture = segmentations?.length ? segmentationTexture(volume.series, segmentations) : null;
@@ -539,7 +543,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
     setRendererName(null); setDisplayLevel(null);
     setError(null); setStatus(''); setDepth(null); setUndoCount(0); setRemovedCount(0); setExporting(false); setSelectionLabel('');
     setMode('orbit'); setFine(false); setDiameter(2); setMarker({ x: 0, y: 0, visible: false, outsideCrop: false });
-    setInnerEar({ phase: 'idle' }); setSceneLabels([]); setBoneShown(true); setGlass(false);
+    setInnerEar({ phase: 'idle' }); setSceneLabels([]); setBoneShown(true); setGlass(false); setOrtho3dOpen(false); setSceneReady(false);
     function initializeScene(canvas: HTMLCanvasElement, host: HTMLDivElement) {
       const selectedCrop = fullCrop(volume);
       setCrop(selectedCrop);
@@ -698,6 +702,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       let stroke: Stroke | null = null, strokeDepth: number | null = null, strokeBytes = 0;
       const inverseViewProjection = new THREE.Matrix4();
       const worldPoint = new THREE.Vector3();
+      const forwardScratch = new THREE.Vector3();
+      let activeInteractionLayer: SceneLayer | null = null;
       let renderWidth = 0, renderHeight = 0, renderRatio = 0;
 
       function updateCamera() {
@@ -764,7 +770,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         else { renderer.setClearColor(background, 1); renderer.clear(); }
         if (hasOverlays) layers.render(renderer, camera, target, distance);
         updateMarker(width, height);
-        updateSceneLabels(width, height);
+        // Defer React label-chip updates while a 3D gizmo drag is active so drags stay at 0 VolumeView re-renders/frame.
+        if (!activeInteractionLayer) updateSceneLabels(width, height);
         // The end of the "open 3D" task in usage timings: the first frame of the volume is on screen.
         if (!drawing.firstFrame) { drawing.firstFrame = true; usage.milestone('view3d-ready'); }
       }
@@ -929,14 +936,52 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         requestRender(true);
       }
 
+      function pointerContext(event: PointerEvent): ScenePointerContext {
+        const ray = pointerRay(event);
+        forwardScratch.setFromMatrixColumn(camera.matrixWorld, 2).negate().normalize();
+        const camPos: Vec3 = [camera.position.x + center.x, camera.position.y + center.y, camera.position.z + center.z];
+        let surfaceCache: Vec3 | null | undefined;
+        return {
+          ray,
+          cameraPosition: camPos,
+          cameraForward: forwardScratch.toArray(),
+          fovDeg: camera.fov,
+          viewportHeight: Math.max(1, canvas.clientHeight),
+          pickSurface: () => {
+            if (surfaceCache === undefined) {
+              const hit = pickSurface(volume, ray.origin, ray.direction, session.threshold, session.crop, mask);
+              surfaceCache = hit ? hit.point : null;
+            }
+            return surfaceCache;
+          },
+        };
+      }
+
+      const defaultCursor = () => (session.mode === 'orbit' ? 'grab' : session.mode === 'burr' ? BURR_CURSOR : 'crosshair');
+
       let pointer: { id: number; x: number; y: number; button: number; burrX: number; burrY: number } | null = null;
       let pickFrame = 0;
       // Usage timings: each press to release is one action (a burr stroke, a pick, a rotation or a pan).
       let gesture: { handle: GestureHandle; id: string; moved: boolean; startX: number; startY: number } | null = null;
       const pointerDown = (event: PointerEvent) => {
-        if (pointer) return;
+        if (pointer || activeInteractionLayer) return;
         stopEase();
-        event.preventDefault(); canvas.focus(); canvas.setPointerCapture(event.pointerId);
+        event.preventDefault(); canvas.focus();
+        if (session.mode !== 'burr' && event.button === 0 && !event.shiftKey) {
+          const ctx = pointerContext(event);
+          const visible = layers.visibleLayers();
+          for (let i = visible.length - 1; i >= 0; i--) {
+            const layer = visible[i];
+            if (layer.interaction?.onPointerDown?.(ctx, event)) {
+              activeInteractionLayer = layer;
+              canvas.setPointerCapture(event.pointerId);
+              canvas.style.cursor = 'grabbing';
+              requestRender(true);
+              return;
+            }
+          }
+        }
+        canvas.setPointerCapture(event.pointerId);
         const id = event.button === 0 && session.mode === 'burr' ? 'view3d-burr' : event.button === 0 && session.mode === 'pick' ? 'view3d-pick'
           : event.button === 1 || event.shiftKey ? 'view3d-pan' : 'view3d-rotate';
         gesture = { handle: usage.begin(id, event.pointerType === 'touch' ? 'touch' : 'drag'), id, moved: false, startX: event.clientX, startY: event.clientY };
@@ -945,7 +990,29 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         else if (event.button === 0 && session.mode === 'pick') touchSurface(event, false);
       };
       const pointerMove = (event: PointerEvent) => {
-        if (!pointer || pointer.id !== event.pointerId) return;
+        if (activeInteractionLayer) {
+          activeInteractionLayer.interaction?.onPointerMove?.(pointerContext(event), event);
+          requestRender(true);
+          return;
+        }
+        if (!pointer) {
+          if (session.mode !== 'burr' && layers.hasVisibleLayers()) {
+            const ctx = pointerContext(event);
+            const visible = layers.visibleLayers();
+            let hoverCursor: string | null = null;
+            for (let i = visible.length - 1; i >= 0; i--) {
+              const c = visible[i].interaction?.onPointerHover?.(ctx);
+              if (c) { hoverCursor = c; break; }
+            }
+            const targetCursor = hoverCursor ?? defaultCursor();
+            if (canvas.style.cursor !== targetCursor) {
+              canvas.style.cursor = targetCursor;
+              requestRender(false);
+            }
+          }
+          return;
+        }
+        if (pointer.id !== event.pointerId) return;
         const dx = event.clientX - pointer.x, dy = event.clientY - pointer.y;
         if (gesture && Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) > 2) gesture.moved = true;
         if (pointer.button === 0 && session.mode === 'burr') {
@@ -968,6 +1035,15 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         pointer.x = event.clientX; pointer.y = event.clientY;
       };
       const pointerUp = (event: PointerEvent) => {
+        if (activeInteractionLayer) {
+          if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+          const layer = activeInteractionLayer;
+          activeInteractionLayer = null;
+          layer.interaction?.onPointerUp?.(pointerContext(event), event);
+          canvas.style.cursor = defaultCursor();
+          requestRender(false);
+          return;
+        }
         if (pointer?.id !== event.pointerId) return;
         if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
         pointer = null; finishStroke(); requestRender(false);
@@ -1001,13 +1077,14 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       };
       observer = new ResizeObserver(() => requestRender());
       observer.observe(host);
+      setSceneReady(true);
       requestRender();
     }
     try { initializeScene(canvas, host); } catch (caught) { setError(errorMessage(caught)); }
     return () => {
       exportRef.current?.abort(); exportRef.current = null;
       innerEarRef.current?.abort(); innerEarRef.current = null; stopEase();
-      drawing.disposed = true; sessionRef.current = null; cancelAnimationFrame(drawing.requestId); clearTimeout(drawing.settledTimer);
+      drawing.disposed = true; sessionRef.current = null; setSceneReady(false); cancelAnimationFrame(drawing.requestId); clearTimeout(drawing.settledTimer);
       observer?.disconnect(); removeEvents(); disposeLayers(); unregisterResidency();
       scalarTexture?.dispose(); coarseTexture?.dispose(); maskTexture?.dispose(); maskUploadSource?.dispose(); labelTexture?.dispose(); material?.dispose(); geometry?.dispose(); renderer?.dispose();
     };
@@ -1127,10 +1204,14 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
     if (session && ears && !innerEarRef.current) void outlineEar(session, { found: ears.found, side });
   };
   const toggleInnerEar = () => {
+    setOrtho3dOpen(false);
     if (innerEar.phase === 'ready') {
       sessionRef.current?.updateLayer(INNER_EAR_LAYER_ID, { visible: !innerEar.shown });
       setInnerEar({ ...innerEar, shown: !innerEar.shown });
     } else if (innerEar.phase !== 'running') void findInnerEar();
+  };
+  const toggleOrtho3d = () => {
+    setOrtho3dOpen(open => !open);
   };
   const changeBone = (shown: boolean) => { setBoneShown(shown); sessionRef.current?.updateLayer(INNER_EAR_LAYER_ID, { boneOpacity: shown ? EAR_BONE : 0 }); };
   const changeGlass = (next: boolean) => {
@@ -1200,6 +1281,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         {research && innerEar.phase === 'ready' && innerEar.shown && <button type="button" className="secondary-button compact" data-usage-ignore
           onClick={() => sessionRef.current?.focusAxis(innerEar.result.scene.frame.origin, innerEar.result.scene.frame.z, 24, 1.6)}>{t('innerEar.downAxis')}</button>}
       </div>
+      {canRender && volume.series.modality === 'CT' && <button type="button" className="secondary-button compact" data-testid="volume-ortho3d"
+        aria-pressed={ortho3dOpen} onClick={toggleOrtho3d}>{t('ortho3d.button')}</button>}
       {/* Research: kept out of usage data, which names only VEAcom's own actions. */}
       {research && canRender && volume.series.modality === 'CT' && <button type="button" className="secondary-button compact" data-usage-ignore
         aria-pressed={innerEar.phase === 'ready' && innerEar.shown} disabled={innerEar.phase === 'running'} onClick={toggleInnerEar}>{t('innerEar.button')}</button>}
@@ -1246,7 +1329,11 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         </span>)}
         {error && <div role="alert" className="v3d-error">{error}</div>}
       </div>
-      {research && innerEar.phase !== 'idle' && <aside className="anatomy-panel" data-usage-ignore aria-label={t('innerEar.panel')}>
+      {ortho3dOpen && <Suspense fallback={null}>
+        <Ortho3dPanel volume={volume} sessionRef={sessionRef} sceneReady={sceneReady} crosshair={crosshair}
+          onCrosshairChange={onCrosshairChange} onClose={() => setOrtho3dOpen(false)} />
+      </Suspense>}
+      {!ortho3dOpen && research && innerEar.phase !== 'idle' && <aside className="anatomy-panel" data-usage-ignore aria-label={t('innerEar.panel')}>
         <p className="anatomy-notice">{t('innerEar.notice')}</p>
         {innerEar.ears && <div className="v3d-inner-ear-side">
           <span className="anatomy-name">{t('innerEar.ear')}</span>
