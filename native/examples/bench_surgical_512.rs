@@ -2,7 +2,6 @@
 //! on a full clinical-scale `512 x 512 x 910` int16 lower-limb CT volume (~455 MiB baseline).
 
 use std::io::Write;
-use std::process::Command;
 use std::time::Instant;
 use veacom_core::mesh::service::{
     MeshCenterlineRequest, MeshExtractOptions, MeshSdfRequest, MeshSmoothDecimateRequest,
@@ -10,38 +9,6 @@ use veacom_core::mesh::service::{
     sdf_query_handle, smooth_decimate_handle, split_plane_handle, stl_export_handle,
 };
 use veacom_core::mesh::{SurgicalMeshStore, VolumeGrid, VolumeSamples};
-
-fn read_os_rss_mb() -> (f64, f64) {
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
-            let mut cur_kb = 0.0f64;
-            let mut hwm_kb = 0.0f64;
-            for line in status.lines() {
-                if let Some(rest) = line.strip_prefix("VmRSS:") {
-                    if let Some(tok) = rest.split_whitespace().next() {
-                        cur_kb = tok.parse().unwrap_or(0.0);
-                    }
-                } else if let Some(rest) = line.strip_prefix("VmHWM:")
-                    && let Some(tok) = rest.split_whitespace().next()
-                {
-                    hwm_kb = tok.parse().unwrap_or(0.0);
-                }
-            }
-            return (cur_kb / 1024.0, hwm_kb.max(cur_kb) / 1024.0);
-        }
-    }
-    let pid = std::process::id().to_string();
-    let out = Command::new("ps")
-        .args(["-o", "rss=", "-p", &pid])
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .and_then(|s| s.trim().parse::<f64>().ok())
-        .unwrap_or(0.0);
-    let mb = out / 1024.0;
-    (mb, mb)
-}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Full clinical-scale 512 x 512 x 910 int16 CT (~238.5M voxels, ~455 MiB resident baseline)
@@ -100,12 +67,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Measure resident OS RSS with the 512 x 512 x 910 CT fully loaded (pre-surgical baseline).
-    let (baseline_rss_mb, baseline_hwm_mb) = read_os_rss_mb();
-    let mut peak_rss_mb = baseline_rss_mb;
-    let sample_peak = |peak: &mut f64| {
-        let (cur, hwm) = read_os_rss_mb();
-        *peak = peak.max(cur).max(hwm);
-    };
+    let baseline_bytes = veacom_core::resources::snapshot().resident_bytes;
 
     let mut store = SurgicalMeshStore::default();
     let grid = VolumeGrid::new(dims, affine, VolumeSamples::I16(&voxels))?;
@@ -129,7 +91,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     let extract_ms = t_ext.elapsed().as_secs_f64() * 1000.0;
-    sample_peak(&mut peak_rss_mb);
 
     let (endo_sm, _) = smooth_decimate_handle(
         &mut store,
@@ -145,7 +106,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             include_geometry: false,
         },
     )?;
-    sample_peak(&mut peak_rss_mb);
 
     let cortex_handle = ext.cortex_handle.ok_or("missing cortex handle")?;
     let (sd, _) = smooth_decimate_handle(
@@ -162,7 +122,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             include_geometry: false,
         },
     )?;
-    sample_peak(&mut peak_rss_mb);
 
     let (sp1, _) = split_plane_handle(
         &mut store,
@@ -174,7 +133,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             include_geometry: false,
         },
     )?;
-    sample_peak(&mut peak_rss_mb);
 
     let (sp2, _) = split_plane_handle(
         &mut store,
@@ -186,7 +144,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             include_geometry: false,
         },
     )?;
-    sample_peak(&mut peak_rss_mb);
 
     let cl = centerline_handle(
         &mut store,
@@ -206,7 +163,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     )?;
     let stl = stl_export_handle(&mut store, &MeshStlRequest { handle: sd.handle })?;
-    sample_peak(&mut peak_rss_mb);
 
     let peak_store_bytes = [
         ext.store_bytes,
@@ -221,15 +177,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let _ = store.clear();
     let post_release_store_bytes = store.allocated_bytes();
-    let (final_rss_mb, final_hwm_mb) = read_os_rss_mb();
-    peak_rss_mb = peak_rss_mb.max(final_rss_mb).max(final_hwm_mb);
-    let incremental_rss_mb = (peak_rss_mb - baseline_rss_mb.max(baseline_hwm_mb)).max(0.0);
+    let peak_bytes = veacom_core::resources::snapshot().peak_resident_bytes;
+    let incremental_bytes = baseline_bytes
+        .zip(peak_bytes)
+        .and_then(|(baseline, peak)| peak.checked_sub(baseline));
+    let mib = |bytes: u64| bytes as f64 / (1024.0 * 1024.0);
 
     let report = serde_json::json!({
         "dims": dims,
-        "baselineRssMb": (baseline_rss_mb * 100.0).round() / 100.0,
-        "peakRssMb": (peak_rss_mb * 100.0).round() / 100.0,
-        "incrementalRssMb": (incremental_rss_mb * 100.0).round() / 100.0,
+        "baselineRssMb": baseline_bytes.map(mib),
+        "peakRssMb": peak_bytes.map(mib),
+        "incrementalRssMb": incremental_bytes.map(mib),
         "peakStoreMb": ((peak_store_bytes as f64 / (1024.0 * 1024.0)) * 100.0).round() / 100.0,
         "extractMs": (extract_ms * 100.0).round() / 100.0,
         "sp1Loops": sp1.cut_loop_count,

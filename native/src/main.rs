@@ -9,15 +9,14 @@
 use veacom_core::{
     archive_temp, catalog, codec_guard, coded, color, confidentiality, decode, export,
     gamma_camera, geometry, import_budget, ingest, input_guard, measure, media_directory, message,
-    modality_lut, model, note, palette, parallel, patient, pictures, progress, random, rle_guard,
-    sampling, source_file, tags, test_dir, window,
+    modality_lut, model, note, palette, parallel, patient, pictures, progress, random, resources,
+    rle_guard, sampling, source_file, tags, test_dir, window,
 };
 #[cfg(windows)]
 mod drives;
 mod memory;
 mod pipe;
 mod registration;
-mod resources;
 
 /// Volumes and other large buffers are mapped directly, so freeing them returns the memory.
 #[global_allocator]

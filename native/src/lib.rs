@@ -49,6 +49,8 @@ pub mod presenter;
 pub mod progress;
 pub mod projection;
 pub mod random;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod resources;
 pub mod rle_guard;
 pub mod sampling;
 pub mod source_file;
