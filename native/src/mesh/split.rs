@@ -36,9 +36,15 @@ enum CutKey {
 }
 
 #[derive(Clone, Copy)]
+enum PositiveVertex {
+    Original(u32),
+    Split(u32),
+}
+
+#[derive(Clone, Copy)]
 struct CutVertex {
     neg_vid: u32,
-    pos_vid: u32,
+    positive: PositiveVertex,
     xy: [f64; 2],
     p32: [f32; 3],
 }
@@ -155,6 +161,12 @@ pub fn split_mesh_by_plane(
                 id
             }
         }
+        fn positive_id(&mut self, vertex: CutVertex) -> u32 {
+            match vertex.positive {
+                PositiveVertex::Original(id) => self.map_pos(id),
+                PositiveVertex::Split(id) => id,
+            }
+        }
         fn project_2d(&self, p: [f64; 3]) -> [f64; 2] {
             let rx = p[0] - self.origin[0];
             let ry = p[1] - self.origin[1];
@@ -169,14 +181,13 @@ pub fn split_mesh_by_plane(
             if let Some(&cid) = self.cut_map.get(&key) {
                 return (cid, self.cut_verts[cid]);
             }
-            let pos_vid = self.map_pos(v);
             let neg_vid = self.map_neg(v);
             let p32 = self.mesh.positions[v as usize];
             let xy = self.project_2d([p32[0] as f64, p32[1] as f64, p32[2] as f64]);
             let cid = self.cut_verts.len();
             let cv = CutVertex {
                 neg_vid,
-                pos_vid,
+                positive: PositiveVertex::Original(v),
                 xy,
                 p32,
             };
@@ -209,7 +220,7 @@ pub fn split_mesh_by_plane(
             let cid = self.cut_verts.len();
             let cv = CutVertex {
                 neg_vid,
-                pos_vid,
+                positive: PositiveVertex::Split(pos_vid),
                 xy,
                 p32,
             };
@@ -323,7 +334,7 @@ pub fn split_mesh_by_plane(
             let (c12, cv12) = state.get_edge_vertex(v1, v2);
             if s1 == Side::Pos {
                 let p1 = state.map_pos(v1);
-                pos_indices.push([cv0.pos_vid, p1, cv12.pos_vid]);
+                pos_indices.push([state.positive_id(cv0), p1, state.positive_id(cv12)]);
                 let n2 = state.map_neg(v2);
                 neg_indices.push([cv0.neg_vid, cv12.neg_vid, n2]);
                 record_neg_edge(&mut neg_plane_edges, c0, c12);
@@ -332,7 +343,7 @@ pub fn split_mesh_by_plane(
                 neg_indices.push([cv0.neg_vid, n1, cv12.neg_vid]);
                 record_neg_edge(&mut neg_plane_edges, c12, c0);
                 let p2 = state.map_pos(v2);
-                pos_indices.push([cv0.pos_vid, cv12.pos_vid, p2]);
+                pos_indices.push([state.positive_id(cv0), state.positive_id(cv12), p2]);
             }
             continue;
         }
@@ -348,7 +359,7 @@ pub fn split_mesh_by_plane(
         let (c02, cv02) = state.get_edge_vertex(v0, v2);
         if lone_is_pos {
             let p0 = state.map_pos(v0);
-            pos_indices.push([p0, cv01.pos_vid, cv02.pos_vid]);
+            pos_indices.push([p0, state.positive_id(cv01), state.positive_id(cv02)]);
             let n1 = state.map_neg(v1);
             let n2 = state.map_neg(v2);
             neg_indices.push([cv01.neg_vid, n1, n2]);
@@ -360,17 +371,10 @@ pub fn split_mesh_by_plane(
             record_neg_edge(&mut neg_plane_edges, c01, c02);
             let p1 = state.map_pos(v1);
             let p2 = state.map_pos(v2);
-            pos_indices.push([cv01.pos_vid, p1, p2]);
-            pos_indices.push([cv01.pos_vid, p2, cv02.pos_vid]);
+            pos_indices.push([state.positive_id(cv01), p1, p2]);
+            pos_indices.push([state.positive_id(cv01), p2, state.positive_id(cv02)]);
         }
     }
-
-    let SplitState {
-        pos_positions,
-        neg_positions,
-        cut_verts,
-        ..
-    } = state;
 
     // Collect exact uncancelled negative-half open boundary edges and flip each `(u -> v)` to `(v -> u)` for the cap.
     let mut neg_cap_edges: Vec<(usize, usize)> = Vec::with_capacity(neg_plane_edges.len());
@@ -384,30 +388,21 @@ pub fn split_mesh_by_plane(
     let loops = chain_directed_loops(&neg_cap_edges);
     let cut_loop_count = loops.len();
     if !loops.is_empty() {
-        let cap_tris = triangulate_loops_with_holes(&loops, &cut_verts)?;
+        let cap_tris = triangulate_loops_with_holes(&loops, &state.cut_verts, n)?;
         for [ca, cb, cc] in cap_tris {
-            if ca != cb && cb != cc && cc != ca {
-                neg_indices.push([
-                    cut_verts[ca].neg_vid,
-                    cut_verts[cb].neg_vid,
-                    cut_verts[cc].neg_vid,
-                ]);
-                pos_indices.push([
-                    cut_verts[ca].pos_vid,
-                    cut_verts[cc].pos_vid,
-                    cut_verts[cb].pos_vid,
-                ]);
-            }
+            let [a, b, c] = [ca, cb, cc].map(|i| state.cut_verts[i]);
+            neg_indices.push([a.neg_vid, b.neg_vid, c.neg_vid]);
+            pos_indices.push([a, c, b].map(|v| state.positive_id(v)));
         }
     }
 
     Ok(PlaneSplitResult {
         positive: TriMesh {
-            positions: pos_positions,
+            positions: state.pos_positions,
             indices: pos_indices,
         },
         negative: TriMesh {
-            positions: neg_positions,
+            positions: state.neg_positions,
             indices: neg_indices,
         },
         cut_loop_count,
@@ -506,11 +501,11 @@ fn point_in_polygon_2d(p: [f64; 2], ring: &[usize], verts: &[CutVertex]) -> bool
     inside
 }
 
-/// Triangulates arbitrary nested CCW outer loops and CW interior hole loops (such as hollow bone diaphyses) by
-/// Eberly rightmost-vertex hole bridging followed by collinear-safe ear-clipping triangulation.
+/// Pairs each clockwise hole with its enclosing outer loop, then triangulates the region between them.
 fn triangulate_loops_with_holes(
     loops: &[Vec<usize>],
     verts: &[CutVertex],
+    normal: [f64; 3],
 ) -> Result<Vec<[usize; 3]>, MeshError> {
     let mut outers: Vec<(Vec<usize>, f64)> = Vec::new();
     let mut holes: Vec<Vec<usize>> = Vec::new();
@@ -568,12 +563,12 @@ fn triangulate_loops_with_holes(
                 ));
             }
         }
-        ear_clip_polygon(&poly, verts, &mut tris)?;
+        ear_clip_polygon(&poly, verts, normal, &mut tris)?;
     }
     Ok(tris)
 }
 
-/// Bridges a CW hole loop into a CCW outer loop using Eberly's mutually visible vertex theorem.
+/// Bridges a clockwise hole into its counterclockwise outer boundary along a visible diagonal.
 fn bridge_hole_into_outer(
     outer: &[usize],
     hole: &[usize],
@@ -593,60 +588,33 @@ fn bridge_hole_into_outer(
     }
     let m = verts[hole[m_idx]].xy;
 
-    let on = outer.len();
-    let mut best_x = f64::INFINITY;
-    let mut hit_edge: Option<(usize, [f64; 2])> = None;
-    for i in 0..on {
-        let j = (i + 1) % on;
-        let a = verts[outer[i]].xy;
-        let b = verts[outer[j]].xy;
-        if (a[1] <= m[1] && b[1] > m[1]) || (b[1] <= m[1] && a[1] > m[1]) {
-            let t = (m[1] - a[1]) / (b[1] - a[1]);
-            let ix = a[0] + t * (b[0] - a[0]);
-            if ix >= m[0] - 1e-12 && ix < best_x {
-                best_x = ix;
-                hit_edge = Some((i, [ix, m[1]]));
-            }
-        }
-    }
-    let (edge_i, hit_pt) = hit_edge?;
-    let edge_j = (edge_i + 1) % on;
-    let pa = verts[outer[edge_i]].xy;
-    let pb = verts[outer[edge_j]].xy;
-    let mut p_idx = if pa[0] >= pb[0] { edge_i } else { edge_j };
-    let p_xy = verts[outer[p_idx]].xy;
-
-    let tri_area = cross2(sub2(hit_pt, m), sub2(p_xy, m));
-    if tri_area.abs() > 1e-12 {
-        let mut best_angle = f64::INFINITY;
-        let mut best_dist = f64::INFINITY;
-        for i in 0..on {
-            if i == p_idx {
-                continue;
-            }
-            let prev = verts[outer[(i + on - 1) % on]].xy;
-            let curr = verts[outer[i]].xy;
-            let next = verts[outer[(i + 1) % on]].xy;
-            if cross2(sub2(curr, prev), sub2(next, curr)) >= 0.0 {
-                continue;
-            }
-            if point_in_triangle_ccw_or_cw(curr, m, hit_pt, p_xy) {
-                let d = sub2(curr, m);
-                let dist_sq = d[0] * d[0] + d[1] * d[1];
-                let ang = d[1].abs().atan2(d[0].max(1e-12));
-                if ang < best_angle - 1e-12
-                    || ((ang - best_angle).abs() <= 1e-12 && dist_sq < best_dist)
-                {
-                    best_angle = ang;
-                    best_dist = dist_sq;
-                    p_idx = i;
-                }
-            }
-        }
-    }
+    // Moving right from the rightmost hole vertex cannot cross a hole still to be bridged.
+    // A visible diagonal may end at a reflex vertex or at the endpoint of a horizontal edge.
+    let mut candidates: Vec<usize> = (0..outer.len())
+        .filter(|&i| verts[outer[i]].xy[0] > m[0])
+        .collect();
+    candidates.sort_by(|&a, &b| {
+        dist2_sq(verts[outer[a]].xy, m).total_cmp(&dist2_sq(verts[outer[b]].xy, m))
+    });
+    let p_idx = candidates.into_iter().find(|&i| {
+        let p = verts[outer[i]].xy;
+        let prev = verts[outer[(i + outer.len() - 1) % outer.len()]].xy;
+        let next = verts[outer[(i + 1) % outer.len()]].xy;
+        let left_incoming = orient(prev, p, m) >= 0.0;
+        let left_outgoing = orient(p, next, m) >= 0.0;
+        // At a duplicated bridge endpoint, select the occurrence whose interior contains M.
+        let inside = if orient(prev, p, next) >= 0.0 {
+            left_incoming && left_outgoing
+        } else {
+            left_incoming || left_outgoing
+        };
+        inside
+            && !bridge_crosses_ring(m, p, outer, verts)
+            && !bridge_crosses_ring(m, p, hole, verts)
+    })?;
 
     let hn = hole.len();
-    let mut merged = Vec::with_capacity(on + hn + 2);
+    let mut merged = Vec::with_capacity(outer.len() + hn + 2);
     for &v in &outer[..=p_idx] {
         merged.push(v);
     }
@@ -661,8 +629,50 @@ fn bridge_hole_into_outer(
     Some(merged)
 }
 
+/// Reject crossings, overlapping edges, and diagonals passing through a third boundary vertex.
+fn bridge_crosses_ring(a: [f64; 2], b: [f64; 2], ring: &[usize], verts: &[CutVertex]) -> bool {
+    for i in 0..ring.len() {
+        let p = verts[ring[i]].xy;
+        let q = verts[ring[(i + 1) % ring.len()]].xy;
+        if a[0].max(b[0]) < p[0].min(q[0])
+            || p[0].max(q[0]) < a[0].min(b[0])
+            || a[1].max(b[1]) < p[1].min(q[1])
+            || p[1].max(q[1]) < a[1].min(b[1])
+        {
+            continue;
+        }
+        let shared = if p == a {
+            Some((a, b, q))
+        } else if p == b {
+            Some((b, a, q))
+        } else if q == a {
+            Some((a, b, p))
+        } else if q == b {
+            Some((b, a, p))
+        } else {
+            None
+        };
+        if let Some((v, end, other)) = shared {
+            let u = sub2(end, v);
+            let w = sub2(other, v);
+            if cross2(u, w).abs() <= 1e-12 && u[0] * w[0] + u[1] * w[1] > 0.0 {
+                return true;
+            }
+        } else if orient(a, b, p) * orient(a, b, q) <= 0.0
+            && orient(p, q, a) * orient(p, q, b) <= 0.0
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn orient(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+    cross2(sub2(b, a), sub2(c, a))
+}
+
 #[inline]
-fn is_non_degenerate_3d(pa: [f32; 3], pb: [f32; 3], pc: [f32; 3]) -> bool {
+fn valid_cap_face(pa: [f32; 3], pb: [f32; 3], pc: [f32; 3], normal: [f64; 3]) -> bool {
     let (ax, ay, az) = (pa[0] as f64, pa[1] as f64, pa[2] as f64);
     let (bx, by, bz) = (pb[0] as f64, pb[1] as f64, pb[2] as f64);
     let (cx, cy, cz) = (pc[0] as f64, pc[1] as f64, pc[2] as f64);
@@ -677,21 +687,24 @@ fn is_non_degenerate_3d(pa: [f32; 3], pb: [f32; 3], pc: [f32; 3]) -> bool {
     let nz = e1x * e2y - e1y * e2x;
     let area_sq4 = nx * nx + ny * ny + nz * nz;
     let max_edge_prod_sq = (l1 * l2).max(l1 * l3).max(l2 * l3);
-    l1 > 1e-24 && l2 > 1e-24 && l3 > 1e-24 && area_sq4 > 1e-18 * max_edge_prod_sq
+    l1 > 1e-24
+        && l2 > 1e-24
+        && l3 > 1e-24
+        && area_sq4 > 1e-18 * max_edge_prod_sq
+        && nx * normal[0] + ny * normal[1] + nz * normal[2] > 0.0
 }
 
 fn ear_clip_polygon(
     poly: &[usize],
     verts: &[CutVertex],
+    normal: [f64; 3],
     out: &mut Vec<[usize; 3]>,
 ) -> Result<(), MeshError> {
     let mut ring: Vec<usize> = poly.to_vec();
     let mut reflex: Vec<usize> = Vec::with_capacity(ring.len());
     let mut cursor = 0usize;
-    let mut guard = ring.len() * ring.len() + 64;
 
-    while ring.len() > 3 && guard > 0 {
-        guard -= 1;
+    while ring.len() > 3 {
         let n = ring.len();
 
         // Remove zero-width fold-back spikes (`prev == next` or consecutive duplicate IDs) left by hole bridges.
@@ -758,7 +771,7 @@ fn ear_clip_polygon(
             if area2 <= 1e-12 {
                 continue;
             }
-            if !is_non_degenerate_3d(verts[prev].p32, verts[curr].p32, verts[next].p32) {
+            if !valid_cap_face(verts[prev].p32, verts[curr].p32, verts[next].p32, normal) {
                 continue;
             }
             if n == 4 {
@@ -767,7 +780,7 @@ fn ear_clip_polygon(
                     sub2(verts[opp].xy, verts[next].xy),
                     sub2(verts[prev].xy, verts[next].xy),
                 ) <= 1e-12
-                    || !is_non_degenerate_3d(verts[next].p32, verts[opp].p32, verts[prev].p32)
+                    || !valid_cap_face(verts[next].p32, verts[opp].p32, verts[prev].p32, normal)
                 {
                     continue;
                 }
@@ -838,59 +851,22 @@ fn ear_clip_polygon(
             continue;
         }
 
-        // Last-resort valid positive-area ear (strictly non-degenerate in 3D, preferring LARGEST area/edge quality;
-        // never emits collinear zero-area faces).
-        let mut best_fallback: Option<(usize, f64)> = None;
-        for i in 0..n {
-            let prev = ring[(i + n - 1) % n];
-            let curr = ring[i];
-            let next = ring[(i + 1) % n];
-            if prev == curr || curr == next || prev == next {
-                continue;
-            }
-            let a = verts[prev].xy;
-            let b = verts[curr].xy;
-            let c = verts[next].xy;
-            let ab = sub2(b, a);
-            let ac = sub2(c, a);
-            let area2 = cross2(ab, ac);
-            if area2 <= 1e-12
-                || !is_non_degenerate_3d(verts[prev].p32, verts[curr].p32, verts[next].p32)
-            {
-                continue;
-            }
-            let bc = sub2(c, b);
-            let max_prod = ((ab[0] * ab[0] + ab[1] * ab[1]) * (ac[0] * ac[0] + ac[1] * ac[1]))
-                .max((ab[0] * ab[0] + ab[1] * ab[1]) * (bc[0] * bc[0] + bc[1] * bc[1]))
-                .max((ac[0] * ac[0] + ac[1] * ac[1]) * (bc[0] * bc[0] + bc[1] * bc[1]));
-            let q = if max_prod > 1e-24 {
-                (area2 * area2) / max_prod
-            } else {
-                0.0
-            };
-            if best_fallback.is_none_or(|(_, bq)| q > bq) {
-                best_fallback = Some((i, q));
-            }
-        }
-        if let Some((i, _)) = best_fallback {
-            let prev = ring[(i + n - 1) % n];
-            let curr = ring[i];
-            let next = ring[(i + 1) % n];
-            out.push([prev, curr, next]);
-            ring.remove(i);
-            cursor = i;
-        } else {
-            return Err(MeshError::Failed(
-                "Cut cross-section contains no valid non-degenerate ear for watertight capping"
-                    .into(),
-            ));
-        }
+        return Err(MeshError::Failed(
+            "Cut cross-section contains no valid ear for watertight capping".into(),
+        ));
     }
 
     if ring.len() == 3 && ring[0] != ring[1] && ring[1] != ring[2] && ring[2] != ring[0] {
-        if !is_non_degenerate_3d(verts[ring[0]].p32, verts[ring[1]].p32, verts[ring[2]].p32) {
+        if orient(verts[ring[0]].xy, verts[ring[1]].xy, verts[ring[2]].xy) <= 0.0
+            || !valid_cap_face(
+                verts[ring[0]].p32,
+                verts[ring[1]].p32,
+                verts[ring[2]].p32,
+                normal,
+            )
+        {
             return Err(MeshError::Failed(
-                "Final cap triangle is collinear/degenerate".into(),
+                "Final cap triangle has invalid area or winding".into(),
             ));
         }
         out.push([ring[0], ring[1], ring[2]]);
@@ -928,12 +904,5 @@ fn point_in_ccw_triangle_2d(
     d1 >= -tol && d2 >= -tol && d3 >= -tol
 }
 
-#[inline]
-fn point_in_triangle_ccw_or_cw(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> bool {
-    let d1 = cross2(sub2(b, a), sub2(p, a));
-    let d2 = cross2(sub2(c, b), sub2(p, b));
-    let d3 = cross2(sub2(a, c), sub2(p, c));
-    let has_neg = (d1 < -1e-12) || (d2 < -1e-12) || (d3 < -1e-12);
-    let has_pos = (d1 > 1e-12) || (d2 > 1e-12) || (d3 > 1e-12);
-    !(has_neg && has_pos)
-}
+#[cfg(test)]
+mod tests;
