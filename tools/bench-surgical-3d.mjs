@@ -12,8 +12,8 @@ import { HU, lowerLimbPhantom } from './fixtures/make-lowerlimb-ct.mjs';
 import { extractStl, fullCrop } from '../src/imaging/volume3d.ts';
 import { marchingTetrahedra } from '../src/imaging/innerEarMesh.ts';
 import {
-  applyRigid3, composeRigid3, dist3, evaluateSegmentTree, helicalAxis, invertRigid3, quatToAxisAngle,
-  rigid3AboutPivot, unit3,
+  add3, applyRigid3, composeRigid3, dist3, dot3, evaluateSegmentTree, helicalAxis, invertRigid3, quatToAxisAngle,
+  rigid3AboutPivot, scale3, sub3, unit3,
 } from '../src/imaging/surgical/se3.ts';
 import { sliceCylinderWithMpr, sliceMeshWithMpr } from '../src/imaging/surgical/mprSlice.ts';
 import { disposeObject3D, SceneLayerRegistry } from '../src/ui/scene3d/sceneLayer.ts';
@@ -538,13 +538,17 @@ export async function runSurgical3dBenchmarks(options = {}) {
     const truePivot = [-131.5, 14.2, 198.4];
     const trueAngle = 23.75;
     const truePitch = 4.6;
-    const screw = rigid3AboutPivot(truePivot, trueAxis, trueAngle, trueAxis.map(v => v * truePitch));
-    const recovered = helicalAxis(screw, truePivot);
-    const axisPosErr = dist3(recovered.point, truePivot);
+    const screw = rigid3AboutPivot(truePivot, trueAxis, trueAngle, scale3(trueAxis, truePitch));
+    // Supply a genuinely off-axis reference (> 20 mm from the screw line) so the solver must recover its projection.
+    const offAxisRef = add3(truePivot, [37.4, -29.1, 18.6]);
+    const expectedPoint = add3(truePivot, scale3(trueAxis, dot3(sub3(offAxisRef, truePivot), trueAxis)));
+    const recovered = helicalAxis(screw, offAxisRef);
+    const axisPosErr = dist3(recovered.point, expectedPoint);
     const axisAngErr = Math.abs(recovered.angleDeg - trueAngle);
     const pitchErr = Math.abs(recovered.pitchMm - truePitch);
 
-    const se3Ok = posErrMm < budgets.accuracy.se3RoundTripMm
+    const se3Ok = dist3(offAxisRef, expectedPoint) > 20
+      && posErrMm < budgets.accuracy.se3RoundTripMm
       && angErrDeg < budgets.accuracy.se3RoundTripDeg
       && axisPosErr < budgets.accuracy.helicalAxisPositionMm
       && axisAngErr < budgets.accuracy.helicalAxisAngleDeg

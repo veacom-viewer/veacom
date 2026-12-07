@@ -65,19 +65,25 @@ describe('SE(3) surgical kinematics, AnatomicalFrame, and 3D helical CORA', () =
     ]), /Cycle/);
   });
 
-  it('recovers exact 3D helical screw axis (3D CORA) including oblique angle, axis point, and pitch', () => {
+  it('recovers exact 3D helical screw axis (3D CORA) from an off-axis reference including angle, projection, and pitch', () => {
     const axis = unit3([0.35, -0.78, 0.51])!;
     const pivot: Vec3 = [-131.5, 14.2, 198.4];
     const angle = 23.75;
     const pitch = 4.6;
     const screw = rigid3AboutPivot(pivot, axis, angle, scale3(axis, pitch));
-    const recovered = helicalAxis(screw, pivot);
+    // Supply a reference point > 20 mm off the screw axis so returning the input fails immediately.
+    const offAxisRef = add3(pivot, [37.4, -29.1, 18.6]);
+    const expectedPoint = add3(pivot, scale3(axis, dot3(sub3(offAxisRef, pivot), axis)));
+    assert.ok(dist3(offAxisRef, expectedPoint) > 20, 'Reference point must lie > 20 mm off the screw axis');
+    const recovered = helicalAxis(screw, offAxisRef);
 
     assert.equal(recovered.hasRotation, true);
     assert.ok(Math.abs(recovered.angleDeg - angle) < 1e-10);
     assert.ok(Math.abs(recovered.pitchMm - pitch) < 1e-10);
     assert.ok(dist3(recovered.axis, axis) < 1e-12);
-    assert.ok(dist3(recovered.point, pivot) < 1e-10);
+    assert.ok(dist3(recovered.point, expectedPoint) < 1e-10);
+    // Vector from offAxisRef to recovered.point must be orthogonal to the screw axis.
+    assert.ok(Math.abs(dot3(sub3(recovered.point, offAxisRef), axis)) < 1e-10);
 
     // Any point on the recovered screw axis moves strictly along the axis by pitchMm (zero transverse shift).
     const shifted = applyRigid3(screw, recovered.point);
