@@ -1,10 +1,8 @@
 //! Fast, deterministic, low-memory streaming welded Marching Tetrahedra isosurface and dual-shell (periosteum +
 //! endosteum) cortical bone extractor.
 //!
-//! Uses a 16-slice parallel cavity-classification strip (`~4.7 MB` even on a full `512x512x1000` CT instead of
-//! allocating a full-volume label grid), tight per-slice XY active bounding boxes, and a sparse dirty-slot edge
-//! vertex table so even full-scale lower-limb CT volumes stay well under Bench 2 latency and Bench 4 memory ceilings
-//! while delivering sub-voxel Hausdorff accuracy (`<= 0.5 * voxel_diag`).
+//! Enclosed cross-sections in all three planes contribute to the canal. Two passes share a packed mask over
+//! the occupied crop; the final pass streams a 16-slice strip into the three surface extractors.
 
 use crate::mesh::{MeshError, TriMesh, VolumeGrid};
 use crate::parallel;
@@ -183,12 +181,7 @@ impl StreamingMt {
                 "Threshold and pad values must be finite".into(),
             ));
         }
-        let det = affine_det3(&affine);
-        if !det.is_finite() || det.abs() < 1e-12 {
-            return Err(MeshError::Invalid(
-                "Volume affine matrix is singular".into(),
-            ));
-        }
+        let det = validate_affine(&affine)?;
         let pnx = nx + 2;
         let pny = ny + 2;
         let nudged = next_f32_up(level);
@@ -410,7 +403,7 @@ impl StreamingMt {
 }
 
 /// Result of extracting both outer periosteal and inner endosteal (medullary canal) watertight shells from a CT ROI.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct DualShellExtraction {
     /// Outer cortical surface (periosteum), watertight with outward normals.
     pub periosteum: TriMesh,
@@ -536,62 +529,21 @@ pub fn marching_tetrahedra_zyx(
     })
 }
 
-/// Zero-copy axis-permuted ROI view over a `VolumeGrid` so cavity classification and streaming Marching Tetrahedra
-/// always sweep perpendicular to the canonical physical cross-section axis regardless of voxel storage order.
+/// A cross-section of the crop can be traversed in any source-grid plane without moving the voxels.
 #[derive(Clone, Copy)]
 struct OrientedRoi {
-    /// Maps working `(lx, ly, lz)` axis `0, 1, 2` to source volume axis `0, 1, 2`.
     perm: [usize; 3],
     crop_min: [usize; 3],
     dims: [usize; 3],
-    affine: [[f64; 4]; 4],
 }
 
 impl OrientedRoi {
-    fn for_sweep_axis(
-        volume: &VolumeGrid<'_>,
-        crop: CropBox,
-        crop_dims: [usize; 3],
-        sweep_axis: usize,
-        unit_cols: &[[f64; 3]; 3],
-    ) -> Self {
-        let mut others = [0usize; 2];
-        let mut k = 0;
-        for a in 0..3 {
-            if a != sweep_axis {
-                others[k] = a;
-                k += 1;
-            }
-        }
-        // Order the two in-plane axes deterministically by physical patient direction (X alignment, then Y, then Z)
-        // so permuting voxel storage axes and compensating with `affine` yields an identical working grid.
-        let key = |a: usize| {
-            let u = unit_cols[a];
-            (u[0].abs(), u[1].abs(), u[2].abs())
-        };
-        if key(others[1]) > key(others[0]) {
-            others.swap(0, 1);
-        }
-        let perm = [others[0], others[1], sweep_axis];
-        let dims = [crop_dims[perm[0]], crop_dims[perm[1]], crop_dims[perm[2]]];
-
-        let mut roi_affine = [[0.0f64; 4]; 4];
-        roi_affine[3][3] = 1.0;
-        let [mx, my, mz] = [crop.min[0] as f64, crop.min[1] as f64, crop.min[2] as f64];
-        for (r, row) in roi_affine.iter_mut().enumerate().take(3) {
-            row[0] = volume.affine[r][perm[0]];
-            row[1] = volume.affine[r][perm[1]];
-            row[2] = volume.affine[r][perm[2]];
-            row[3] = volume.affine[r][3]
-                + volume.affine[r][0] * mx
-                + volume.affine[r][1] * my
-                + volume.affine[r][2] * mz;
-        }
+    fn new(crop: CropBox, dims: [usize; 3], sweep_axis: usize) -> Self {
+        let perm = [[1, 2, 0], [0, 2, 1], [0, 1, 2]][sweep_axis];
         Self {
             perm,
             crop_min: crop.min,
-            dims,
-            affine: roi_affine,
+            dims: perm.map(|a| dims[a]),
         }
     }
 
@@ -619,82 +571,90 @@ impl OrientedRoi {
     }
 }
 
-/// Chooses the canonical physical sweep axis invariant to voxel axis permutations: prefers the axis aligned with
-/// patient Z (superior-inferior), falling back to whichever orthogonal axis yields enclosed medullary cross-sections
-/// (e.g. horizontal bones or rotated phantoms).
-fn select_oriented_roi(
+/// Keep one real neighbor on either side of the bone for isosurface interpolation.
+fn occupied_crop(volume: &VolumeGrid<'_>, crop: CropBox, level: f32) -> Option<CropBox> {
+    let mut slices = vec![None; crop.max[2] - crop.min[2] + 1];
+    parallel::for_each(
+        "mesh-bounds",
+        parallel::available(4),
+        slices.iter_mut().enumerate(),
+        |(lz, slice)| {
+            let z = crop.min[2] + lz;
+            let mut bounds = None;
+            for y in crop.min[1]..=crop.max[1] {
+                let mut row = crop.min[0]..=crop.max[0];
+                let is_bone = |x: &usize| {
+                    volume
+                        .sample_valid_f32(*x, y, z)
+                        .is_some_and(|v| v >= level)
+                };
+                if let Some(first) = row.find(is_bone) {
+                    let last = row.rfind(is_bone).unwrap_or(first);
+                    bounds = ActiveBox::union(
+                        bounds,
+                        Some(ActiveBox {
+                            min_x: first,
+                            max_x: last,
+                            min_y: y,
+                            max_y: y,
+                        }),
+                    );
+                }
+            }
+            *slice = bounds;
+        },
+    );
+    let first = slices.iter().position(Option::is_some)?;
+    let last = slices.iter().rposition(Option::is_some)?;
+    let bounds = slices[first..=last]
+        .iter()
+        .copied()
+        .fold(None, ActiveBox::union)?;
+    let min = [bounds.min_x, bounds.min_y, crop.min[2] + first];
+    let max = [bounds.max_x, bounds.max_y, crop.min[2] + last];
+    Some(CropBox {
+        min: std::array::from_fn(|a| min[a].saturating_sub(1).max(crop.min[a])),
+        max: std::array::from_fn(|a| (max[a] + 1).min(crop.max[a])),
+    })
+}
+
+/// Union enclosed transverse and longitudinal sections voxel by voxel. A single sweep direction cannot cover
+/// differently oriented shafts in the same crop. Only one bit per voxel survives these two passes.
+fn cross_section_marrow(
     volume: &VolumeGrid<'_>,
     crop: CropBox,
-    crop_dims: [usize; 3],
-    threshold_hu: f32,
-) -> OrientedRoi {
-    let mut unit_cols = [[0.0f64; 3]; 3];
-    for (a, col) in unit_cols.iter_mut().enumerate() {
-        let c = [
-            volume.affine[0][a],
-            volume.affine[1][a],
-            volume.affine[2][a],
-        ];
-        let len = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
-        if len > 1e-12 {
-            *col = [c[0] / len, c[1] / len, c[2] / len];
-        }
-    }
-    // Order candidate sweep axes purely by physical patient alignment (Z, then Y, then X) for permutation invariance.
-    let mut axes = [0usize, 1, 2];
-    axes.sort_by(|&a, &b| {
-        let ka = (
-            unit_cols[a][2].abs(),
-            unit_cols[a][1].abs(),
-            unit_cols[a][0].abs(),
-        );
-        let kb = (
-            unit_cols[b][2].abs(),
-            unit_cols[b][1].abs(),
-            unit_cols[b][0].abs(),
-        );
-        kb.0.total_cmp(&ka.0)
-            .then_with(|| kb.1.total_cmp(&ka.1))
-            .then_with(|| kb.2.total_cmp(&ka.2))
-    });
-
-    let probe_marrow = |roi: &OrientedRoi, stop_on_first: bool| -> usize {
+    dims: [usize; 3],
+    level: f32,
+) -> Vec<u64> {
+    let strides = [1, dims[0], dims[0] * dims[1]];
+    let mut bits = vec![0u64; (strides[2] * dims[2]).div_ceil(64)];
+    for axis in [0, 1] {
+        let roi = OrientedRoi::new(crop, dims, axis);
         let [sx, sy, sz] = roi.dims;
-        let mut buf = vec![1u8; sx * sy];
-        let mut total = 0usize;
-        for frac in [4usize, 2, 6, 1, 3, 5, 7] {
-            let lz = ((sz * frac) / 8).min(sz - 1);
-            let sum = classify_slice_2d(volume, *roi, lz, &mut buf, threshold_hu);
-            total += sum.marrow_count;
-            if stop_on_first && total > 0 {
-                return total;
+        let [di, dj, dk] = roi.perm.map(|a| strides[a]);
+        let mut labels = vec![0; sx * sy];
+        for k in 0..sz {
+            let summary = classify_slice_2d(volume, roi, k, &mut labels, level, None);
+            let Some(b) = summary.marrow_box else {
+                continue;
+            };
+            for j in b.min_y..=b.max_y {
+                for i in b.min_x..=b.max_x {
+                    if labels[j * sx + i] == 2 {
+                        let index = k * dk + j * dj + i * di;
+                        bits[index / 64] |= 1u64 << (index % 64);
+                    }
+                }
             }
         }
-        total
-    };
-
-    let primary = OrientedRoi::for_sweep_axis(volume, crop, crop_dims, axes[0], &unit_cols);
-    if probe_marrow(&primary, true) > 0 {
-        return primary;
     }
-    let mut best_roi = primary;
-    let mut best_marrow = 0usize;
-    for &axis in &axes[1..] {
-        let cand = OrientedRoi::for_sweep_axis(volume, crop, crop_dims, axis, &unit_cols);
-        let count = probe_marrow(&cand, false);
-        if count > best_marrow {
-            best_marrow = count;
-            best_roi = cand;
-        }
-    }
-    best_roi
+    bits
 }
 
 #[derive(Clone, Copy, Default)]
 struct SliceSummary {
     bone_box: Option<ActiveBox>,
     marrow_box: Option<ActiveBox>,
-    marrow_count: usize,
 }
 
 /// Classifies one 2D cross-section ROI slice into `0 = bone (>= threshold)`, `1 = exterior / DICOM padding`,
@@ -705,6 +665,7 @@ fn classify_slice_2d(
     lz: usize,
     label_slice: &mut [u8],
     threshold_hu: f32,
+    cross_section_bits: Option<&[u64]>,
 ) -> SliceSummary {
     let [sx, sy, _] = roi.dims;
     let mut b_min_x = sx;
@@ -806,12 +767,16 @@ fn classify_slice_2d(
     let mut m_max_x = 0usize;
     let mut m_min_y = sy;
     let mut m_max_y = 0usize;
-    let mut marrow_count = 0usize;
     for ly in b_min_y..=b_max_y {
-        let row = &label_slice[ly * sx..(ly + 1) * sx];
-        for (lx, &l) in row[b_min_x..=b_max_x].iter().enumerate() {
-            if l == 2 {
-                marrow_count += 1;
+        let offset = ly * sx + b_min_x;
+        let row = &mut label_slice[offset..=ly * sx + b_max_x];
+        for (lx, label) in row.iter_mut().enumerate() {
+            let index = lz * sx * sy + offset + lx;
+            if cross_section_bits.is_some_and(|bits| bits[index / 64] & (1u64 << (index % 64)) != 0)
+            {
+                *label = 2;
+            }
+            if *label == 2 {
                 let x = b_min_x + lx;
                 if x < m_min_x {
                     m_min_x = x;
@@ -842,15 +807,12 @@ fn classify_slice_2d(
     SliceSummary {
         bone_box,
         marrow_box,
-        marrow_count,
     }
 }
 
-/// Extracts dual-shell cortical bone meshes (`periosteum`, `endosteum`, and optional hollow `cortex`) directly from a
-/// zero-copy `VolumeGrid` within an optional `CropBox` in a single streaming pass along the canonical transverse axis.
-///
-/// Peak working memory is bounded by `(STRIP_BATCH + 2)` slices of 1-byte labels plus active Marching Tetrahedra
-/// 2-slice slabs (`~38 MB` even on a full `512x512x1000` CT volume).
+/// Extracts the cortical shells from a thresholded tubular bone ROI. Marrow is the union of low-density regions
+/// enclosed by bone in any source-grid plane. The two transverse passes share one bit per voxel in the occupied
+/// bounds, with a one-voxel halo for interpolation. The final pass streams along Z.
 pub fn extract_dual_shell(
     volume: &VolumeGrid<'_>,
     threshold_hu: f32,
@@ -872,27 +834,33 @@ pub fn extract_dual_shell(
         ));
     }
 
-    let roi = select_oriented_roi(volume, crop, crop_dims, threshold_hu);
-    let [sx, sy, sz] = roi.dims;
+    let Some(crop) = occupied_crop(volume, crop, threshold_hu) else {
+        validate_affine(&volume.affine)?;
+        return Ok(DualShellExtraction::default());
+    };
+    let dims = crop.validate(volume.dims)?;
+    let roi = OrientedRoi::new(crop, dims, 2);
+    let [sx, sy, sz] = dims;
+    let mut affine = volume.affine;
+    for row in affine.iter_mut().take(3) {
+        row[3] +=
+            row[0] * crop.min[0] as f64 + row[1] * crop.min[1] as f64 + row[2] * crop.min[2] as f64;
+    }
 
     let pad_low = threshold_hu - 1500.0;
     let two_thresh = 2.0 * threshold_hu;
     let bone_fill = threshold_hu + 600.0;
     let below_thresh = next_f32_down(threshold_hu);
 
-    let mut peri_mt = StreamingMt::new(roi.dims, roi.affine, threshold_hu, pad_low)?;
-    let mut endo_mt = StreamingMt::new(roi.dims, roi.affine, threshold_hu, pad_low)?;
+    let mut peri_mt = StreamingMt::new(roi.dims, affine, threshold_hu, pad_low)?;
+    let mut endo_mt = StreamingMt::new(roi.dims, affine, threshold_hu, pad_low)?;
     let mut cortex_mt = if include_cortex {
-        Some(StreamingMt::new(
-            roi.dims,
-            roi.affine,
-            threshold_hu,
-            pad_low,
-        )?)
+        Some(StreamingMt::new(roi.dims, affine, threshold_hu, pad_low)?)
     } else {
         None
     };
 
+    let cross_section_bits = cross_section_marrow(volume, crop, dims, threshold_hu);
     let plane = sx * sy;
     let strip_slots = STRIP_BATCH + 2;
     let mut label_strip = vec![1u8; strip_slots * plane];
@@ -925,7 +893,14 @@ pub fn extract_dual_shell(
             t,
             slice_tasks.into_iter(),
             |(lz, lbl, sum)| {
-                *sum = classify_slice_2d(volume, roi, lz, lbl, threshold_hu);
+                *sum = classify_slice_2d(
+                    volume,
+                    roi,
+                    lz,
+                    lbl,
+                    threshold_hu,
+                    Some(&cross_section_bits),
+                );
             },
         );
     };
@@ -1100,8 +1075,83 @@ pub fn extract_dual_shell(
     })
 }
 
+fn validate_affine(affine: &[[f64; 4]; 4]) -> Result<f64, MeshError> {
+    let det = affine_det3(affine);
+    if !det.is_finite() || det.abs() < 1e-12 {
+        return Err(MeshError::Invalid(
+            "Volume affine matrix is singular".into(),
+        ));
+    }
+    Ok(det)
+}
+
 pub(crate) fn affine_det3(a: &[[f64; 4]; 4]) -> f64 {
     a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
         - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
         + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CropBox, extract_dual_shell};
+    use crate::mesh::{VolumeGrid, VolumeSamples};
+
+    #[test]
+    fn canal_is_independent_of_soft_tissue_margins_and_other_shafts() {
+        let dims = [512, 48, 48];
+        let affine = [
+            [1., 0., 0., 0.],
+            [0., 1., 0., 0.],
+            [0., 0., 1., 0.],
+            [0., 0., 0., 1.],
+        ];
+        let extract = |horizontal: bool, vertical: bool, crop: Option<CropBox>| {
+            let mut voxels = vec![30i16; dims.iter().product()];
+            for z in 0..dims[2] {
+                for y in 0..dims[1] {
+                    for x in 0..dims[0] {
+                        let r_yz = (y as i32 - 15).pow(2) + (z as i32 - 15).pow(2);
+                        let r_xy = (x as i32 - 36).pow(2) + (y as i32 - 35).pow(2);
+                        if horizontal && (20..=55).contains(&x) && (16..=49).contains(&r_yz)
+                            || vertical && (19..=29).contains(&z) && (4..=16).contains(&r_xy)
+                        {
+                            voxels[(z * dims[1] + y) * dims[0] + x] = 1200;
+                        }
+                    }
+                }
+            }
+            let grid = VolumeGrid::new(dims, affine, VolumeSamples::I16(&voxels)).unwrap();
+            extract_dual_shell(&grid, 620., crop, false)
+                .unwrap()
+                .endosteum
+        };
+        let cropped = extract(
+            true,
+            false,
+            Some(CropBox {
+                min: [15, 0, 0],
+                max: [60, 47, 47],
+            }),
+        );
+        let horizontal = extract(true, false, None);
+        assert!(!cropped.indices.is_empty());
+        assert_eq!(horizontal.positions, cropped.positions);
+        assert_eq!(horizontal.indices, cropped.indices);
+
+        let vertical = extract(false, true, None);
+        let both = extract(true, true, None);
+        assert!(!vertical.indices.is_empty());
+        assert_eq!(
+            both.indices.len(),
+            horizontal.indices.len() + vertical.indices.len()
+        );
+        assert!(both.audit_topology().watertight);
+        assert!(
+            (both.signed_volume_mm3()
+                - horizontal.signed_volume_mm3()
+                - vertical.signed_volume_mm3())
+            .abs()
+                < 1e-5
+        );
+    }
 }
