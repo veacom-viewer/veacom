@@ -117,6 +117,15 @@ jobs:
           cargo +1.99.1 clippy --locked --release --lib -p veacom-web-engine --target wasm32-unknown-unknown --features threads -- -D warnings
       - run: pwsh -NoProfile -File web/build.ps1
       - run: pnpm install --frozen-lockfile
+      # Native-vs-WASM surgical mesh parity requires both binaries in one job (Finding 17).
+      - name: Surgical mesh Native vs WASM parity
+        env:
+          CARGO_PROFILE_RELEASE_LTO: 'false'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+          VEACOM_REQUIRE_PARITY: '1'
+        run: |
+          cargo +1.99.1 build --release --locked --manifest-path native/Cargo.toml --bin veacom-core
+          node --import ./tests/setup.ts --test tests/surgical-mesh-kernel.test.ts
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm run build:browser
       - run: node web/site/prepare.mjs

@@ -704,6 +704,33 @@ async function runLandmarkModel(workerUrl) {
   } finally { worker.terminate(); }
 }
 
+async function checkMeshRequestsQueuedDuringReimport() {
+  const bridge = window.veacom;
+  const [ct] = (await bridge.listSeries()).series;
+  const generation = ct.engineGeneration;
+  const mesh = request => bridge.surgicalMesh({ ...request, generation });
+  const result = await mesh({ op: 'extract', seriesId: ct.id, catalogRevision: ct.catalogRevision,
+    options: { thresholdHu: -1200, crop: { min: [0, 0, 0], max: [8, 8, 3] }, includeGeometry: false } });
+  const handle = JSON.parse(result.meta).periosteumHandle;
+  await bridge.listSeries();
+  if ((await mesh({ op: 'stl', handle })).byteLength <= 84) throw new Error('Expected a nonempty STL before reimport');
+
+  const names = (await (await fetch('/__study/files.json')).json()).slice(0, 4);
+  const files = await Promise.all(names.map(async name => new File([await (await fetch(`/__study/${name}`)).arrayBuffer()], name.split('/').pop())));
+  const replacing = bridge.importSelected(await bridge.importFiles(files));
+  const queued = Promise.allSettled([
+    mesh({ op: 'stl', handle }),
+    mesh({ op: 'smoothDecimate', request: { handle, includeGeometry: false } }),
+  ]);
+  const [updated] = (await replacing).series;
+  if (updated.id !== ct.id || updated.catalogRevision === ct.catalogRevision) throw new Error('Expected the same CT ID with a new revision');
+  if ((await queued).some(r => r.status !== 'rejected' || !/not found/.test(r.reason.message))) {
+    throw new Error('The worker must reject queued reads and derived meshes for the previous CT revision');
+  }
+  const released = await mesh({ op: 'release', request: { handles: [handle] } });
+  if (released.released !== 0 || released.remainingHandles !== 0 || released.storeBytes !== 0) throw new Error('Reimport retained obsolete meshes');
+}
+
 async function checkQueuedImports() {
   const bridge = window.veacom;
   const names = await (await fetch('/__study/files.json')).json();
@@ -904,6 +931,7 @@ try {
         name: 'IM0001.dcm', mimeType: 'application/dicom', buffer: readFileSync(path.join(study, name)),
       }));
       await checkChosenStudy(browser, page.url(), sameNamedSlices, 'CT', sameNamedSlices.length);
+      await page.evaluate(checkMeshRequestsQueuedDuringReimport);
       await page.evaluate(checkQueuedImports);
       await page.evaluate(locale => window.veacom.setLocale(locale), isolated ? 'en' : 'tr');
       await checkArchiveLimit(page);

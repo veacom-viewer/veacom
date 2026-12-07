@@ -5,8 +5,8 @@ use serde::Serialize;
 #[serde(rename_all = "camelCase")]
 pub struct Counters {
     cpu_seconds: Option<f64>,
-    resident_bytes: Option<u64>,
-    peak_resident_bytes: Option<u64>,
+    pub resident_bytes: Option<u64>,
+    pub peak_resident_bytes: Option<u64>,
 }
 
 pub fn snapshot() -> Counters {
