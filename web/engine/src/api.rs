@@ -855,12 +855,13 @@ pub fn mesh_extract_series(
     let options: veacom_core::mesh::service::MeshExtractOptions =
         serde_json::from_str(options_json)
             .map_err(|e| JsError::new(&format!("Invalid mesh extract options: {e}")))?;
-    let pixels = decode_volume_of(id, revision(catalog_revision)).map_err(error)?;
-    let series_info = SESSION
-        .with_borrow(|session| Ok::<_, anyhow::Error>(session.source(id)?.info.clone()))
+    let source = SESSION
+        .with_borrow(|session| Ok::<_, anyhow::Error>(session.source(id)?.clone()))
         .map_err(error)?;
-    let grid = veacom_core::mesh::VolumeGrid::from_series_pixels(&pixels, &series_info)
-        .map_err(mesh_error)?;
+    veacom_core::mesh::VolumeGrid::validate_source(&source).map_err(mesh_error)?;
+    let pixels = decode_volume_of(id, revision(catalog_revision)).map_err(error)?;
+    let grid =
+        veacom_core::mesh::VolumeGrid::from_series_pixels(&pixels, &source).map_err(mesh_error)?;
     let (meta, bytes) = MESHES
         .with_borrow_mut(|store| {
             veacom_core::mesh::service::extract_from_volume_grid(

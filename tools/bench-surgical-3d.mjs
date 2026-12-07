@@ -3,8 +3,8 @@
 //
 // Usage:
 //   node --import ./tests/setup.ts tools/bench-surgical-3d.mjs [--preset=fast|standard|roi-right] [--json] [--out=FILE]
-import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
@@ -769,10 +769,28 @@ export async function runSurgical3dBenchmarks(options = {}) {
   {
     const repoRoot = path.resolve(HERE, '..');
     const nativeBin = path.join(repoRoot, 'native', 'target', 'release', process.platform === 'win32' ? 'veacom-core.exe' : 'veacom-core');
+    const bench512Bin = path.join(repoRoot, 'native', 'target', 'release', 'examples', process.platform === 'win32' ? 'bench_surgical_512.exe' : 'bench_surgical_512');
     const wasmJs = path.join(repoRoot, 'web', 'engine', 'pkg', 'veacom_web_engine.js');
     const wasmBin = path.join(repoRoot, 'web', 'engine', 'pkg', 'veacom_web_engine_bg.wasm');
     const hasNative = existsSync(nativeBin);
     const hasWasm = existsSync(wasmJs) && existsSync(wasmBin);
+
+    const sampleProcessRssMb = pid => {
+      if (!pid) return { currentMb: 0, peakMb: 0 };
+      try {
+        if (process.platform === 'linux') {
+          const status = readFileSync(`/proc/${pid}/status`, 'utf8');
+          const cur = Number(/^VmRSS:\s+(\d+)/m.exec(status)?.[1] ?? 0) / 1024;
+          const hwm = Number(/^VmHWM:\s+(\d+)/m.exec(status)?.[1] ?? 0) / 1024;
+          return { currentMb: cur, peakMb: Math.max(cur, hwm) };
+        }
+        const raw = execFileSync('ps', ['-o', 'rss=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+        const mb = Number(raw) / 1024;
+        return Number.isFinite(mb) ? { currentMb: mb, peakMb: mb } : { currentMb: 0, peakMb: 0 };
+      } catch {
+        return { currentMb: 0, peakMb: 0 };
+      }
+    };
 
     if (hasNative && hasWasm) {
       const require = createRequire(import.meta.url);
@@ -818,25 +836,44 @@ export async function runSurgical3dBenchmarks(options = {}) {
       }
       const splitOrigin = sdfPoints[100];
       const splitNormal = [0.15, -0.22, 0.9638];
+      const split2Origin = sdfPoints[140];
+      const split2Normal = [0.05, 0.1, 0.9937];
+      // Choose the actual half of split 1 that contains `split2Origin` so the second cut truly bisects cortical bone.
+      const split2Side = dot3(sub3(split2Origin, splitOrigin), splitNormal) >= 0 ? 'positive' : 'negative';
 
-      // Run Native Rust kernel over real binary pipe.
+      // Run Native Rust kernel over real binary pipe while tracking actual OS process RSS above baseline.
       const runNative = async () => {
         const child = spawn(nativeBin, [], { stdio: ['pipe', 'pipe', 'pipe'] });
         const pipe = new EngineChannel(child.stdout, child.stdin);
+        let peakRssMb = 0;
+        let sampler = null;
         try {
           await pipe.hello;
+          const base = sampleProcessRssMb(child.pid);
+          const baselineRssMb = base.currentMb;
+          peakRssMb = Math.max(base.currentMb, base.peakMb);
+          const bumpRss = () => {
+            const s = sampleProcessRssMb(child.pid);
+            peakRssMb = Math.max(peakRssMb, s.currentMb, s.peakMb);
+          };
+          sampler = setInterval(bumpRss, 10);
+
           const extResp = await pipe.request('meshExtractRaw', extractReq, { data: rawBytes });
           const ext = parseExtractReply(decodeFramedPipeReply(new Uint8Array(await extResp.arrayBuffer())));
+          bumpRss();
           const endoSmResp = await pipe.request('meshSmoothDecimate', {
             handle: ext.meta.endosteumHandle, smoothIterations: 4, smoothMaxDispMm: 0.25, buildBvh: true, includeGeometry: false,
           });
           const endoSm = parseSmoothDecimateReply(decodeFramedPipeReply(new Uint8Array(await endoSmResp.arrayBuffer())));
           const sdResp = await pipe.request('meshSmoothDecimate', { handle: ext.meta.cortexHandle, ...smoothDecReqBase });
           const sd = parseSmoothDecimateReply(decodeFramedPipeReply(new Uint8Array(await sdResp.arrayBuffer())));
+          bumpRss();
           const spResp = await pipe.request('meshSplit', { handle: sd.meta.handle, origin: splitOrigin, normal: splitNormal, includeGeometry: false });
           const sp = parseSplitReply(decodeFramedPipeReply(new Uint8Array(await spResp.arrayBuffer())));
-          const sp2Resp = await pipe.request('meshSplit', { handle: sp.meta.positiveHandle, origin: sdfPoints[140], normal: [0.05, 0.1, 0.9937], includeGeometry: false });
+          const sp2TargetHandle = split2Side === 'positive' ? sp.meta.positiveHandle : sp.meta.negativeHandle;
+          const sp2Resp = await pipe.request('meshSplit', { handle: sp2TargetHandle, origin: split2Origin, normal: split2Normal, includeGeometry: false });
           const sp2 = parseSplitReply(decodeFramedPipeReply(new Uint8Array(await sp2Resp.arrayBuffer())));
+          bumpRss();
           const clResp = await pipe.request('meshCenterline', { handle: endoSm.meta.handle, axisHint: [0, 0, 1], stepMm: 2.0, trimMm: 10.0 });
           const cl = await clResp.json();
           const sdfResp = await pipe.request('meshSdf', { handle: endoSm.meta.handle, points: sdfPoints });
@@ -845,14 +882,52 @@ export async function runSurgical3dBenchmarks(options = {}) {
           const stlResp = await pipe.request('meshStl', { handle: sd.meta.handle });
           const stl = new Uint8Array(await stlResp.arrayBuffer());
           const stlMs = performance.now() - tStl0;
+          bumpRss();
           const peakStoreBytes = Math.max(ext.meta.storeBytes, endoSm.meta.storeBytes, sd.meta.storeBytes, sp.meta.storeBytes, sp2.meta.storeBytes);
           const relResp = await pipe.request('meshRelease', { all: true });
           const rel = await relResp.json();
-          return { ext: ext.meta, endoSm: endoSm.meta, sd: sd.meta, sp: sp.meta, sp2: sp2.meta, cl, sdf, stl, stlMs, peakStoreBytes, rel };
+          bumpRss();
+          return {
+            ext: ext.meta, endoSm: endoSm.meta, sd: sd.meta, sp: sp.meta, sp2: sp2.meta, cl, sdf, stl, stlMs,
+            peakStoreBytes, baselineRssMb, peakRssMb, nativeRssDeltaMb: Math.max(0, peakRssMb - baselineRssMb), rel,
+          };
         } finally {
+          if (sampler) clearInterval(sampler);
           pipe.close(new Error('bench complete'));
           child.kill();
         }
+      };
+
+      // Run clinical-scale 512 x 512 x 910 native RSS & full-ROI extraction harness when built.
+      const runFull512 = async () => {
+        if (!existsSync(bench512Bin)) return null;
+        return new Promise((resolve, reject) => {
+          const child = spawn(bench512Bin, [], { stdio: ['ignore', 'pipe', 'pipe'] });
+          let out = '';
+          let err = '';
+          let polledPeakMb = 0;
+          const sampler = setInterval(() => {
+            const s = sampleProcessRssMb(child.pid);
+            polledPeakMb = Math.max(polledPeakMb, s.currentMb, s.peakMb);
+          }, 10);
+          child.stdout.on('data', d => { out += String(d); });
+          child.stderr.on('data', d => { err += String(d); });
+          child.on('error', e => { clearInterval(sampler); reject(e); });
+          child.on('close', code => {
+            clearInterval(sampler);
+            if (code !== 0) {
+              reject(new Error(`bench_surgical_512 exited with ${code}: ${err.trim()}`));
+              return;
+            }
+            const parsed = JSON.parse(out.trim());
+            const peakRssMb = Math.max(parsed.peakRssMb, polledPeakMb);
+            resolve({
+              ...parsed,
+              peakRssMb: Number(peakRssMb.toFixed(2)),
+              incrementalRssMb: Number(Math.max(0, peakRssMb - parsed.baselineRssMb).toFixed(2)),
+            });
+          });
+        });
       };
 
       // Run Browser WASM kernel directly from web/engine/pkg.
@@ -866,7 +941,8 @@ export async function runSurgical3dBenchmarks(options = {}) {
         })));
         const sd = parseSmoothDecimateReply(wasmMod.meshSmoothDecimate(JSON.stringify({ handle: ext.meta.cortexHandle, ...smoothDecReqBase })));
         const sp = parseSplitReply(wasmMod.meshSplit(JSON.stringify({ handle: sd.meta.handle, origin: splitOrigin, normal: splitNormal, includeGeometry: false })));
-        const sp2 = parseSplitReply(wasmMod.meshSplit(JSON.stringify({ handle: sp.meta.positiveHandle, origin: sdfPoints[140], normal: [0.05, 0.1, 0.9937], includeGeometry: false })));
+        const sp2TargetHandle = split2Side === 'positive' ? sp.meta.positiveHandle : sp.meta.negativeHandle;
+        const sp2 = parseSplitReply(wasmMod.meshSplit(JSON.stringify({ handle: sp2TargetHandle, origin: split2Origin, normal: split2Normal, includeGeometry: false })));
         const cl = JSON.parse(wasmMod.meshCenterline(JSON.stringify({ handle: endoSm.meta.handle, axisHint: [0, 0, 1], stepMm: 2.0, trimMm: 10.0 })));
         const sdf = JSON.parse(wasmMod.meshSdf(JSON.stringify({ handle: endoSm.meta.handle, points: sdfPoints })));
         const tStl0 = performance.now();
@@ -883,8 +959,9 @@ export async function runSurgical3dBenchmarks(options = {}) {
 
       const nat = await runNative();
       const was = await runWasm();
+      const full512 = await runFull512();
 
-      // Bench 1: Canal centerline & inscribed radius r(s) accuracy + plane-split watertightness & volume conservation.
+      // Bench 1: Canal centerline & inscribed radius r(s) accuracy + 2-level plane-split watertightness & volume conservation.
       const trueInnerR = roiPhantom.legs.R.canal.femur.innerRadiusMm;
       let maxCenterErr = 0;
       let maxRadiusErr = 0;
@@ -894,26 +971,37 @@ export async function runSurgical3dBenchmarks(options = {}) {
         maxCenterErr = Math.max(maxCenterErr, s.centerlineDistance);
         maxRadiusErr = Math.max(maxRadiusErr, Math.abs(st.inscribedRadiusMm - trueInnerR));
       }
-      const splitVolErr = Math.abs((nat.sp.positive.signedVolumeMm3 + nat.sp.negative.signedVolumeMm3) - nat.sd.topology.signedVolumeMm3) / nat.sd.topology.signedVolumeMm3;
+      const split1VolErr = Math.abs((nat.sp.positive.signedVolumeMm3 + nat.sp.negative.signedVolumeMm3) - nat.sd.topology.signedVolumeMm3) / nat.sd.topology.signedVolumeMm3;
+      const split2BaseVol = split2Side === 'positive' ? nat.sp.positive.signedVolumeMm3 : nat.sp.negative.signedVolumeMm3;
+      const split2VolErr = Math.abs((nat.sp2.positive.signedVolumeMm3 + nat.sp2.negative.signedVolumeMm3) - split2BaseVol) / split2BaseVol;
+      const maxSplitVolErr = Math.max(split1VolErr, split2VolErr);
       const kernelAccOk = nat.ext.periosteum.watertight && nat.ext.endosteum.watertight && nat.ext.cortex.watertight
-        && nat.endoSm.topology.watertight && nat.sd.topology.watertight && nat.sp.positive.watertight && nat.sp.negative.watertight
+        && nat.endoSm.topology.watertight && nat.sd.topology.watertight
+        && nat.sp.positive.watertight && nat.sp.negative.watertight
+        && nat.sp.positive.triangleCount > 0 && nat.sp.negative.triangleCount > 0
         && nat.sp.cutLoopCount === 2
-        && splitVolErr <= budgets.accuracy.splitVolumeSumErrorFraction
+        && nat.sp2.positive.watertight && nat.sp2.negative.watertight
+        && nat.sp2.positive.triangleCount > 0 && nat.sp2.negative.triangleCount > 0
+        && nat.sp2.cutLoopCount === 2
+        && nat.cl.continuous === true && nat.cl.segments.length === 1 && nat.cl.minRadiusMm !== null
+        && maxSplitVolErr <= budgets.accuracy.splitVolumeSumErrorFraction
         && maxCenterErr <= budgets.accuracy.canalCenterlineMaxMm
         && maxRadiusErr <= budgets.accuracy.canalRadiusMaxMm;
       record(
-        'Bench 1', 'Rust dual-shell centerline, r(s) & annular split accuracy',
+        'Bench 1', 'Rust dual-shell centerline, r(s) & 2-level annular split accuracy',
         kernelAccOk ? 'PASS' : 'FAIL',
         Number(maxCenterErr.toFixed(3)), budgets.accuracy.canalCenterlineMaxMm, 'mm',
-        `centerline max=${maxCenterErr.toFixed(3)} mm, r(s) max=${maxRadiusErr.toFixed(3)} mm, split vol err=${(splitVolErr * 100).toFixed(4)}%, loops=${nat.sp.cutLoopCount}`,
+        `centerline max=${maxCenterErr.toFixed(3)} mm, r(s) max=${maxRadiusErr.toFixed(3)} mm, split1/2 vol err=${(split1VolErr * 100).toFixed(4)}%/${(split2VolErr * 100).toFixed(4)}%, loops=${nat.sp.cutLoopCount}/${nat.sp2.cutLoopCount}`,
       );
 
       // Bench 2: Native Rust vs. Browser WASM compute latency (120k smooth+decimate, BVH, plane-split, SDF, STL).
       const natSmoothDec = nat.sd.smoothMs + nat.sd.decimateMs;
       const wasSmoothDec = was.sd.smoothMs + was.sd.decimateMs;
       const b2 = budgets.latencyMs;
+      const full512LatOk = !full512 || (full512.extractMs <= b2.dualShellFullRoi.native && full512.sp1Loops === 2 && full512.sp2Loops === 2 && full512.sp1Watertight && full512.sp2Watertight);
       const bench2Ok = nat.ext.timingsMs.extract <= b2.dualShellStandard.native
         && was.ext.timingsMs.extract <= b2.dualShellStandard.wasm
+        && full512LatOk
         && natSmoothDec <= b2.smoothAndDecimate120k.native
         && wasSmoothDec <= b2.smoothAndDecimate120k.wasm
         && nat.sd.bvhMs <= b2.bvhBuild120k.native
@@ -928,43 +1016,100 @@ export async function runSurgical3dBenchmarks(options = {}) {
         'Bench 2', 'Rust Native vs WASM dual-shell, 120k QEM, BVH & split',
         bench2Ok ? 'PASS' : 'FAIL',
         Number(nat.sp.splitMs.toFixed(2)), b2.planeSplitAndCap120k.native, 'ms',
-        `Native [ext=${nat.ext.timingsMs.extract.toFixed(1)}, qem=${natSmoothDec.toFixed(1)}, bvh=${nat.sd.bvhMs.toFixed(1)}, split=${nat.sp.splitMs.toFixed(2)}, sdf200=${nat.sdf.queryMs.toFixed(2)}, stl=${nat.stlMs.toFixed(1)} ms] | WASM [ext=${was.ext.timingsMs.extract.toFixed(1)}, qem=${wasSmoothDec.toFixed(1)}, bvh=${was.sd.bvhMs.toFixed(1)}, split=${was.sp.splitMs.toFixed(2)}, sdf200=${was.sdf.queryMs.toFixed(2)}, stl=${was.stlMs.toFixed(1)} ms]`,
+        `Native [ext=${nat.ext.timingsMs.extract.toFixed(1)},${full512 ? ` ext512=${full512.extractMs.toFixed(1)},` : ''} qem=${natSmoothDec.toFixed(1)}, bvh=${nat.sd.bvhMs.toFixed(1)}, split=${nat.sp.splitMs.toFixed(2)}, sdf200=${nat.sdf.queryMs.toFixed(2)}, stl=${nat.stlMs.toFixed(1)} ms] | WASM [ext=${was.ext.timingsMs.extract.toFixed(1)}, qem=${wasSmoothDec.toFixed(1)}, bvh=${was.sd.bvhMs.toFixed(1)}, split=${was.sp.splitMs.toFixed(2)}, sdf200=${was.sdf.queryMs.toFixed(2)}, stl=${was.stlMs.toFixed(1)} ms]`,
       );
 
-      // Bench 4: Incremental surgical kernel memory ceiling & complete release back to 0.
+      // Bench 4: Real OS process RSS incremental memory ceiling (including 512x512x910 clinical CT) & clean release to 0.
+      const pipeRssDeltaMb = Number(nat.nativeRssDeltaMb.toFixed(2));
+      const full512RssDeltaMb = full512 ? full512.incrementalRssMb : null;
+      const measuredNativeRssMb = full512RssDeltaMb !== null ? Math.max(pipeRssDeltaMb, full512RssDeltaMb) : pipeRssDeltaMb;
       const peakStoreMb = Number((nat.peakStoreBytes / (1024 * 1024)).toFixed(2));
       const wasmHeapMb = Number(was.wasmHeapGrowthMb.toFixed(2));
-      const memOk = peakStoreMb <= budgets.memoryMb.incrementalNativeRss
+      const memOk = measuredNativeRssMb > 0
+        && measuredNativeRssMb <= budgets.memoryMb.incrementalNativeRss
+        && peakStoreMb <= 160
+        && (!full512 || (full512.peakStoreMb <= 160 && full512.postReleaseStoreBytes === 0))
         && wasmHeapMb <= budgets.memoryMb.incrementalWasmHeap
         && nat.rel.storeBytes === 0 && was.rel.storeBytes === 0;
       record(
-        'Bench 4', 'Incremental surgical kernel memory & release ceiling',
+        'Bench 4', 'Incremental native OS RSS (512x512x910 CT) & WASM heap ceiling',
         memOk ? 'PASS' : 'FAIL',
-        peakStoreMb, budgets.memoryMb.incrementalNativeRss, 'MB',
-        `2-level split + BVH store peak=${peakStoreMb} MB, WASM heap delta=${wasmHeapMb} MB, post-release=${nat.rel.storeBytes}/${was.rel.storeBytes} B`,
+        measuredNativeRssMb, budgets.memoryMb.incrementalNativeRss, 'MB',
+        `pipe OS RSS +${pipeRssDeltaMb} MB${full512 ? `, 512x512x910 CT OS RSS +${full512RssDeltaMb} MB (base ${full512.baselineRssMb} MB)` : ''}, store peak=${peakStoreMb} MB, WASM heap +${wasmHeapMb} MB, release=${nat.rel.storeBytes}/${was.rel.storeBytes} B`,
       );
 
-      // Bench 5: Native Rust vs. Browser WASM numerical parity <= 1e-5.
+      // Bench 5: Native Rust vs. Browser WASM numerical parity <= 1e-5 across volumes, every 3D centerline station,
+      // 200 SDF queries (distance, closest point, normal, triangle), 2-level splits, and binary STL output.
+      const centerlineSameShape = nat.cl.continuous === was.cl.continuous
+        && nat.cl.missingSliceCount === was.cl.missingSliceCount
+        && nat.cl.segments.length === was.cl.segments.length
+        && nat.cl.stations.length === was.cl.stations.length
+        && nat.cl.stations.length >= 20
+        && nat.cl.segments.every((seg, i) => seg.stations.length === was.cl.segments[i].stations.length);
+      const minRadiusDelta = nat.cl.minRadiusMm === null && was.cl.minRadiusMm === null
+        ? 0
+        : (typeof nat.cl.minRadiusMm === 'number' && typeof was.cl.minRadiusMm === 'number'
+          ? Math.abs(nat.cl.minRadiusMm - was.cl.minRadiusMm)
+          : Infinity);
+      const centerlineStationDeltas = centerlineSameShape
+        ? nat.cl.stations.flatMap((st, i) => {
+          const w = was.cl.stations[i];
+          return [
+            Math.abs(st.sMm - w.sMm),
+            dist3(st.point, w.point),
+            Math.abs(st.inscribedRadiusMm - w.inscribedRadiusMm),
+            Math.abs(st.areaMm2 - w.areaMm2),
+          ];
+        })
+        : [Infinity];
+      const sdfSameTri = nat.sdf.hits.length === was.sdf.hits.length
+        && nat.sdf.hits.every((h, i) => h.triangleIndex === was.sdf.hits[i].triangleIndex);
+      const sdfDeltas = nat.sdf.hits.length === was.sdf.hits.length
+        ? nat.sdf.hits.flatMap((h, i) => {
+          const w = was.sdf.hits[i];
+          return [
+            Math.abs(h.signedDistance - w.signedDistance),
+            dist3(h.closestPoint, w.closestPoint),
+            dist3(h.normal, w.normal),
+          ];
+        })
+        : [Infinity];
       const deltas = [
         Math.abs(nat.ext.periosteum.signedVolumeMm3 - was.ext.periosteum.signedVolumeMm3),
         Math.abs(nat.ext.endosteum.signedVolumeMm3 - was.ext.endosteum.signedVolumeMm3),
         Math.abs(nat.sd.topology.signedVolumeMm3 - was.sd.topology.signedVolumeMm3),
         Math.abs(nat.sp.positive.signedVolumeMm3 - was.sp.positive.signedVolumeMm3),
         Math.abs(nat.sp.negative.signedVolumeMm3 - was.sp.negative.signedVolumeMm3),
-        Math.abs(nat.cl.minRadiusMm - was.cl.minRadiusMm),
+        Math.abs(nat.sp2.positive.signedVolumeMm3 - was.sp2.positive.signedVolumeMm3),
+        Math.abs(nat.sp2.negative.signedVolumeMm3 - was.sp2.negative.signedVolumeMm3),
+        Math.abs(nat.cl.axis[0] - was.cl.axis[0]),
+        Math.abs(nat.cl.axis[1] - was.cl.axis[1]),
+        Math.abs(nat.cl.axis[2] - was.cl.axis[2]),
+        Math.abs(nat.cl.arcLengthMm - was.cl.arcLengthMm),
+        minRadiusDelta,
         Math.abs(nat.cl.meanRadiusMm - was.cl.meanRadiusMm),
-        ...nat.sdf.hits.map((h, i) => Math.abs(h.signedDistance - was.sdf.hits[i].signedDistance)),
+        ...centerlineStationDeltas,
+        ...sdfDeltas,
       ];
       const maxParityDelta = Math.max(...deltas);
-      const parityOk = maxParityDelta <= budgets.parity.nativeVsWasmMaxDelta
+      const stlIdentical = nat.stl.byteLength === was.stl.byteLength
+        && nat.stl.every((byte, idx) => byte === was.stl[idx]);
+      const parityOk = centerlineSameShape
+        && sdfSameTri
+        && stlIdentical
+        && maxParityDelta <= budgets.parity.nativeVsWasmMaxDelta
         && nat.ext.periosteum.triangleCount === was.ext.periosteum.triangleCount
+        && nat.ext.endosteum.triangleCount === was.ext.endosteum.triangleCount
         && nat.sd.topology.triangleCount === was.sd.topology.triangleCount
-        && nat.stl.byteLength === was.stl.byteLength;
+        && nat.sp.positive.triangleCount === was.sp.positive.triangleCount
+        && nat.sp.negative.triangleCount === was.sp.negative.triangleCount
+        && nat.sp2.positive.triangleCount === was.sp2.positive.triangleCount
+        && nat.sp2.negative.triangleCount === was.sp2.negative.triangleCount;
       record(
         'Bench 5', 'Native Rust vs Browser WASM numerical parity',
         parityOk ? 'PASS' : 'FAIL',
         Number(maxParityDelta.toExponential(2)), budgets.parity.nativeVsWasmMaxDelta, 'delta',
-        `max delta ${maxParityDelta.toExponential(2)} across volumes, centerline, 200 SDF queries & ${nat.sd.topology.triangleCount.toLocaleString()}-tri STL`,
+        `max delta ${maxParityDelta.toExponential(2)} across volumes, ${nat.cl.stations.length} 3D centerline stations, 200 SDF hits, 2-level splits & ${nat.sd.topology.triangleCount.toLocaleString()}-tri STL`,
       );
 
       // Bench 6 (partial): Sanitized binary STL header privacy (0 patient identifiers).

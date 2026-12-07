@@ -132,10 +132,22 @@ export interface CanalStation {
   readonly areaMm2: number;
 }
 
+export interface CanalSegment {
+  readonly startSMm: number;
+  readonly endSMm: number;
+  readonly stations: readonly CanalStation[];
+  readonly minRadiusMm: number;
+  readonly meanRadiusMm: number;
+  readonly arcLengthMm: number;
+}
+
 export interface CanalCenterline {
   readonly axis: Vec3;
   readonly stations: readonly CanalStation[];
-  readonly minRadiusMm: number;
+  readonly segments: readonly CanalSegment[];
+  readonly continuous: boolean;
+  readonly missingSliceCount: number;
+  readonly minRadiusMm: number | null;
   readonly meanRadiusMm: number;
   readonly arcLengthMm: number;
 }
@@ -276,4 +288,80 @@ export function parseSplitReply(frame: FramedMeshTransportReply): MeshSplitResul
   if (frame.bytes.byteLength === 0) return { meta };
   const meshes = decodeMeshBundle(frame.bytes);
   return { meta, positive: meshes[0], negative: meshes[1] };
+}
+
+export interface BoundMeshHandle {
+  readonly workerHandle: number;
+  readonly epoch: number;
+  readonly seriesId: string;
+  readonly catalogRevision?: number;
+}
+
+/**
+ * Monotonic bridge-side surgical mesh handle registry. Binds every caller-visible handle to the current worker
+ * epoch and open series identity/revision so recycling the browser WASM worker (after closing all studies) can
+ * never cause a stale handle from Patient A to resolve to Patient B's mesh.
+ */
+export class SurgicalMeshHandleRegistry {
+  private epoch = 0;
+  private nextPublicHandle = 1;
+  private readonly handles = new Map<number, BoundMeshHandle>();
+
+  currentEpoch(): number {
+    return this.epoch;
+  }
+
+  /** Invalidates every outstanding handle and advances the worker epoch (call on every worker spawn/recycle). */
+  resetForNewWorker(): number {
+    this.handles.clear();
+    this.epoch += 1;
+    return this.epoch;
+  }
+
+  /** Drops all handles bound to any removed series IDs. */
+  releaseSeries(seriesIds: readonly string[]): void {
+    if (!seriesIds.length) return;
+    const drop = new Set(seriesIds);
+    for (const [id, rec] of this.handles) {
+      if (drop.has(rec.seriesId)) this.handles.delete(id);
+    }
+  }
+
+  /** Registers a worker handle under a never-reused public handle ID bound to `epoch` and `seriesId`. */
+  bind(workerHandle: number, epoch: number, seriesId: string, catalogRevision?: number): number {
+    if (epoch !== this.epoch) {
+      throw new Error('Surgical mesh engine recycled before handle could be bound.');
+    }
+    const id = this.nextPublicHandle++;
+    this.handles.set(id, { workerHandle, epoch, seriesId, catalogRevision });
+    return id;
+  }
+
+  /** Resolves a public handle, throwing if the worker recycled or the owning series closed/changed. */
+  resolve(
+    publicHandle: number,
+    isSeriesCurrent: (seriesId: string, catalogRevision?: number) => boolean,
+  ): BoundMeshHandle {
+    const rec = this.handles.get(publicHandle);
+    if (!rec || rec.epoch !== this.epoch || !isSeriesCurrent(rec.seriesId, rec.catalogRevision)) {
+      this.handles.delete(publicHandle);
+      throw new Error(`Surgical mesh handle ${publicHandle} not found or expired.`);
+    }
+    return rec;
+  }
+
+  /** Unbinds specific public handles (or all) and returns the active worker handles to free. */
+  unbind(handles: readonly number[] | undefined, all: boolean | undefined): number[] {
+    if (all) {
+      this.handles.clear();
+      return [];
+    }
+    const workerHandles: number[] = [];
+    for (const id of handles ?? []) {
+      const rec = this.handles.get(id);
+      this.handles.delete(id);
+      if (rec && rec.epoch === this.epoch) workerHandles.push(rec.workerHandle);
+    }
+    return workerHandles;
+  }
 }

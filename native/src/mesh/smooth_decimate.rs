@@ -7,8 +7,9 @@ use crate::parallel;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-/// Bounded Taubin lambda|mu smoothing (`lambda = 0.5`, `mu = -0.53`): removes staircase voxel aliasing without volume
-/// shrinkage while clamping every vertex within `max_disp_mm` of its original position so Hausdorff accuracy holds.
+/// Bounded anti-folding Taubin lambda|mu smoothing (`lambda = 0.5`, `mu = -0.53`): removes staircase voxel aliasing
+/// without volume shrinkage while clamping every vertex within `max_disp_mm` of its original position and rejecting
+/// any vertex move that would invert, fold (`cos < 0.35`), or degenerate an incident face at `f32` output precision.
 pub fn taubin_smooth(
     mesh: &mut TriMesh,
     iterations: usize,
@@ -26,6 +27,9 @@ pub fn taubin_smooth(
     let orig = mesh.positions.clone();
     let mut sum = vec![[0.0f32; 3]; n];
     let mut weight = vec![0u32; n];
+    let mut cand = vec![[0.0f32; 3]; n];
+    let mut frozen = vec![false; n];
+    let mut active_tris: Vec<usize> = Vec::new();
     let max_disp_sq = max_disp_mm * max_disp_mm;
 
     let step = |positions: &mut [[f32; 3]],
@@ -33,6 +37,9 @@ pub fn taubin_smooth(
                 orig: &[[f32; 3]],
                 sum: &mut [[f32; 3]],
                 weight: &mut [u32],
+                cand: &mut [[f32; 3]],
+                frozen: &mut [bool],
+                active_tris: &mut Vec<usize>,
                 factor: f32| {
         sum.fill([0.0; 3]);
         weight.fill(0);
@@ -58,11 +65,12 @@ pub fn taubin_smooth(
         }
         for i in 0..positions.len() {
             let w = weight[i];
+            let p = positions[i];
             if w == 0 {
+                cand[i] = p;
                 continue;
             }
             let inv = 1.0 / (w as f32);
-            let p = positions[i];
             let nx = p[0] + factor * (sum[i][0] * inv - p[0]);
             let ny = p[1] + factor * (sum[i][1] * inv - p[1]);
             let nz = p[2] + factor * (sum[i][2] * inv - p[2]);
@@ -72,15 +80,106 @@ pub fn taubin_smooth(
             let d2 = dx * dx + dy * dy + dz * dz;
             if d2 > max_disp_sq && d2 > 0.0 {
                 let s = max_disp_mm / d2.sqrt();
-                positions[i] = [
+                cand[i] = [
                     orig[i][0] + dx * s,
                     orig[i][1] + dy * s,
                     orig[i][2] + dz * s,
                 ];
             } else {
-                positions[i] = [nx, ny, nz];
+                cand[i] = [nx, ny, nz];
             }
         }
+
+        // Fast anti-folding fixpoint rollback: scan all triangles once, then re-verify only triangles touching
+        // reverted vertices until no face flips (`cos < 0.35`) or collapses at `f32` precision.
+        frozen.fill(false);
+        let check_tri = |a: usize, b: usize, c: usize, cand: &[[f32; 3]]| -> bool {
+            let pa = positions[a];
+            let pb = positions[b];
+            let pc = positions[c];
+            let na = cand[a];
+            let nb = cand[b];
+            let nc = cand[c];
+            let oe1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+            let oe2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+            let old_cr = [
+                oe1[1] * oe2[2] - oe1[2] * oe2[1],
+                oe1[2] * oe2[0] - oe1[0] * oe2[2],
+                oe1[0] * oe2[1] - oe1[1] * oe2[0],
+            ];
+            let old_len2 = old_cr[0] * old_cr[0] + old_cr[1] * old_cr[1] + old_cr[2] * old_cr[2];
+
+            let ne1 = [nb[0] - na[0], nb[1] - na[1], nb[2] - na[2]];
+            let ne2 = [nc[0] - na[0], nc[1] - na[1], nc[2] - na[2]];
+            let ne3 = [nc[0] - nb[0], nc[1] - nb[1], nc[2] - nb[2]];
+            let new_cr = [
+                ne1[1] * ne2[2] - ne1[2] * ne2[1],
+                ne1[2] * ne2[0] - ne1[0] * ne2[2],
+                ne1[0] * ne2[1] - ne1[1] * ne2[0],
+            ];
+            let new_len2 = new_cr[0] * new_cr[0] + new_cr[1] * new_cr[1] + new_cr[2] * new_cr[2];
+            let l1 = ne1[0] * ne1[0] + ne1[1] * ne1[1] + ne1[2] * ne1[2];
+            let l2 = ne2[0] * ne2[0] + ne2[1] * ne2[1] + ne2[2] * ne2[2];
+            let l3 = ne3[0] * ne3[0] + ne3[1] * ne3[1] + ne3[2] * ne3[2];
+            let max_edge_prod_sq = (l1 * l2).max(l1 * l3).max(l2 * l3);
+            if l1 <= 1e-22 || l2 <= 1e-22 || l3 <= 1e-22 || new_len2 <= 1e-16 * max_edge_prod_sq {
+                return true;
+            }
+            if old_len2 > 1e-24 {
+                let d = old_cr[0] * new_cr[0] + old_cr[1] * new_cr[1] + old_cr[2] * new_cr[2];
+                // Reject flips or sharp single-step turns (`cos < 0.35`, ~69 deg) that cause local self-folding.
+                if d <= 0.0 || d * d < 0.1225 * old_len2 * new_len2 {
+                    return true;
+                }
+            }
+            false
+        };
+
+        let mut any_reverted = false;
+        for &[ia, ib, ic] in indices {
+            let (a, b, c) = (ia as usize, ib as usize, ic as usize);
+            if check_tri(a, b, c, cand) {
+                for v in [a, b, c] {
+                    if !frozen[v] {
+                        frozen[v] = true;
+                        cand[v] = positions[v];
+                        any_reverted = true;
+                    }
+                }
+            }
+        }
+        // Only if pass 0 reverted any vertex, gather incident triangles of frozen vertices and run fixpoint passes.
+        if any_reverted {
+            for _ in 0..3 {
+                active_tris.clear();
+                for (ti, &[ia, ib, ic]) in indices.iter().enumerate() {
+                    let (a, b, c) = (ia as usize, ib as usize, ic as usize);
+                    if (frozen[a] || frozen[b] || frozen[c])
+                        && !(frozen[a] && frozen[b] && frozen[c])
+                    {
+                        active_tris.push(ti);
+                    }
+                }
+                let mut more = false;
+                for &ti in active_tris.iter() {
+                    let [ia, ib, ic] = indices[ti];
+                    let (a, b, c) = (ia as usize, ib as usize, ic as usize);
+                    if check_tri(a, b, c, cand) {
+                        for v in [a, b, c] {
+                            if !frozen[v] {
+                                frozen[v] = true;
+                                cand[v] = positions[v];
+                                more = true;
+                            }
+                        }
+                    }
+                }
+                if !more {
+                    break;
+                }
+            }
+        }
+        positions.copy_from_slice(cand);
     };
 
     for _ in 0..iterations {
@@ -90,6 +189,9 @@ pub fn taubin_smooth(
             &orig,
             &mut sum,
             &mut weight,
+            &mut cand,
+            &mut frozen,
+            &mut active_tris,
             lambda,
         );
         step(
@@ -98,6 +200,9 @@ pub fn taubin_smooth(
             &orig,
             &mut sum,
             &mut weight,
+            &mut cand,
+            &mut frozen,
+            &mut active_tris,
             mu,
         );
     }
@@ -579,7 +684,22 @@ pub fn decimate_qem(
         }
 
         let q_sum = quadrics[u].add(&quadrics[v]);
-        let (p_opt, _) = q_sum.optimal_point(pos[u], pos[v]);
+        let (p_opt_f64, _) = q_sum.optimal_point(pos[u], pos[v]);
+        // Quantize to exact f32 output coordinates BEFORE validating so f64 -> f32 rounding can never turn an
+        // accepted triangle into a collinear/zero-area face in the compacted output mesh.
+        let p_opt_f32 = [
+            p_opt_f64[0] as f32,
+            p_opt_f64[1] as f32,
+            p_opt_f64[2] as f32,
+        ];
+        if !p_opt_f32[0].is_finite() || !p_opt_f32[1].is_finite() || !p_opt_f32[2].is_finite() {
+            continue;
+        }
+        let p_opt = [
+            p_opt_f32[0] as f64,
+            p_opt_f32[1] as f64,
+            p_opt_f32[2] as f64,
+        ];
 
         // Zero-sqrt normal-flip & zero-area guard across all surviving incident faces of u and v.
         let sf0 = shared_faces[0];

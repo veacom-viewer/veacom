@@ -14,7 +14,7 @@ pub mod split;
 pub mod stl;
 
 use crate::mesh::bvh::MeshBvh;
-use crate::model::{PixelBuffer, Series};
+use crate::model::{PixelBuffer, SourceSeries};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -75,6 +75,12 @@ pub struct TopologyAudit {
 }
 
 impl TriMesh {
+    /// Releases unused vector slack so `allocated_bytes()` reflects tight retained geometry memory.
+    pub fn shrink_to_fit(&mut self) {
+        self.positions.shrink_to_fit();
+        self.indices.shrink_to_fit();
+    }
+
     /// Heap bytes occupied by the vertex and triangle arrays.
     pub fn allocated_bytes(&self) -> usize {
         self.positions.capacity() * size_of::<[f32; 3]>()
@@ -351,11 +357,19 @@ impl VolumeSamples<'_> {
     }
 }
 
+/// Per-slice DICOM pixel padding mask in decoded modality units (mirrors `PixelBuffer::is_padding`).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct FramePadding {
+    pub range: Option<[f64; 2]>,
+    pub is_nan: bool,
+}
+
 /// Zero-copy view of a 3D DICOM volume grid (`z`-major, `x`-fastest: index `z * nx * ny + y * nx + x`).
 pub struct VolumeGrid<'a> {
     pub dims: [usize; 3],
     pub affine: [[f64; 4]; 4],
     pub samples: VolumeSamples<'a>,
+    frame_padding: Option<Vec<FramePadding>>,
     plane_stride: usize,
     row_stride: usize,
 }
@@ -381,35 +395,91 @@ impl<'a> VolumeGrid<'a> {
             dims,
             affine,
             samples,
+            frame_padding: None,
             plane_stride: nx * ny,
             row_stride: nx,
         })
     }
 
-    /// Borrows a decoded `veacom_core` series volume directly with zero voxel copy.
-    pub fn from_series_pixels(pixels: &'a PixelBuffer, series: &Series) -> Result<Self, MeshError> {
-        if series.components != 1 {
+    /// Attaches a per-slice padding mask (`len == dims[2]`) or a uniform range to exclude DICOM padding voxels.
+    pub fn with_uniform_padding(mut self, range: Option<[f64; 2]>) -> Self {
+        if let Some([a, b]) = range {
+            let ordered = [a.min(b), a.max(b)];
+            self.frame_padding = Some(vec![
+                FramePadding {
+                    range: Some(ordered),
+                    is_nan: false,
+                };
+                self.dims[2]
+            ]);
+        }
+        self
+    }
+
+    /// Validates that a DICOM `SourceSeries` is eligible for 3D surgical mesh reconstruction.
+    pub fn validate_source(source: &SourceSeries) -> Result<(), MeshError> {
+        let info = &source.info;
+        if !info.can_reconstruct
+            || !info.spacing_known
+            || !info.orientation_known
+            || info.components != 1
+            || info.dimensions.iter().any(|&n| n < 2)
+        {
             return Err(MeshError::Invalid(
-                "3D surgical mesh extraction requires a single-component scalar volume".into(),
+                "3D surgical mesh extraction requires a reconstructable single-component volume with known spacing and orientation".into(),
             ));
         }
-        let d = series.direction;
-        let s = series.spacing;
-        let o = series.origin;
-        if !d.iter().all(|v| v.is_finite())
-            || !o.iter().all(|v| v.is_finite())
-            || !s.iter().all(|v| v.is_finite() && *v > 0.0)
+        if !info.direction.iter().all(|v| v.is_finite())
+            || !info.origin.iter().all(|v| v.is_finite())
+            || !info.spacing.iter().all(|v| v.is_finite() && *v > 0.0)
         {
             return Err(MeshError::Invalid(
                 "Series geometry (direction, spacing, origin) is invalid".into(),
             ));
         }
+        Ok(())
+    }
+
+    /// Borrows a decoded `veacom_core` series volume directly with zero voxel copy, preserving DICOM padding masks
+    /// and enforcing the importer's `can_reconstruct` decision.
+    pub fn from_series_pixels(
+        pixels: &'a PixelBuffer,
+        source: &SourceSeries,
+    ) -> Result<Self, MeshError> {
+        Self::validate_source(source)?;
+        let info = &source.info;
+        let d = info.direction;
+        let s = info.spacing;
+        let o = info.origin;
         let affine = [
             [d[0] * s[0], d[1] * s[1], d[2] * s[2], o[0]],
             [d[3] * s[0], d[4] * s[1], d[5] * s[2], o[1]],
             [d[6] * s[0], d[7] * s[1], d[8] * s[2], o[2]],
             [0.0, 0.0, 0.0, 1.0],
         ];
+        let single = matches!(pixels, PixelBuffer::F32(_));
+        let mut any_padding = false;
+        let frame_padding: Vec<FramePadding> = (0..info.dimensions[2])
+            .map(|frame| {
+                let meta = source.frames.get(frame).map(|f| &f.metadata);
+                let is_nan = meta.is_some_and(|m| m.padding_is_nan);
+                let range = meta
+                    .and_then(|m| m.padding_range)
+                    .or(info.padding_range)
+                    .map(|r| {
+                        let [a, b] = if single {
+                            r.map(|n| f64::from(n as f32))
+                        } else {
+                            r
+                        };
+                        [a.min(b), a.max(b)]
+                    });
+                if is_nan || range.is_some() {
+                    any_padding = true;
+                }
+                FramePadding { range, is_nan }
+            })
+            .collect();
         let samples = match pixels {
             PixelBuffer::I16(v) => VolumeSamples::I16(v),
             PixelBuffer::U16(v) => VolumeSamples::U16(v),
@@ -417,7 +487,11 @@ impl<'a> VolumeGrid<'a> {
             PixelBuffer::F32(v) => VolumeSamples::F32(v),
             PixelBuffer::F64(v) => VolumeSamples::F64(v),
         };
-        Self::new(series.dimensions, affine, samples)
+        let mut grid = Self::new(info.dimensions, affine, samples)?;
+        if any_padding {
+            grid.frame_padding = Some(frame_padding);
+        }
+        Ok(grid)
     }
 
     #[inline]
@@ -430,6 +504,31 @@ impl<'a> VolumeGrid<'a> {
             VolumeSamples::F32(s) => s[idx],
             VolumeSamples::F64(s) => s[idx] as f32,
         }
+    }
+
+    /// Samples voxel `(x, y, z)` in modality units, returning `None` for non-finite values or DICOM pixel padding.
+    #[inline]
+    pub fn sample_valid_f32(&self, x: usize, y: usize, z: usize) -> Option<f32> {
+        let idx = z * self.plane_stride + y * self.row_stride + x;
+        let val_f64 = match self.samples {
+            VolumeSamples::I16(s) => f64::from(s[idx]),
+            VolumeSamples::U16(s) => f64::from(s[idx]),
+            VolumeSamples::U8(s) => f64::from(s[idx]),
+            VolumeSamples::F32(s) => f64::from(s[idx]),
+            VolumeSamples::F64(s) => s[idx],
+        };
+        if !val_f64.is_finite() {
+            return None;
+        }
+        if let Some(ref pads) = self.frame_padding
+            && let Some(fp) = pads.get(z)
+            && let Some([lo, hi]) = fp.range
+            && val_f64 >= lo
+            && val_f64 <= hi
+        {
+            return None;
+        }
+        Some(val_f64 as f32)
     }
 }
 
@@ -480,28 +579,55 @@ impl SurgicalMeshStore {
         self.entries.len()
     }
 
+    /// Atomically reserves space for a sibling set of meshes/BVHs under `max_bytes` so siblings can never evict one
+    /// another and `allocated_bytes()` never exceeds `max_bytes`. Fails without modifying the store if the batch
+    /// alone exceeds `max_bytes`.
+    pub fn insert_batch(
+        &mut self,
+        mut items: Vec<(TriMesh, Option<MeshBvh>, Option<String>)>,
+    ) -> Result<Vec<u64>, MeshError> {
+        let mut total_incoming = 0usize;
+        for (mesh, bvh, _) in &mut items {
+            mesh.shrink_to_fit();
+            let item_bytes =
+                mesh.allocated_bytes() + bvh.as_ref().map_or(0, MeshBvh::allocated_bytes);
+            total_incoming = total_incoming.saturating_add(item_bytes);
+        }
+        if total_incoming > self.max_bytes {
+            return Err(MeshError::Failed(format!(
+                "Surgical mesh batch ({:.2} MiB) exceeds the {:.2} MiB mesh cache limit; crop the ROI or decimate",
+                total_incoming as f64 / (1024.0 * 1024.0),
+                self.max_bytes as f64 / (1024.0 * 1024.0),
+            )));
+        }
+        self.evict_to_fit(total_incoming);
+        let mut ids = Vec::with_capacity(items.len());
+        for (mesh, bvh, series_id) in items {
+            let id = self.next_id;
+            self.next_id += 1;
+            self.clock += 1;
+            self.entries.insert(
+                id,
+                CachedMesh {
+                    mesh,
+                    bvh,
+                    series_id,
+                    last_used: self.clock,
+                },
+            );
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
     pub fn insert(
         &mut self,
         mesh: TriMesh,
         bvh: Option<MeshBvh>,
         series_id: Option<String>,
-    ) -> u64 {
-        let incoming_bytes =
-            mesh.allocated_bytes() + bvh.as_ref().map_or(0, MeshBvh::allocated_bytes);
-        self.evict_to_fit(incoming_bytes);
-        let id = self.next_id;
-        self.next_id += 1;
-        self.clock += 1;
-        self.entries.insert(
-            id,
-            CachedMesh {
-                mesh,
-                bvh,
-                series_id,
-                last_used: self.clock,
-            },
-        );
-        id
+    ) -> Result<u64, MeshError> {
+        let ids = self.insert_batch(vec![(mesh, bvh, series_id)])?;
+        Ok(ids[0])
     }
 
     pub fn get(&mut self, handle: u64) -> Result<&CachedMesh, MeshError> {
@@ -515,6 +641,7 @@ impl SurgicalMeshStore {
     }
 
     /// Ensures the handle has a built `MeshBvh` (building it once on first SDF/centerline query) and returns both.
+    /// Rejects without evicting other entries if `mesh + bvh` cannot fit within `max_bytes`.
     pub fn get_with_bvh(&mut self, handle: u64) -> Result<(&TriMesh, &MeshBvh), MeshError> {
         let needs_bvh = self
             .entries
@@ -523,13 +650,20 @@ impl SurgicalMeshStore {
             .bvh
             .is_none();
         if needs_bvh {
-            let bvh = {
+            let (bvh, mesh_bytes) = {
                 let entry = self.entries.get(&handle).ok_or_else(|| {
                     MeshError::NotFound(format!("Surgical mesh handle {handle} not found"))
                 })?;
-                MeshBvh::build(&entry.mesh)
+                (MeshBvh::build(&entry.mesh), entry.mesh.allocated_bytes())
             };
             let bvh_bytes = bvh.allocated_bytes();
+            if mesh_bytes.saturating_add(bvh_bytes) > self.max_bytes {
+                return Err(MeshError::Failed(format!(
+                    "Surgical mesh plus BVH ({:.2} MiB) exceeds the {:.2} MiB mesh cache limit; decimate before querying",
+                    (mesh_bytes.saturating_add(bvh_bytes)) as f64 / (1024.0 * 1024.0),
+                    self.max_bytes as f64 / (1024.0 * 1024.0),
+                )));
+            }
             self.evict_to_fit_except(bvh_bytes, handle);
             if let Some(entry) = self.entries.get_mut(&handle) {
                 entry.bvh = Some(bvh);
@@ -920,7 +1054,9 @@ mod tests {
         assert_eq!(&stl[0..80], SANITIZED_STL_HEADER);
 
         let mut store = SurgicalMeshStore::default();
-        let h = store.insert(decoded, None, Some("series-1".into()));
+        let h = store
+            .insert(decoded, None, Some("series-1".into()))
+            .unwrap();
         assert!(store.allocated_bytes() > 0);
         let (_, bvh) = store.get_with_bvh(h).unwrap();
         assert!(bvh.node_count() > 0);
@@ -970,5 +1106,667 @@ mod tests {
         assert!(ext.periosteum.audit_topology().watertight);
         assert!(ext.endosteum.audit_topology().watertight);
         assert!(ext.cortex.audit_topology().watertight);
+    }
+
+    /// Exact Möller 3D triangle-triangle intersection test for triangles with DISJOINT vertex indices.
+    fn tris_intersect_disjoint(
+        a0: [f64; 3],
+        a1: [f64; 3],
+        a2: [f64; 3],
+        b0: [f64; 3],
+        b1: [f64; 3],
+        b2: [f64; 3],
+    ) -> bool {
+        let sub = |u: [f64; 3], v: [f64; 3]| [u[0] - v[0], u[1] - v[1], u[2] - v[2]];
+        let dot = |u: [f64; 3], v: [f64; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+        let cross = |u: [f64; 3], v: [f64; 3]| {
+            [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ]
+        };
+        let seg_hits_tri =
+            |p0: [f64; 3], p1: [f64; 3], t0: [f64; 3], t1: [f64; 3], t2: [f64; 3]| {
+                let dir = sub(p1, p0);
+                let e1 = sub(t1, t0);
+                let e2 = sub(t2, t0);
+                let h = cross(dir, e2);
+                let det = dot(e1, h);
+                if det.abs() < 1e-12 {
+                    return false;
+                }
+                let inv = 1.0 / det;
+                let s = sub(p0, t0);
+                let u = inv * dot(s, h);
+                if !(-1e-9..=1.0 + 1e-9).contains(&u) {
+                    return false;
+                }
+                let q = cross(s, e1);
+                let v = inv * dot(dir, q);
+                if v < -1e-9 || u + v > 1.0 + 1e-9 {
+                    return false;
+                }
+                let t = inv * dot(e2, q);
+                (1e-9..=1.0 - 1e-9).contains(&t)
+            };
+        seg_hits_tri(a0, a1, b0, b1, b2)
+            || seg_hits_tri(a1, a2, b0, b1, b2)
+            || seg_hits_tri(a2, a0, b0, b1, b2)
+            || seg_hits_tri(b0, b1, a0, a1, a2)
+            || seg_hits_tri(b1, b2, a0, a1, a2)
+            || seg_hits_tri(b2, b0, a0, a1, a2)
+    }
+
+    fn count_disjoint_self_intersections(mesh: &TriMesh) -> usize {
+        let cell = 2.0f64;
+        let mut grid: HashMap<(i32, i32, i32), Vec<usize>> = HashMap::new();
+        let mut boxes: Vec<([f64; 3], [f64; 3])> = Vec::with_capacity(mesh.indices.len());
+        for (ti, &[ia, ib, ic]) in mesh.indices.iter().enumerate() {
+            let p = [
+                mesh.positions[ia as usize],
+                mesh.positions[ib as usize],
+                mesh.positions[ic as usize],
+            ];
+            let lo = [
+                p[0][0].min(p[1][0]).min(p[2][0]) as f64,
+                p[0][1].min(p[1][1]).min(p[2][1]) as f64,
+                p[0][2].min(p[1][2]).min(p[2][2]) as f64,
+            ];
+            let hi = [
+                p[0][0].max(p[1][0]).max(p[2][0]) as f64,
+                p[0][1].max(p[1][1]).max(p[2][1]) as f64,
+                p[0][2].max(p[1][2]).max(p[2][2]) as f64,
+            ];
+            boxes.push((lo, hi));
+            for gx in (lo[0] / cell).floor() as i32..=(hi[0] / cell).floor() as i32 {
+                for gy in (lo[1] / cell).floor() as i32..=(hi[1] / cell).floor() as i32 {
+                    for gz in (lo[2] / cell).floor() as i32..=(hi[2] / cell).floor() as i32 {
+                        grid.entry((gx, gy, gz)).or_default().push(ti);
+                    }
+                }
+            }
+        }
+        let mut checked: HashSet<(usize, usize)> = HashSet::new();
+        let mut hits = 0usize;
+        for bucket in grid.values() {
+            for i in 0..bucket.len() {
+                for j in (i + 1)..bucket.len() {
+                    let t1 = bucket[i].min(bucket[j]);
+                    let t2 = bucket[i].max(bucket[j]);
+                    if !checked.insert((t1, t2)) {
+                        continue;
+                    }
+                    let f1 = mesh.indices[t1];
+                    let f2 = mesh.indices[t2];
+                    if f1.iter().any(|v| f2.contains(v)) {
+                        continue;
+                    }
+                    let (lo1, hi1) = boxes[t1];
+                    let (lo2, hi2) = boxes[t2];
+                    if hi1[0] < lo2[0]
+                        || hi2[0] < lo1[0]
+                        || hi1[1] < lo2[1]
+                        || hi2[1] < lo1[1]
+                        || hi1[2] < lo2[2]
+                        || hi2[2] < lo1[2]
+                    {
+                        continue;
+                    }
+                    let to64 = |idx: u32| {
+                        let v = mesh.positions[idx as usize];
+                        [v[0] as f64, v[1] as f64, v[2] as f64]
+                    };
+                    if tris_intersect_disjoint(
+                        to64(f1[0]),
+                        to64(f1[1]),
+                        to64(f1[2]),
+                        to64(f2[0]),
+                        to64(f2[1]),
+                        to64(f2[2]),
+                    ) {
+                        hits += 1;
+                    }
+                }
+            }
+        }
+        hits
+    }
+
+    #[test]
+    fn finding_2_and_3_rejects_unreconstructable_series_and_ignores_dicom_padding() {
+        use crate::geometry::Geometry;
+        use crate::model::{PixelBuffer, Series, SourceSeries};
+
+        let dims = [16usize, 16, 16];
+        let mut voxels = vec![40i16; dims[0] * dims[1] * dims[2]];
+        // Insert a 6x6x6 block of DICOM padding tagged as 2000 (above 620 HU bone threshold).
+        for z in 5..11 {
+            for y in 5..11 {
+                for x in 5..11 {
+                    voxels[z * 256 + y * 16 + x] = 2000;
+                }
+            }
+        }
+        let mut series = SourceSeries {
+            info: Series {
+                id: "s-pad".into(),
+                dimensions: dims,
+                spacing: [1.0, 1.0, 1.0],
+                origin: [0.0, 0.0, 0.0],
+                direction: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                components: 1,
+                can_reconstruct: false,
+                spacing_known: true,
+                orientation_known: true,
+                padding_range: Some([2000.0, 2000.0]),
+                ..Series::default()
+            },
+            frames: Vec::new(),
+            geometry: Geometry {
+                order: (0..dims[2]).collect(),
+                spacing: [1.0, 1.0, 1.0],
+                origin: [0.0, 0.0, 0.0],
+                direction: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                can_reconstruct: false,
+                has_physical_geometry: true,
+                warnings: Vec::new(),
+            },
+            documents: Vec::new(),
+        };
+        let pixels = PixelBuffer::I16(voxels);
+
+        // Finding 2: can_reconstruct == false MUST be rejected (likewise missing spacing or orientation).
+        assert!(VolumeGrid::from_series_pixels(&pixels, &series).is_err());
+        series.info.can_reconstruct = true;
+        series.geometry.can_reconstruct = true;
+        series.info.spacing_known = false;
+        assert!(VolumeGrid::from_series_pixels(&pixels, &series).is_err());
+        series.info.spacing_known = true;
+        series.info.orientation_known = false;
+        assert!(VolumeGrid::from_series_pixels(&pixels, &series).is_err());
+        series.info.orientation_known = true;
+
+        // Finding 3: reconstructable CT containing only 40 HU soft tissue + padding=2000 -> 0 triangles.
+        let grid = VolumeGrid::from_series_pixels(&pixels, &series).unwrap();
+        let ext = extract_dual_shell(&grid, 620.0, None, true).unwrap();
+        assert_eq!(
+            ext.periosteum.indices.len(),
+            0,
+            "padding must not become periosteum"
+        );
+        assert_eq!(
+            ext.endosteum.indices.len(),
+            0,
+            "padding must not become endosteum"
+        );
+        assert_eq!(
+            ext.cortex.indices.len(),
+            0,
+            "padding must not become cortex"
+        );
+
+        // Also verify NaN padding (F32 buffer with non-injective modality LUT padding masked to NaN) produces 0 triangles.
+        let mut f32_voxels = vec![40.0f32; dims[0] * dims[1] * dims[2]];
+        for z in 5..11 {
+            for y in 5..11 {
+                for x in 5..11 {
+                    f32_voxels[z * 256 + y * 16 + x] = f32::NAN;
+                }
+            }
+        }
+        let f32_pixels = PixelBuffer::F32(f32_voxels);
+        let mut nan_series = series.clone();
+        nan_series.info.padding_range = None;
+        let nan_grid = VolumeGrid::from_series_pixels(&f32_pixels, &nan_series).unwrap();
+        let nan_ext = extract_dual_shell(&nan_grid, 620.0, None, true).unwrap();
+        assert_eq!(nan_ext.periosteum.indices.len(), 0);
+        assert_eq!(nan_ext.cortex.indices.len(), 0);
+    }
+
+    #[test]
+    fn finding_5_and_6_permuted_axes_preserve_canal_and_subthreshold_slices_preserve_z_bounds() {
+        // Finding 6: 700 HU cube in 600 HU surroundings, threshold 620 HU, 3 mm Z spacing -> Z bounds 9.60..29.40 mm.
+        let dims = [16usize, 16, 14];
+        let mut cube = vec![600i16; dims[0] * dims[1] * dims[2]];
+        for z in 4..=9 {
+            for y in 4..=11 {
+                for x in 4..=11 {
+                    cube[z * 256 + y * 16 + x] = 700;
+                }
+            }
+        }
+        let aff_cube = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 3.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let grid_cube = VolumeGrid::new(dims, aff_cube, VolumeSamples::I16(&cube)).unwrap();
+        let ext_cube = extract_dual_shell(&grid_cube, 620.0, None, true).unwrap();
+        for mesh in [&ext_cube.periosteum, &ext_cube.cortex] {
+            let topo = mesh.audit_topology();
+            assert!(topo.watertight);
+            assert!(
+                (topo.bounds_min[2] as f64 - 9.60).abs() < 0.02,
+                "expected z_min=9.60, got {}",
+                topo.bounds_min[2]
+            );
+            assert!(
+                (topo.bounds_max[2] as f64 - 29.40).abs() < 0.02,
+                "expected z_max=29.40, got {}",
+                topo.bounds_max[2]
+            );
+        }
+
+        // Finding 5: Hollow tube spanning the ROI must produce identical endosteum after permuting voxel axes.
+        let [nx, ny, nz] = [28usize, 28, 36];
+        let mut tube = vec![40i16; nx * ny * nz];
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let r = ((x as f64 - 13.5).powi(2) + (y as f64 - 13.5).powi(2)).sqrt();
+                    let hu = if r < 4.5 {
+                        30
+                    } else if r < 9.5 {
+                        1200
+                    } else {
+                        40
+                    };
+                    tube[z * nx * ny + y * nx + x] = hu;
+                }
+            }
+        }
+        let aff_id = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let g0 = VolumeGrid::new([nx, ny, nz], aff_id, VolumeSamples::I16(&tube)).unwrap();
+        let e0 = extract_dual_shell(&g0, 620.0, None, false)
+            .unwrap()
+            .endosteum
+            .audit_topology();
+        assert!(e0.watertight && e0.triangle_count > 1000);
+
+        // Permute storage order `(px, py, pz) = (z, x, y)` so patient Z is stored along voxel X!
+        let mut perm_buf = vec![0i16; nz * nx * ny];
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    perm_buf[y * (nz * nx) + x * nz + z] = tube[z * nx * ny + y * nx + x];
+                }
+            }
+        }
+        let aff_perm = [
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let g1 = VolumeGrid::new([nz, nx, ny], aff_perm, VolumeSamples::I16(&perm_buf)).unwrap();
+        let e1 = extract_dual_shell(&g1, 620.0, None, false)
+            .unwrap()
+            .endosteum
+            .audit_topology();
+        assert!(e1.watertight, "permuted endosteum must stay watertight");
+        assert_eq!(
+            e1.triangle_count, e0.triangle_count,
+            "permuted voxel axes must preserve exact endosteum"
+        );
+        assert!((e1.signed_volume_mm3 - e0.signed_volume_mm3).abs() < 1e-3);
+    }
+
+    #[test]
+    fn finding_4_and_12_canal_obstruction_narrowing_pca_and_sampling_limit() {
+        // Finding 4a: Canal interrupted by 23 solid slices must NOT bridge solid bone and must withhold min_radius_mm.
+        let (mut voxels, dims, affine, _, _) = make_bent_hollow_bone_volume(0.0);
+        for z in 48..71 {
+            for y in 0..dims[1] {
+                for x in 0..dims[0] {
+                    let r = ((x as f64 - 22.0).powi(2) + (y as f64 - 22.0).powi(2)).sqrt();
+                    if r <= 12.0 {
+                        voxels[z * dims[0] * dims[1] + y * dims[0] + x] = 1200;
+                    }
+                }
+            }
+        }
+        let grid = VolumeGrid::new(dims, affine, VolumeSamples::I16(&voxels)).unwrap();
+        let endo = extract_dual_shell(&grid, 625.0, None, false)
+            .unwrap()
+            .endosteum;
+        let bvh = MeshBvh::build(&endo);
+        let cl = extract_canal_centerline(&endo, &bvh, Some([0.0, 0.0, 1.0]), 2.0, 4.0).unwrap();
+        assert!(
+            !cl.continuous,
+            "obstructed canal must not report continuous=true"
+        );
+        assert_eq!(
+            cl.segments.len(),
+            2,
+            "obstructed canal must split into 2 segments"
+        );
+        assert!(
+            cl.missing_slice_count >= 10,
+            "expected >=10 missing slices, got {}",
+            cl.missing_slice_count
+        );
+        assert!(
+            cl.min_radius_mm.is_none(),
+            "whole-canal min_radius_mm must be withheld when obstructed"
+        );
+        assert!(
+            cl.arc_length_mm < 72.0,
+            "arc length {} must exclude the 23 mm solid bone gap",
+            cl.arc_length_mm
+        );
+
+        // Finding 4b: 10 mm long narrowing with true radius 0.40 mm must be measured (~0.40 mm, never skipped).
+        let ndims = [32usize, 32, 60];
+        let mut nvox = vec![1200i16; ndims[0] * ndims[1] * ndims[2]];
+        for z in 2..58 {
+            let z_mm = z as f64 * 0.5;
+            let r_canal = if (10.0..=20.0).contains(&z_mm) {
+                0.40
+            } else {
+                1.40
+            };
+            for y in 0..ndims[1] {
+                for x in 0..ndims[0] {
+                    let px = (x as f64 - 16.0) * 0.15;
+                    let py = (y as f64 - 16.0) * 0.15;
+                    let r = (px * px + py * py).sqrt();
+                    let hu = if r < r_canal {
+                        30
+                    } else if r < 2.2 {
+                        1200
+                    } else {
+                        40
+                    };
+                    nvox[z * ndims[0] * ndims[1] + y * ndims[0] + x] = hu;
+                }
+            }
+        }
+        let naff = [
+            [0.15, 0.0, 0.0, -2.4],
+            [0.0, 0.15, 0.0, -2.4],
+            [0.0, 0.0, 0.5, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let ngrid = VolumeGrid::new(ndims, naff, VolumeSamples::I16(&nvox)).unwrap();
+        let nendo = extract_dual_shell(&ngrid, 620.0, None, false)
+            .unwrap()
+            .endosteum;
+        let nbvh = MeshBvh::build(&nendo);
+        let ncl = extract_canal_centerline(&nendo, &nbvh, Some([0.0, 0.0, 1.0]), 1.0, 2.0).unwrap();
+        assert!(
+            ncl.continuous,
+            "narrowed continuous canal must stay continuous"
+        );
+        let min_r = ncl
+            .min_radius_mm
+            .expect("continuous canal must report min_radius_mm");
+        assert!(
+            (min_r - 0.40).abs() < 0.15,
+            "expected ~0.40 mm narrowing, got {min_r}"
+        );
+
+        // Finding 12a: 100 mm X-aligned hollow prism with axis_hint=None must pick +X and cover ~96 mm.
+        let pdims = [108usize, 18, 18];
+        let mut pvox = vec![40i16; pdims[0] * pdims[1] * pdims[2]];
+        for z in 4..14 {
+            for y in 4..14 {
+                for x in 4..104 {
+                    let inside_lumen = (6..=11).contains(&y) && (6..=11).contains(&z);
+                    pvox[z * pdims[0] * pdims[1] + y * pdims[0] + x] =
+                        if inside_lumen { 30 } else { 1200 };
+                }
+            }
+        }
+        let paff = [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let pgrid = VolumeGrid::new(pdims, paff, VolumeSamples::I16(&pvox)).unwrap();
+        let pendo = extract_dual_shell(&pgrid, 620.0, None, false)
+            .unwrap()
+            .endosteum;
+        let pbvh = MeshBvh::build(&pendo);
+        let pcl = extract_canal_centerline(&pendo, &pbvh, None, 2.0, 2.0).unwrap();
+        assert!(
+            pcl.axis[0].abs() > 0.99,
+            "PCA must recover X axis, got {:?}",
+            pcl.axis
+        );
+        assert!(
+            pcl.arc_length_mm > 90.0,
+            "expected ~96 mm centerline along X, got {}",
+            pcl.arc_length_mm
+        );
+
+        // Finding 12b: Excessive station count must return explicit Invalid error instead of silently truncating.
+        let scaled = TriMesh {
+            positions: pendo
+                .positions
+                .iter()
+                .map(|p| [p[0] * 5.0, p[1], p[2]])
+                .collect(),
+            indices: pendo.indices.clone(),
+        };
+        let sbvh = MeshBvh::build(&scaled);
+        assert!(extract_canal_centerline(&scaled, &sbvh, Some([1.0, 0.0, 0.0]), 0.1, 2.0).is_err());
+    }
+
+    #[test]
+    fn finding_8_and_9_smooth_prevents_self_intersection_and_qem_avoids_f32_degenerates() {
+        // Synthetic convex CT ellipsoid (~19k faces) exercising both Finding 8 (6 default Taubin iters -> 0 self
+        // intersections) and Finding 9 (10% and 60% QEM decimation -> 0 degenerate faces at f32 precision).
+        let dims = [52usize, 44, 60];
+        let mut voxels = vec![40i16; dims[0] * dims[1] * dims[2]];
+        for z in 0..dims[2] {
+            for y in 0..dims[1] {
+                for x in 0..dims[0] {
+                    let dx = (x as f64 - 26.0) / 18.0;
+                    let dy = (y as f64 - 22.0) / 14.0;
+                    let dz = (z as f64 - 30.0) / 22.0;
+                    let r = (dx * dx + dy * dy + dz * dz).sqrt();
+                    let t = ((1.0 - r) / 0.06 + 0.5).clamp(0.0, 1.0);
+                    voxels[z * dims[0] * dims[1] + y * dims[0] + x] =
+                        (40.0 + t * 1160.0).round() as i16;
+                }
+            }
+        }
+        let aff = [
+            [1.0, 0.0, 0.0, -26.0],
+            [0.0, 1.0, 0.0, -22.0],
+            [0.0, 0.0, 1.0, -30.0],
+            [0.0, 0.0, 0.0, 1.0],
+        ];
+        let grid = VolumeGrid::new(dims, aff, VolumeSamples::I16(&voxels)).unwrap();
+        let orig = extract_dual_shell(&grid, 620.0, None, false)
+            .unwrap()
+            .periosteum;
+        assert!(orig.audit_topology().watertight);
+        assert_eq!(count_disjoint_self_intersections(&orig), 0);
+
+        // Finding 8: 6 default Taubin iterations must leave 0 disjoint self-intersections and stay watertight.
+        let mut smoothed = orig.clone();
+        taubin_smooth(&mut smoothed, 6, 0.5, -0.53, 0.35).unwrap();
+        assert!(smoothed.audit_topology().watertight);
+        assert_eq!(
+            count_disjoint_self_intersections(&smoothed),
+            0,
+            "bounded Taubin smoothing must not fold convex ellipsoid through itself"
+        );
+
+        // Finding 9: 10% and 60% QEM reduction must produce 0 degenerate faces after f32 quantization.
+        let target_90 = (orig.indices.len() * 9) / 10;
+        let dec_90 = decimate_qem(&orig, target_90, None).unwrap();
+        let t90 = dec_90.audit_topology();
+        assert!(
+            t90.watertight && t90.degenerate_triangles == 0,
+            "10% QEM audit failed: {t90:?}"
+        );
+
+        let target_40 = (orig.indices.len() * 4) / 10;
+        let dec_40 = decimate_qem(&orig, target_40, None).unwrap();
+        let t40 = dec_40.audit_topology();
+        assert!(
+            t40.watertight && t40.degenerate_triangles == 0,
+            "60% QEM audit failed: {t40:?}"
+        );
+
+        // Finding 8 (adversarial binary staircase ellipsoid): 6 default Taubin iterations must STILL produce 0 disjoint
+        // self-intersections, and 10%/60% QEM must produce 0 degenerate faces.
+        let mut step_voxels = vec![40i16; dims[0] * dims[1] * dims[2]];
+        for z in 0..dims[2] {
+            for y in 0..dims[1] {
+                for x in 0..dims[0] {
+                    let dx = (x as f64 - 26.0) / 18.0;
+                    let dy = (y as f64 - 22.0) / 14.0;
+                    let dz = (z as f64 - 30.0) / 22.0;
+                    if dx * dx + dy * dy + dz * dz <= 1.0 {
+                        step_voxels[z * dims[0] * dims[1] + y * dims[0] + x] = 1200;
+                    }
+                }
+            }
+        }
+        let step_grid = VolumeGrid::new(dims, aff, VolumeSamples::I16(&step_voxels)).unwrap();
+        let step_orig = extract_dual_shell(&step_grid, 620.0, None, false)
+            .unwrap()
+            .periosteum;
+        assert!(step_orig.audit_topology().watertight);
+        let mut step_sm = step_orig.clone();
+        taubin_smooth(&mut step_sm, 6, 0.5, -0.53, 0.35).unwrap();
+        assert!(step_sm.audit_topology().watertight);
+        assert_eq!(
+            count_disjoint_self_intersections(&step_sm),
+            0,
+            "bounded Taubin smoothing must not fold staircase ellipsoid through itself"
+        );
+        for keep_pct in [90usize, 40] {
+            let dec =
+                decimate_qem(&step_orig, (step_orig.indices.len() * keep_pct) / 100, None).unwrap();
+            let topo = dec.audit_topology();
+            assert!(
+                topo.watertight && topo.degenerate_triangles == 0,
+                "staircase ellipsoid QEM keep {keep_pct}% failed: {topo:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn finding_10_11_and_7_13_exact_plane_split_tangent_guard_and_atomic_store_cap() {
+        // Finding 11: Exact 1 x 1 x 10 mm block must not be cut by outside (z=-0.001) or tangent (z=0.0) planes.
+        let block = TriMesh {
+            positions: vec![
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [1.0, 1.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 10.0],
+                [1.0, 0.0, 10.0],
+                [1.0, 1.0, 10.0],
+                [0.0, 1.0, 10.0],
+            ],
+            indices: vec![
+                [0, 2, 1],
+                [0, 3, 2], // bottom z=0
+                [4, 5, 6],
+                [4, 6, 7], // top z=10
+                [0, 1, 5],
+                [0, 5, 4], // y=0
+                [1, 2, 6],
+                [1, 6, 5], // x=1
+                [2, 3, 7],
+                [2, 7, 6], // y=1
+                [3, 0, 4],
+                [3, 4, 7], // x=0
+            ],
+        };
+        assert!(block.audit_topology().watertight);
+        let outside = split_mesh_by_plane(&block, [0.0, 0.0, -0.001], [0.0, 0.0, 1.0]).unwrap();
+        assert_eq!(outside.cut_loop_count, 0);
+        assert!(outside.negative.indices.is_empty());
+        assert_eq!(outside.positive.indices.len(), block.indices.len());
+
+        let tangent = split_mesh_by_plane(&block, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+        assert_eq!(tangent.cut_loop_count, 0);
+        assert!(tangent.negative.indices.is_empty());
+        assert_eq!(tangent.positive.indices.len(), block.indices.len());
+
+        let mid = split_mesh_by_plane(&block, [0.0, 0.0, 5.0], [0.0, 0.0, 1.0]).unwrap();
+        assert_eq!(mid.cut_loop_count, 1);
+        let mp = mid.positive.audit_topology();
+        let mn = mid.negative.audit_topology();
+        assert!(mp.watertight && mn.watertight);
+        assert!((mp.bounds_min[2] - 5.0).abs() < 1e-5 && (mn.bounds_max[2] - 5.0).abs() < 1e-5);
+        assert!(
+            (mp.signed_volume_mm3 - 5.0).abs() < 1e-4 && (mn.signed_volume_mm3 - 5.0).abs() < 1e-4
+        );
+
+        // Finding 10: Sweep axial cuts across 30 grid-aligned, half-grid, and near-vertex Z planes on hollow cortex.
+        let (voxels, dims, affine, _, _) = make_bent_hollow_bone_volume(12.0);
+        let grid = VolumeGrid::new(dims, affine, VolumeSamples::I16(&voxels)).unwrap();
+        let cortex = extract_dual_shell(&grid, 625.0, None, true).unwrap().cortex;
+        let orig_vol = cortex.audit_topology().signed_volume_mm3;
+        for step in 0..30 {
+            let z = 30.0
+                + step as f64 * 2.0
+                + if step % 3 == 1 {
+                    0.5
+                } else if step % 3 == 2 {
+                    1e-4
+                } else {
+                    0.0
+                };
+            let sp = split_mesh_by_plane(&cortex, [0.0, 0.0, z], [0.0, 0.0, 1.0]).unwrap();
+            let tp = sp.positive.audit_topology();
+            let tn = sp.negative.audit_topology();
+            assert!(
+                tp.watertight && tp.degenerate_triangles == 0,
+                "axial cut z={z} positive not watertight: {tp:?}"
+            );
+            assert!(
+                tn.watertight && tn.degenerate_triangles == 0,
+                "axial cut z={z} negative not watertight: {tn:?}"
+            );
+            let vol_err =
+                ((tp.signed_volume_mm3 + tn.signed_volume_mm3) - orig_vol).abs() / orig_vol;
+            assert!(
+                vol_err < 1e-3,
+                "axial cut z={z} volume error {vol_err:.5} exceeded 0.1%"
+            );
+        }
+
+        // Finding 7 & 13: Store strictly enforces max_bytes, inserts sibling batches atomically, and rejects
+        // oversized lazy BVH builds without evicting existing handles or exceeding max_bytes.
+        let mesh_bytes = cortex.allocated_bytes();
+        let tiny_cap = mesh_bytes + mesh_bytes / 2;
+        let mut store = SurgicalMeshStore::new(tiny_cap);
+        let h_keep = store.insert(block.clone(), None, None).unwrap();
+        // Trying to insert 2 copies of `cortex` atomically exceeds `tiny_cap` -> MUST fail without evicting `h_keep`.
+        assert!(
+            store
+                .insert_batch(vec![
+                    (cortex.clone(), None, None),
+                    (cortex.clone(), None, None)
+                ])
+                .is_err()
+        );
+        assert!(
+            store.get(h_keep).is_ok(),
+            "failed atomic batch must not evict existing handles"
+        );
+        assert!(store.allocated_bytes() <= tiny_cap);
+
+        // Single cortex fits without BVH, but lazy BVH pushes it over `tiny_cap` -> MUST fail without exceeding cap.
+        let h_big = store.insert(cortex, None, None).unwrap();
+        assert!(store.allocated_bytes() <= tiny_cap);
+        assert!(store.get_with_bvh(h_big).is_err());
+        assert!(store.allocated_bytes() <= tiny_cap);
     }
 }

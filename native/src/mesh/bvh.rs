@@ -168,6 +168,7 @@ impl MeshBvh {
             );
         }
 
+        nodes.shrink_to_fit();
         let leaf_verts: Vec<[[f32; 3]; 3]> = tri_order
             .iter()
             .map(|&ti| {
@@ -194,11 +195,11 @@ impl MeshBvh {
     }
 
     pub fn allocated_bytes(&self) -> usize {
-        self.nodes.len() * size_of::<BvhNode>()
-            + self.tri_order.len() * size_of::<u32>()
-            + self.leaf_verts.len() * size_of::<[[f32; 3]; 3]>()
-            + self.v_offsets.len() * size_of::<u32>()
-            + self.v_tris.len() * size_of::<u32>()
+        self.nodes.capacity() * size_of::<BvhNode>()
+            + self.tri_order.capacity() * size_of::<u32>()
+            + self.leaf_verts.capacity() * size_of::<[[f32; 3]; 3]>()
+            + self.v_offsets.capacity() * size_of::<u32>()
+            + self.v_tris.capacity() * size_of::<u32>()
     }
 
     /// Exact `f64` Bærentzen-Aanæs (2005) angle-weighted pseudo-normal evaluated on demand for the winning feature.

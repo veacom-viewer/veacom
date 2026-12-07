@@ -1133,8 +1133,8 @@ fn mesh_extract_series(
     {
         return Err(ApiError(409, "Source series changed".into()));
     }
-    let grid = veacom_core::mesh::VolumeGrid::from_series_pixels(&pixels, &series.info)
-        .map_err(mesh_err)?;
+    let grid =
+        veacom_core::mesh::VolumeGrid::from_series_pixels(&pixels, &series).map_err(mesh_err)?;
     let mut store = core.meshes.lock().unwrap();
     let (meta, payload) = veacom_core::mesh::service::extract_from_volume_grid(
         &mut store,

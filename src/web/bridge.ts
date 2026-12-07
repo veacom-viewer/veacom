@@ -5,6 +5,7 @@
 // As on the desktop, a file choice becomes a one-time capability the page passes back to import, series carry the
 // engine generation they belong to, and a crashed engine is replaced by a fresh one with the next generation.
 import type { CoreState, DesktopBridge, ImportResult, LabelFolderBridge, Series, UpdateStatus, Volume } from '../model';
+import { SurgicalMeshHandleRegistry } from '../imaging/surgical/meshCodec';
 import { coreErrorText, coreText } from '../i18n/core';
 import { t } from '../i18n';
 import { handOverPixels } from '../imaging/pixelHandoff';
@@ -166,6 +167,7 @@ export function createWebBridge(): DesktopBridge {
   const selections = new Map<string, Selection>();
   /** The current engine's series, including their revisions and the details shown for export review. */
   const openSeries = new Map<string, Series>();
+  const meshRegistry = new SurgicalMeshHandleRegistry();
   // Mirrors Session::cache (LRU by decoded byte size) so whole-volume sample() seeds Wasm once per cached volume.
   let wasmCacheLimit = DEFAULT_WASM_CACHE_LIMIT;
   const wasmCached = new Map<string, { revision: number; bytes: number }>();
@@ -302,7 +304,7 @@ export function createWebBridge(): DesktopBridge {
     helpers = [];
     prewarmed = null;
     queue = []; inFlight = null; inFlightQuick = null;
-    openSeries.clear(); wasmCached.clear(); wasmCachedBytes = 0; wasmCacheLimit = DEFAULT_WASM_CACHE_LIMIT;
+    openSeries.clear(); meshRegistry.resetForNewWorker(); wasmCached.clear(); wasmCachedBytes = 0; wasmCacheLimit = DEFAULT_WASM_CACHE_LIMIT;
     clearTimeout(cancelTimer); cancelTimer = undefined; shared = null; setCancel(0);
     progress = { running: false, stage: '', completed: 0, total: 0, cancelled: false };
   }
@@ -685,6 +687,7 @@ export function createWebBridge(): DesktopBridge {
       const result = await call<{ removed: number; remaining: number }>({ op: 'remove', ids: mine });
       if (requestGeneration !== generation) return result;
       for (const id of mine) { openSeries.delete(id); forgetWasmCached(id); }
+      meshRegistry.releaseSeries(mine);
       if (result.remaining === 0) releaseMemory();
       return result;
     },
@@ -732,20 +735,90 @@ export function createWebBridge(): DesktopBridge {
     },
     async surgicalMesh(request) {
       requireGeneration(request.generation);
+      const isSeriesCurrent = (seriesId: string, catalogRevision?: number): boolean => {
+        const cur = openSeries.get(seriesId);
+        return cur !== undefined && cur.catalogRevision === catalogRevision;
+      };
       if (request.op === 'extract') {
         const series = openSeries.get(request.seriesId);
-        return call({
+        if (!series) throw new Error(t('engine.seriesNotOpen'));
+        if (request.catalogRevision !== undefined && series.catalogRevision !== request.catalogRevision) {
+          throw new Error(t('engine.seriesNotOpen'));
+        }
+        if (request.sourceRevision !== undefined && series.sourceRevision !== request.sourceRevision) {
+          throw new Error('Source series changed.');
+        }
+        const callEpoch = meshRegistry.currentEpoch();
+        const rev = series.catalogRevision;
+        const reply = await call<{ meta: string; bytes: Uint8Array }>({
           op: 'surgicalMesh',
           meshOp: 'extract',
           seriesId: request.seriesId,
           options: JSON.stringify(request.options),
-          catalogRevision: request.catalogRevision ?? series?.catalogRevision,
+          catalogRevision: rev,
         });
+        if (callEpoch !== meshRegistry.currentEpoch() || !isSeriesCurrent(request.seriesId, rev)) {
+          throw new Error('Source series changed during surgical mesh extraction.');
+        }
+        const meta = JSON.parse(reply.meta) as {
+          periosteumHandle: number;
+          endosteumHandle: number;
+          cortexHandle?: number;
+        };
+        meta.periosteumHandle = meshRegistry.bind(meta.periosteumHandle, callEpoch, request.seriesId, rev);
+        meta.endosteumHandle = meshRegistry.bind(meta.endosteumHandle, callEpoch, request.seriesId, rev);
+        if (meta.cortexHandle !== undefined) {
+          meta.cortexHandle = meshRegistry.bind(meta.cortexHandle, callEpoch, request.seriesId, rev);
+        }
+        return { meta: JSON.stringify(meta), bytes: reply.bytes };
+      }
+      if (request.op === 'smoothDecimate') {
+        const rec = meshRegistry.resolve(request.request.handle, isSeriesCurrent);
+        const reply = await call<{ meta: string; bytes: Uint8Array }>({
+          op: 'surgicalMesh',
+          meshOp: 'smoothDecimate',
+          request: JSON.stringify({ ...request.request, handle: rec.workerHandle }),
+        });
+        if (rec.epoch !== meshRegistry.currentEpoch() || !isSeriesCurrent(rec.seriesId, rec.catalogRevision)) {
+          throw new Error('Surgical mesh handle expired during smoothing/decimation.');
+        }
+        const meta = JSON.parse(reply.meta) as { handle: number };
+        meta.handle = meshRegistry.bind(meta.handle, rec.epoch, rec.seriesId, rec.catalogRevision);
+        return { meta: JSON.stringify(meta), bytes: reply.bytes };
+      }
+      if (request.op === 'split') {
+        const rec = meshRegistry.resolve(request.request.handle, isSeriesCurrent);
+        const reply = await call<{ meta: string; bytes: Uint8Array }>({
+          op: 'surgicalMesh',
+          meshOp: 'split',
+          request: JSON.stringify({ ...request.request, handle: rec.workerHandle }),
+        });
+        if (rec.epoch !== meshRegistry.currentEpoch() || !isSeriesCurrent(rec.seriesId, rec.catalogRevision)) {
+          throw new Error('Surgical mesh handle expired during plane split.');
+        }
+        const meta = JSON.parse(reply.meta) as { positiveHandle: number; negativeHandle: number };
+        meta.positiveHandle = meshRegistry.bind(meta.positiveHandle, rec.epoch, rec.seriesId, rec.catalogRevision);
+        meta.negativeHandle = meshRegistry.bind(meta.negativeHandle, rec.epoch, rec.seriesId, rec.catalogRevision);
+        return { meta: JSON.stringify(meta), bytes: reply.bytes };
       }
       if (request.op === 'stl') {
-        return call({ op: 'surgicalMesh', meshOp: 'stl', request: JSON.stringify({ handle: request.handle }) });
+        const rec = meshRegistry.resolve(request.handle, isSeriesCurrent);
+        return call({ op: 'surgicalMesh', meshOp: 'stl', request: JSON.stringify({ handle: rec.workerHandle }) });
       }
-      return call({ op: 'surgicalMesh', meshOp: request.op, request: JSON.stringify(request.request) });
+      if (request.op === 'centerline' || request.op === 'sdf') {
+        const rec = meshRegistry.resolve(request.request.handle, isSeriesCurrent);
+        return call({
+          op: 'surgicalMesh',
+          meshOp: request.op,
+          request: JSON.stringify({ ...request.request, handle: rec.workerHandle }),
+        });
+      }
+      const workerHandles = meshRegistry.unbind(request.request.handles, request.request.all);
+      return call({
+        op: 'surgicalMesh',
+        meshOp: 'release',
+        request: JSON.stringify(request.request.all ? { all: true } : { handles: workerHandles }),
+      });
     },
     copyText: text => navigator.clipboard.writeText(text),
 

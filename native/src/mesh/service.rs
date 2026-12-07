@@ -89,6 +89,8 @@ pub struct MeshExtractRawRequest {
     pub dims: [usize; 3],
     pub affine: [[f64; 4]; 4],
     pub pixel_type: String,
+    #[serde(default)]
+    pub padding_range: Option<[f64; 2]>,
     #[serde(flatten)]
     pub options: MeshExtractOptions,
 }
@@ -350,13 +352,17 @@ pub fn extract_from_volume_grid(
         Vec::new()
     };
 
-    let periosteum_handle = store.insert(extracted.periosteum, peri_bvh, series_id.clone());
-    let endosteum_handle = store.insert(extracted.endosteum, endo_bvh, series_id.clone());
-    let cortex_handle = if options.include_cortex {
-        Some(store.insert(extracted.cortex, cort_bvh, series_id))
-    } else {
-        None
-    };
+    let mut batch = vec![
+        (extracted.periosteum, peri_bvh, series_id.clone()),
+        (extracted.endosteum, endo_bvh, series_id.clone()),
+    ];
+    if options.include_cortex {
+        batch.push((extracted.cortex, cort_bvh, series_id));
+    }
+    let handles = store.insert_batch(batch)?;
+    let periosteum_handle = handles[0];
+    let endosteum_handle = handles[1];
+    let cortex_handle = handles.get(2).copied();
 
     let reply = ExtractReply {
         periosteum_handle,
@@ -407,7 +413,8 @@ pub fn extract_from_raw_bytes(
                 .copied()
                 .map(i16::from_le_bytes)
                 .collect();
-            let grid = VolumeGrid::new(req.dims, req.affine, VolumeSamples::I16(&samples))?;
+            let grid = VolumeGrid::new(req.dims, req.affine, VolumeSamples::I16(&samples))?
+                .with_uniform_padding(req.padding_range);
             extract_from_volume_grid(store, &grid, None, &req.options)
         }
         "uint16" => {
@@ -427,7 +434,8 @@ pub fn extract_from_raw_bytes(
                 .copied()
                 .map(u16::from_le_bytes)
                 .collect();
-            let grid = VolumeGrid::new(req.dims, req.affine, VolumeSamples::U16(&samples))?;
+            let grid = VolumeGrid::new(req.dims, req.affine, VolumeSamples::U16(&samples))?
+                .with_uniform_padding(req.padding_range);
             extract_from_volume_grid(store, &grid, None, &req.options)
         }
         "float32" => {
@@ -447,7 +455,8 @@ pub fn extract_from_raw_bytes(
                 .copied()
                 .map(f32::from_le_bytes)
                 .collect();
-            let grid = VolumeGrid::new(req.dims, req.affine, VolumeSamples::F32(&samples))?;
+            let grid = VolumeGrid::new(req.dims, req.affine, VolumeSamples::F32(&samples))?
+                .with_uniform_padding(req.padding_range);
             extract_from_volume_grid(store, &grid, None, &req.options)
         }
         other => Err(MeshError::Invalid(format!(
@@ -494,7 +503,7 @@ pub fn smooth_decimate_handle(
     } else {
         Vec::new()
     };
-    let handle = store.insert(mesh, bvh, series_id);
+    let handle = store.insert(mesh, bvh, series_id)?;
     Ok((
         SingleMeshReply {
             handle,
@@ -523,6 +532,19 @@ pub fn split_plane_handle(
 
     let positive_topo = split.positive.audit_topology();
     let negative_topo = split.negative.audit_topology();
+    let pos_bad = positive_topo.triangle_count > 0 && !positive_topo.watertight;
+    let neg_bad = negative_topo.triangle_count > 0 && !negative_topo.watertight;
+    if (pos_bad || neg_bad) && mesh_ref.audit_topology().watertight {
+        return Err(MeshError::Failed(format!(
+            "Plane split produced a non-watertight fragment (positive: open={}, non_manifold={}, deg={}; negative: open={}, non_manifold={}, deg={})",
+            positive_topo.open_edges,
+            positive_topo.non_manifold_edges,
+            positive_topo.degenerate_triangles,
+            negative_topo.open_edges,
+            negative_topo.non_manifold_edges,
+            negative_topo.degenerate_triangles,
+        )));
+    }
     let pos_bvh = req.build_bvh.then(|| MeshBvh::build(&split.positive));
     let neg_bvh = req.build_bvh.then(|| MeshBvh::build(&split.negative));
     let payload = if req.include_geometry {
@@ -530,8 +552,12 @@ pub fn split_plane_handle(
     } else {
         Vec::new()
     };
-    let positive_handle = store.insert(split.positive, pos_bvh, series_id.clone());
-    let negative_handle = store.insert(split.negative, neg_bvh, series_id);
+    let handles = store.insert_batch(vec![
+        (split.positive, pos_bvh, series_id.clone()),
+        (split.negative, neg_bvh, series_id),
+    ])?;
+    let positive_handle = handles[0];
+    let negative_handle = handles[1];
     Ok((
         SplitReply {
             positive_handle,
