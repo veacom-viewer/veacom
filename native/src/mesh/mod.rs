@@ -419,6 +419,12 @@ impl<'a> VolumeGrid<'a> {
     /// Validates that a DICOM `SourceSeries` is eligible for 3D surgical mesh reconstruction.
     pub fn validate_source(source: &SourceSeries) -> Result<(), MeshError> {
         let info = &source.info;
+        if info.modality != "CT" || info.value_unit != "HU" {
+            return Err(MeshError::Invalid(
+                "Surgical mesh extraction requires a CT series calibrated in Hounsfield units (HU)"
+                    .into(),
+            ));
+        }
         if !info.can_reconstruct
             || !info.spacing_known
             || !info.orientation_known
@@ -1251,6 +1257,8 @@ mod tests {
         let mut series = SourceSeries {
             info: Series {
                 id: "s-pad".into(),
+                modality: "CT".into(),
+                value_unit: "HU".into(),
                 dimensions: dims,
                 spacing: [1.0, 1.0, 1.0],
                 origin: [0.0, 0.0, 0.0],
@@ -1286,6 +1294,16 @@ mod tests {
         series.info.orientation_known = false;
         assert!(VolumeGrid::from_series_pixels(&pixels, &series).is_err());
         series.info.orientation_known = true;
+
+        for (modality, unit) in [("MR", "a.u."), ("MR", "HU"), ("CT", "HU_MOD")] {
+            let mut source = series.clone();
+            source.info.modality = modality.into();
+            source.info.value_unit = unit.into();
+            assert!(matches!(
+                VolumeGrid::from_series_pixels(&pixels, &source),
+                Err(MeshError::Invalid(message)) if message.contains("Hounsfield")
+            ));
+        }
 
         // Finding 3: reconstructable CT containing only 40 HU soft tissue + padding=2000 -> 0 triangles.
         let grid = VolumeGrid::from_series_pixels(&pixels, &series).unwrap();

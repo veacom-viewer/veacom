@@ -2103,7 +2103,11 @@ fn read_frames_budget(
         "a.u.".into()
     } else if !raw_unit.is_empty() {
         raw_unit
-    } else if modality == "CT" {
+    } else if modality == "CT"
+        && class == dicom_dictionary_std::uids::CT_IMAGE_STORAGE
+        && text(&obj, Tag(0x0018, 0x9361)) != "YES"
+    {
+        // Only conventional CT can omit Rescale Type when the output units are HU (PS3.3 C.8.2).
         "HU".into()
     } else {
         "a.u.".into()
@@ -2279,22 +2283,26 @@ fn read_frames_budget(
                 number(&obj, Tag(0x0028, 0x0100)).unwrap_or(bits as f64) as u32,
             )
         };
-        let value_unit = lut
-            .as_ref()
-            .map(|v| {
-                if v.unit == "OD" {
-                    "mOD".into()
-                } else {
-                    v.unit.clone()
-                }
+        let frame_unit = if let Some(lut) = &lut {
+            Some(if lut.unit == "OD" {
+                "mOD".into()
+            } else {
+                lut.unit.clone()
             })
-            .unwrap_or_else(|| value_unit.clone());
+        } else if modality == "CT" {
+            // Enhanced CT stores the units with the frame's pixel value transform (PS3.3 C.8.15.3.10).
+            frame_value(&obj, index, Tag(0x0028, 0x9145), |v| {
+                nonempty_text(v, Tag(0x0028, 0x1054))
+            })
+        } else {
+            None
+        };
         // Neither HU nor SUV for values whose rescale could not be read; their images make a series of their own (the
         // series key says so, whatever the unit was).
         let value_unit = if rescale_unread {
             "a.u.".into()
         } else {
-            value_unit
+            frame_unit.unwrap_or_else(|| value_unit.clone())
         };
         let lut_suv_compatible = lut.as_ref().is_none_or(|v| v.unit == pet_units);
         let suv_usable = lut_suv_compatible && !rescale_unread;
@@ -5870,6 +5878,39 @@ mod tests {
     }
     fn ds(tag: Tag, value: &str) -> DataElement<InMemDicomObject> {
         DataElement::new(tag, VR::DS, value)
+    }
+    #[test]
+    fn multi_energy_ct_uses_the_rescale_unit_of_each_frame() {
+        let mut obj = metadata_object(3);
+        obj.put_str(
+            Tag(0x0008, 0x0016),
+            VR::UI,
+            dicom_dictionary_std::uids::ENHANCED_CT_IMAGE_STORAGE,
+        );
+        obj.put_str(Tag(0x0008, 0x0060), VR::CS, "CT");
+        obj.put_str(Tag(0x0018, 0x9361), VR::CS, "YES");
+        let groups = [Some("HU"), Some("HU_MOD"), None].map(|unit| {
+            let mut transform = InMemDicomObject::from_element_iter([
+                ds(Tag(0x0028, 0x1052), "0"),
+                ds(Tag(0x0028, 0x1053), "1"),
+            ]);
+            if let Some(unit) = unit {
+                transform.put_str(Tag(0x0028, 0x1054), VR::LO, unit);
+            }
+            InMemDicomObject::from_element_iter([sequence(Tag(0x0028, 0x9145), vec![transform])])
+        });
+        obj.put(sequence(Tag(0x5200, 0x9230), groups.into()));
+        let temp = crate::test_dir::tempdir().unwrap();
+        let path = temp.path().join("multi-energy.dcm");
+        write_metadata(obj, &path);
+        let frames = read_frames(&path).unwrap();
+        assert_eq!(
+            frames
+                .iter()
+                .map(|(_, info, _)| info.value_unit.as_str())
+                .collect::<Vec<_>>(),
+            ["HU", "HU_MOD", "a.u."]
+        );
     }
     #[test]
     fn cine_catalog_keeps_source_order_and_gates_mixed_instances() {
