@@ -504,10 +504,14 @@ export function createWebBridge(): DesktopBridge {
 
   function catalog(result: ImportResult): ImportResult {
     const series = result.series.map(item => ({ ...item, engineGeneration: generation }) as Series);
+    const replaced: string[] = [];
     for (const item of series) {
-      if (openSeries.get(item.id)?.sourceRevision !== item.sourceRevision) forgetWasmCached(item.id);
+      const previous = openSeries.get(item.id);
+      if (previous?.sourceRevision !== item.sourceRevision) forgetWasmCached(item.id);
+      if (previous && previous.catalogRevision !== item.catalogRevision) replaced.push(item.id);
       openSeries.set(item.id, item);
     }
+    meshRegistry.releaseSeries(replaced);
     return { ...result, series };
   }
 

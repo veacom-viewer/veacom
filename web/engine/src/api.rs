@@ -294,7 +294,12 @@ pub fn reset() {
 /// on the module's one allocator, and the listing took longer.
 #[wasm_bindgen(js_name = importPaths)]
 pub fn import_paths(paths: Vec<String>) -> Result<String, JsError> {
-    let imported = session(|session| session.import(&paths));
+    let imported = session(|session| {
+        let result = session.import(&paths)?;
+        // Each committed series has a new revision. Queued worker calls can still name its old mesh handles.
+        MESHES.with_borrow_mut(|meshes| meshes.release_series(&session.last_import));
+        Ok(result)
+    });
     release_files();
     json(imported?)
 }
