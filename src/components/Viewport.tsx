@@ -1460,7 +1460,7 @@ export function Viewport(props: ViewportProps) {
         handles={!projected} mapping={mapping} layout={labelLayouts[index]} selected={selected === annotation.id} />)}
       {!props.hideMeasurements && draft && <AnnotationDrawing annotation={draft} shown={draftShown} mapping={mapping} layout={draftLayout} selected={false} />}
       {deformity.open && <Suspense fallback={null}><PlanDrawing volume={props.volume} view={overlayView} size={dimensions} mapping={mapping} /></Suspense>}
-      {hasSurgical3d && <Suspense fallback={null}><SurgicalMprOverlay series={props.volume.series} view={overlayView} mapping={mapping} viewStore={overlayStore} dimensions={dimensions} /></Suspense>}
+      {!props.hideSurgicalOverlay && !props.hideMeasurements && hasSurgical3d && <Suspense fallback={null}><SurgicalMprOverlay series={props.volume.series} view={overlayView} mapping={mapping} viewStore={overlayStore} dimensions={dimensions} /></Suspense>}
       {/* Overlay text last: laterality and patient identification stay on top of everything else. */}
       {props.showOverlay !== false && <g data-testid="patient-overlay" data-patient-corners fill="#e6e8eb" fontFamily="var(--font-ui)" fontSize={12} stroke="#000" strokeWidth={2.5} paintOrder="stroke" strokeLinejoin="round">
         {topLeft.map((line, index) => <text key={`l${index}`} x={10} y={18 + index * 16} data-identity={line.identity || undefined}><title>{line.text}</title>{line.fitted}</text>)}

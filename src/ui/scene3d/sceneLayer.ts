@@ -27,6 +27,48 @@ export interface ProjectedSceneLabel {
   readonly color?: string;
 }
 
+export interface ScenePointerRay {
+  /** Ray origin in patient-mm coordinates (DICOM LPS). */
+  readonly origin: Vec3;
+  /** Unit ray direction in patient-mm coordinates. */
+  readonly direction: Vec3;
+}
+
+export interface ScenePointerContext {
+  readonly ray: ScenePointerRay;
+  /** Camera position in patient-mm coordinates (shifted by +volumeCenter). */
+  readonly cameraPosition: Vec3;
+  /** Unit camera forward direction (from camera toward scene). */
+  readonly cameraForward: Vec3;
+  /** Perspective vertical field of view in degrees. */
+  readonly fovDeg: number;
+  /** Viewport height in CSS pixels. */
+  readonly viewportHeight: number;
+  /** Optional bone-isosurface ray picker returning the first cortical hit in patient mm. */
+  readonly pickSurface: () => Vec3 | null;
+}
+
+export interface SceneHoverResult {
+  readonly cursor: string | null;
+  /** True when the layer's visual hover highlight changed and requires a 3D redraw even if the cursor string did not change. */
+  readonly redraw?: boolean;
+}
+
+export interface ScenePointerHandler {
+  /** Return true to claim the pointer down + subsequent drag, suppressing VolumeView camera orbit/pick. */
+  onPointerDown?: (ctx: ScenePointerContext, event: PointerEvent) => boolean;
+  /** Invoked imperatively on each pointer move while claimed (must avoid VolumeView React re-renders). */
+  onPointerMove?: (ctx: ScenePointerContext, event: PointerEvent) => boolean;
+  /** Invoked on pointer up to commit the completed gesture. */
+  onPointerUp?: (ctx: ScenePointerContext, event: PointerEvent) => boolean;
+  /** Invoked on pointer cancel to roll back an in-progress gesture without committing. */
+  onPointerCancel?: (ctx: ScenePointerContext, event: PointerEvent) => boolean;
+  /** Invoked on a still left click (pointer down + up without orbit/pan drag) when no handle claimed the press. */
+  onPointerClick?: (ctx: ScenePointerContext, event: PointerEvent) => boolean;
+  /** Optional hover check when no drag is active; returns preferred CSS cursor / redraw flag, or null. */
+  onPointerHover?: (ctx: ScenePointerContext) => SceneHoverResult | string | null;
+}
+
 export interface SceneLayer {
   readonly id: string;
   /** Root Three.js group in patient-mm coordinates (VolumeView shifts by -volumeCenter automatically). */
@@ -39,6 +81,8 @@ export interface SceneLayer {
   onBeforeRender?: (camera: THREE.PerspectiveCamera) => void;
   /** Optional patient-mm label anchors projected to screen pixels with anti-overlap culling. */
   labels?: () => readonly SceneLabelAnchor[];
+  /** Optional pointer interaction handler claimed before VolumeView's orbit/pick controls. */
+  interaction?: ScenePointerHandler;
   /** Release all GPU geometries, materials, and textures owned by this layer. */
   dispose: () => void;
 }
@@ -195,6 +239,13 @@ export class SceneLayerRegistry {
     this.layers.delete(id);
     existing.dispose();
     return true;
+  }
+
+  /** Iterates all currently visible mounted layers in registration order. */
+  visibleLayers(): SceneLayer[] {
+    const out: SceneLayer[] = [];
+    for (const layer of this.layers.values()) if (layer.visible) out.push(layer);
+    return out;
   }
 
   hasVisibleLayers(): boolean {

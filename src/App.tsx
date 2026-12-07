@@ -78,6 +78,7 @@ import { applyPoint, IDENTITY } from './imaging/rigid';
 import { AlignmentSection } from './components/AlignmentSection';
 import { quantityScale, sameRangeWindow, SUV_PRESETS, suvPresetFor, suvWindowText, windowFor } from './imaging/quantity';
 import { SlotViewStore } from './ui/slotViewStore';
+import { isSurfacePickedPoint } from './ui/scene3d/crosshairOrigin';
 
 const FAST_VIEW_KEYS = new Set(['slice', 'windowWidth', 'windowCenter', 'windowMode', 'sharedWindow', 'zoom', 'pan', 'rotation']);
 const WINDOW_ONLY_KEYS = new Set(['windowWidth', 'windowCenter', 'windowMode', 'sharedWindow']);
@@ -2936,6 +2937,12 @@ export default function App() {
     if (seriesItem) updateView(slot.id, { windowMode: 'dicom', ...(!activeImageSeries || !usesSourceFrames(activeImageSeries, slot.view) ? { windowCenter: seriesItem.windowCenter, windowWidth: seriesItem.windowWidth } : {}) });
   };
 
+  const close3d = () => {
+    setShow3d(false);
+    if (pointFrom3d.current && crosshairRef.current === pointFrom3d.current) setCrosshair(null);
+    pointFrom3d.current = null;
+  };
+
   const keydown = useEffectEvent((event: KeyboardEvent) => {
     const target = event.target as HTMLElement;
     const field = target.matches('input, textarea, select, [contenteditable="true"]');
@@ -2950,7 +2957,7 @@ export default function App() {
       if (caliperRef.current && !show3d && !field) { stopCaliper(); return; }
       // 3D closes from its sliders, lists and buttons; in a number or text field Esc stays with the field.
       if (exampleEar) { if (!target.matches('textarea, [contenteditable="true"], input:not([type="range"], [type="checkbox"], [type="radio"], [type="button"])')) setExampleEar(null); return; }
-      if (show3d) { if (!target.matches('textarea, [contenteditable="true"], input:not([type="range"], [type="checkbox"], [type="radio"], [type="button"])')) setShow3d(false); }
+      if (show3d) { if (!target.matches('textarea, [contenteditable="true"], input:not([type="range"], [type="checkbox"], [type="radio"], [type="button"])')) close3d(); }
       else if (field) return;
       else if (target.closest('[data-testid="preop-checklist"]')) setChecklistOpen(false);
       else if (assessmentShown) { if (target.closest('.assessment-overlay')) closeAssessment(); }
@@ -3779,11 +3786,7 @@ export default function App() {
     {showUpdates && <Suspense fallback={null}><UpdateDialog onClose={() => setShowUpdates(false)} /></Suspense>}
     {showFeedback && <Suspense fallback={null}><FeedbackDialog onClose={() => setShowFeedback(false)} onSent={() => say('feedback.sent', 'info', undefined, true)} /></Suspense>}
     {showHelp && <Suspense fallback={null}><HelpDialog onClose={() => setShowHelp(false)} onCheckUpdates={bridgeCan('updates') ? () => { setShowHelp(false); setShowUpdates(true); } : undefined} /></Suspense>}
-    {show3d && activeVolume && activeVolume.sourceFrameIndex === undefined && !activeVolume.series.sourceFramesOnly && <div className="volume-overlay"><Suspense fallback={<div className="centered-loading"><LoaderCircle /> {t('loading.volume3d')}</div>}><VolumeView volume={activeVolume} annotations={activeAnnotations} initialView={activeSlot.view} viewportSize={volumeViewportSize} segmentations={segmentationOverlays} research={settings.research.includes('cochlea') && Boolean(window.veacom?.cochleaModel)} crosshair={activeCrosshair} onCrosshairChange={point => { pointFrom3d.current = point; changeCrosshair(point); }} onClose={() => {
-      setShow3d(false);
-      if (pointFrom3d.current && crosshairRef.current === pointFrom3d.current) setCrosshair(null);
-      pointFrom3d.current = null;
-    }} /></Suspense></div>}
+    {show3d && activeVolume && activeVolume.sourceFrameIndex === undefined && !activeVolume.series.sourceFramesOnly && <div className="volume-overlay"><Suspense fallback={<div className="centered-loading"><LoaderCircle /> {t('loading.volume3d')}</div>}><VolumeView volume={activeVolume} annotations={activeAnnotations} initialView={activeSlot.view} viewportSize={volumeViewportSize} segmentations={segmentationOverlays} research={settings.research.includes('cochlea') && Boolean(window.veacom?.cochleaModel)} crosshair={activeCrosshair} crosshairFromSurface={isSurfacePickedPoint(crosshair)} onCrosshairChange={point => { pointFrom3d.current = point; changeCrosshair(point); }} onClose={close3d} /></Suspense></div>}
     {exampleEar && <div className="volume-overlay whole"><Suspense fallback={<div className="centered-loading"><LoaderCircle /> {t('anatomy.loading')}</div>}>
       <ExampleEarView name={exampleEar} onClose={() => setExampleEar(null)} /></Suspense></div>}
   </div>;

@@ -386,9 +386,10 @@ describe('synthetic 3D lower-limb CT phantom & Step 0 surgical benchmarks', () =
     assert.equal(colTopo.degenerateTriangles, 1, 'Collinear zero-area face must increment degenerateTriangles');
     assert.equal(colTopo.watertight, false, 'Mesh with collinear zero-area face must fail watertight check');
 
-    // Run full Step 0 benchmark suite on roi-right and verify all implemented budgets pass.
+    // Run full benchmark suite on roi-right (all accuracy, topology, SE(3), MPR, Ortho 3D, GPU disposal, and 60 fps
+    // drag gates remain strictly 1.0x; pre-Rust JS baseline timings get 2.5x headroom under parallel V8 coverage).
     const report = await runSurgical3dBenchmarks({ preset: 'roi-right', jsBaselineMultiplier: 2.5 });
     assert.equal(report.passed, true, `Step 0 benchmarks failed: ${JSON.stringify(report.results.filter(r => r.status === 'FAIL'))}`);
-    assert.ok(report.summary.pass >= 6);
+    assert.ok(report.summary.pass >= 11);
   });
 });

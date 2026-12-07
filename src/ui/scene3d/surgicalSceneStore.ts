@@ -76,6 +76,7 @@ export function useSurgicalPrimitives(scopeKey: string): readonly SurgicalPrimit
   );
 }
 
+/** Boolean presence selector so Viewport avoids re-rendering on 60 fps surgical primitive updates. */
 export function useHasSurgicalPrimitives(scopeKey: string): boolean {
   return useSyncExternalStore(
     listener => surgicalScene.subscribe(listener),

@@ -55,7 +55,8 @@
       "viewport-cell", "viewport-close", "viewport-grid", "viewport-maximize", "voi-clear", "voi-confirm", "voi-key", "voi-outline",
       "voi-plane", "voi-reconstruct", "voi-remove-key", "voi-roi", "voi-shape", "voi-slice-input", "voi-slice-preview", "voi-slice-slider",
       "voi-use-roi", "volume-3d-canvas", "volume-burr-diameter", "volume-clear-selection", "volume-close", "volume-crop", "volume-crop-around-point", "volume-crop-bound",
-      "volume-crop-reset", "volume-export-stl", "volume-fine", "volume-linked-marker", "volume-mode-burr", "volume-mode-pick", "volume-mode-rotate", "volume-removed",
+      "volume-crop-reset", "volume-export-stl", "volume-fine", "volume-linked-marker", "volume-mode-burr", "volume-mode-pick", "volume-mode-rotate", "volume-ortho3d", "volume-removed",
+      "ortho3d-clear-landmark", "ortho3d-close", "ortho3d-copy", "ortho3d-dim-bone", "ortho3d-focus", "ortho3d-landmark", "ortho3d-live-readout", "ortho3d-panel", "ortho3d-place-crosshair", "ortho3d-reset", "ortho3d-side", "ortho3d-sphere-clear", "ortho3d-sphere-fit", "ortho3d-sphere-toggle", "ortho3d-undo", "ortho3d-values", "ortho3d-workflow",
       "volume-restore", "volume-segment-legend", "volume-select", "volume-threshold", "volume-threshold-bone", "volume-threshold-soft", "volume-undo", "volume-view",
       "volume-view-front", "volume-view-side", "volume-view-top", "volume-visible-region", "welcome", "welcome-open-archive", "welcome-open-files", "welcome-open-folder",
       "wheel-scroll", "wheel-zoom", "window-level-input", "window-width-input"
