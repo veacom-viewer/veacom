@@ -6,8 +6,9 @@ import {
   type Ortho3dLandmarks,
 } from '../src/imaging/surgical/ortho3d';
 import {
-  allowsSurface3dPlacement, applyOrtho3dDragCommit, applyOrtho3dPoint, applyOrtho3dUndo, assessOrtho3dSphere,
-  createInitialOrtho3dDrafts, reconcileDraftForWorkflow,
+  allowsSurface3dPlacement, applyOrtho3dClearSphere, applyOrtho3dDragCommit, applyOrtho3dPoint, applyOrtho3dUndo,
+  assessOrtho3dSphere, createInitialOrtho3dDrafts, isSurfacePickedPoint, markSurfacePickedPoint,
+  reconcileDraftForWorkflow,
 } from '../src/ui/scene3d/ortho3dDraft';
 import {
   applyRigid3, dist3, projectOntoPlane, quatFromAxisAngle, quatRotateVec3, rigid3AboutPivot, sub3, unit3,
@@ -194,6 +195,39 @@ describe('Stage 1 Ortho 3D CT alignment engine', () => {
     const slopeRot90 = computeOrtho3dMeasurements('R', kneeAllRot90).metrics.posteriorTibialSlope?.value;
     assert.ok(slopeRot90 !== undefined && Math.abs(slopeBase - slopeRot90) < 1e-9);
 
+    // Regression (R3 #2): ankle/plafond landmarks MUST NOT define or alter knee posterior tibial slope.
+    const kneeWithPlafondOnly: Ortho3dLandmarks = {
+      tibialKnee: [0, 0, 0],
+      ankleCentre: [0, 0, -360],
+      plateauAnterior: [0, -15, 0],
+      plateauPosterior: [0, 15, -5],
+      plafondMedial: [18, 0, -360],
+      plafondLateral: [-18, 0, -360],
+    };
+    const plafondOnlyRes = computeOrtho3dMeasurements('R', kneeWithPlafondOnly);
+    assert.equal(plafondOnlyRes.metrics.posteriorTibialSlope, undefined,
+      'Without a proximal tibial ML reference, distal plafond MUST NOT synthesize posterior tibial slope');
+    assert.ok(plafondOnlyRes.metrics.LDTA && Math.abs(plafondOnlyRes.metrics.LDTA.value - 90) < 1e-9,
+      'Distal tibial LDTA still computes cleanly from tibialKnee + ankleCentre + plafond endpoints');
+
+    // With a proximal tibial reference present, rotating only ankle plafond by 25° changes slope by 0°.
+    const rotAnkle25 = rigid3AboutPivot([0, 0, -360], [0, 0, 1], 25, [0, 0, 0]);
+    const kneeWithBothRefs: Ortho3dLandmarks = {
+      ...kneeWithTibRef,
+      plafondMedial: [18, 0, -360],
+      plafondLateral: [-18, 0, -360],
+    };
+    const kneeRotatedAnkle: Ortho3dLandmarks = {
+      ...kneeWithBothRefs,
+      plafondMedial: applyRigid3(rotAnkle25, kneeWithBothRefs.plafondMedial as Vec3),
+      plafondLateral: applyRigid3(rotAnkle25, kneeWithBothRefs.plafondLateral as Vec3),
+    };
+    const slopeBeforeAnkleRot = computeOrtho3dMeasurements('R', kneeWithBothRefs).metrics.posteriorTibialSlope?.value;
+    const slopeAfterAnkleRot = computeOrtho3dMeasurements('R', kneeRotatedAnkle).metrics.posteriorTibialSlope?.value;
+    assert.ok(slopeBeforeAnkleRot !== undefined && slopeAfterAnkleRot !== undefined);
+    assert.ok(Math.abs(slopeBeforeAnkleRot - slopeAfterAnkleRot) < 1e-12,
+      'Rotating ankle plafond MUST NOT change posterior tibial slope');
+
     // Regression (#5): raising one posterior condylar pick by 5 mm MUST NOT change CT-axial TT-TG.
     const levelPcl = computeOrtho3dMeasurements('R', {
       posteriorCondyleMedial: [0, 28, 0],
@@ -303,6 +337,78 @@ describe('Stage 1 Ortho 3D CT alignment engine', () => {
     assert.equal(allowsSurface3dPlacement(armedSurface), true);
     const placedTg = applyOrtho3dPoint(armedSurface, 'all', [-125, -24, 18], 'surface-3d');
     assert.equal(placedTg.accepted, true);
+
+    // Regression (R3 #1): 3D surface-picked point provenance sticks to the Vec3 reference across remounts,
+    // while fresh 2D MPR crosshair clicks remain unmarked.
+    const surfacePt: Vec3 = [15.5, -0.5, 15.5];
+    markSurfacePickedPoint(surfacePt);
+    assert.equal(isSurfacePickedPoint(surfacePt), true);
+    assert.equal(isSurfacePickedPoint([15.5, -0.5, 15.5]), false);
+    assert.equal(isSurfacePickedPoint(null), false);
+
+    // Regression (R3 #4): a 5th sphere sample making a fitted sphere underconstrained invalidates the old
+    // sphere-derived hipCentre from measurements and copied summary, while preserving a manual hipCentre.
+    let refitDraft = createInitialOrtho3dDrafts('all').R;
+    refitDraft = { ...refitDraft, armed: 'kneeCentre' };
+    const placedKnee = applyOrtho3dPoint(refitDraft, 'all', [0, 0, 0], 'crosshair-2d');
+    assert.equal(placedKnee.accepted, true);
+    if (!placedKnee.accepted) return;
+    refitDraft = { ...placedKnee.draft, sphereMode: true };
+    const sphereCenter: Vec3 = [0, 0, 400];
+    const sphereR = 20;
+    for (const d of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, 0, 1]] as const) {
+      const step = applyOrtho3dPoint(
+        refitDraft, 'all',
+        [sphereCenter[0] + d[0] * sphereR, sphereCenter[1] + d[1] * sphereR, sphereCenter[2] + d[2] * sphereR],
+        'surface-3d',
+      );
+      assert.equal(step.accepted, true);
+      if (step.accepted) refitDraft = step.draft;
+    }
+    assert.equal(refitDraft.hipFromSphere, true);
+    assert.ok(refitDraft.landmarks.hipCentre && dist3(refitDraft.landmarks.hipCentre, sphereCenter) < 1e-9);
+    assert.ok(Math.abs((computeOrtho3dMeasurements('R', refitDraft.landmarks).lengths.femurMm ?? 0) - 400) < 1e-6);
+
+    // Add a 5th distant sample making the 5-point cloud ill-conditioned (sigmaMin / sigmaMax < 0.10) -> underconstrained.
+    const badFifth = applyOrtho3dPoint(refitDraft, 'all', [250, 0, 400], 'surface-3d');
+    assert.equal(badFifth.accepted, true);
+    if (!badFifth.accepted) return;
+    assert.equal(badFifth.sphereUnderconstrained, true);
+    assert.equal(badFifth.draft.hipFromSphere, false);
+    assert.equal(badFifth.draft.landmarks.hipCentre, undefined,
+      'Rejected sphere refit must clear the superseded sphere-derived hipCentre');
+    assert.equal(computeOrtho3dMeasurements('R', badFifth.draft.landmarks).lengths.femurMm, null,
+      'Superseded sphere centre must not remain in measurements or femur length');
+
+    // Undo restores the valid 4-point sphere fit and hipCentre cleanly; Clear pts also removes sphere-derived hipCentre.
+    const restored4 = applyOrtho3dUndo(badFifth.draft, 'all');
+    assert.equal(restored4.hipFromSphere, true);
+    assert.ok(restored4.landmarks.hipCentre && dist3(restored4.landmarks.hipCentre, sphereCenter) < 1e-9);
+    const clearedSphere = applyOrtho3dClearSphere(restored4);
+    assert.equal(clearedSphere.sphereSamples.length, 0);
+    assert.equal(clearedSphere.landmarks.hipCentre, undefined);
+    const undoneClearSphere = applyOrtho3dUndo(clearedSphere, 'all');
+    assert.equal(undoneClearSphere.sphereSamples.length, 4);
+    assert.equal(undoneClearSphere.hipFromSphere, true);
+    assert.ok(undoneClearSphere.landmarks.hipCentre && dist3(undoneClearSphere.landmarks.hipCentre, sphereCenter) < 1e-9);
+
+    // Separately placed manual hipCentre MUST be preserved through underconstrained sphere samples and Clear pts.
+    let manualDraft = createInitialOrtho3dDrafts('all').R;
+    const manualHip = applyOrtho3dPoint(manualDraft, 'all', [0, 0, 400], 'crosshair-2d');
+    assert.equal(manualHip.accepted, true);
+    if (!manualHip.accepted) return;
+    manualDraft = { ...manualHip.draft, sphereMode: true };
+    assert.equal(manualDraft.hipFromSphere, false);
+    for (const pt of shallowPts) {
+      const step = applyOrtho3dPoint(manualDraft, 'all', pt, 'surface-3d');
+      assert.equal(step.accepted, true);
+      if (step.accepted) manualDraft = step.draft;
+    }
+    assert.deepEqual(manualDraft.landmarks.hipCentre, [0, 0, 400],
+      'Underconstrained sphere samples must preserve a separately placed manual hipCentre');
+    const clearedManualSphere = applyOrtho3dClearSphere(manualDraft);
+    assert.deepEqual(clearedManualSphere.landmarks.hipCentre, [0, 0, 400],
+      'Clearing sphere samples must preserve a separately placed manual hipCentre');
   });
 
   it('fits the 3D femoral head sphere accurately and rejects degenerate inputs', () => {

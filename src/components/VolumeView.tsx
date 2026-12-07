@@ -26,6 +26,7 @@ import { axisView, innerEarDrawing, innerEarLayer, type InnerEarSceneLayer } fro
 import {
   SceneLayerRegistry, sameProjectedLabels, type ProjectedSceneLabel, type SceneLayer, type ScenePointerContext,
 } from '../ui/scene3d/sceneLayer';
+import { isSurfacePickedPoint, markSurfacePickedPoint } from '../ui/scene3d/crosshairOrigin';
 import { ease } from '../ui/cameraView';
 
 const Ortho3dPanel = lazy(() => import('./Ortho3dPanel'));
@@ -480,17 +481,16 @@ function VoiEditor({ volume, initialView, annotations, disabled, onApply }: {
 /** The burr's pointer: a ring with an empty middle, so the spot being cut is not covered. */
 const BURR_CURSOR = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="7" fill="none" stroke="#000" stroke-width="3.5" stroke-opacity=".7"/><circle cx="12" cy="12" r="7" fill="none" stroke="#fff" stroke-width="1.5"/></svg>')}") 12 12, crosshair`;
 
-export default function VolumeView({ volume, crosshair, onCrosshairChange, onClose, annotations = [], initialView, viewportSize, segmentations, research = false }: VolumeViewProps) {
+export default function VolumeView({ volume, crosshair, crosshairFromSurface = false, onCrosshairChange, onClose, annotations = [], initialView, viewportSize, segmentations, research = false }: VolumeViewProps) {
   const { locale, t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const sessionRef = useRef<SurgerySession | null>(null);
   // The 2D chrome becomes inert while this view is open, so focus moves here (and back to the 3D button on close).
   const exportRef = useRef<AbortController | null>(null);
-  const [surfaceCrosshair, setSurfaceCrosshair] = useState<Vec3 | null>(null);
   const readCrosshair = useEffectEvent(() => crosshair);
   const pickPoint = useEffectEvent((point: Vec3) => {
-    setSurfaceCrosshair(point);
+    markSurfacePickedPoint(point);
     onCrosshairChange(point);
   });
   const [mode, setMode] = useState<InteractionMode>('orbit');
@@ -547,7 +547,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
     setRendererName(null); setDisplayLevel(null);
     setError(null); setStatus(''); setDepth(null); setUndoCount(0); setRemovedCount(0); setExporting(false); setSelectionLabel('');
     setMode('orbit'); setFine(false); setDiameter(2); setMarker({ x: 0, y: 0, visible: false, outsideCrop: false });
-    setInnerEar({ phase: 'idle' }); setSceneLabels([]); setBoneShown(true); setGlass(false); setOrtho3dOpen(false); setSurfaceCrosshair(null); setSceneReady(false);
+    setInnerEar({ phase: 'idle' }); setSceneLabels([]); setBoneShown(true); setGlass(false); setOrtho3dOpen(false); setSceneReady(false);
     function initializeScene(canvas: HTMLCanvasElement, host: HTMLDivElement) {
       const selectedCrop = fullCrop(volume);
       setCrop(selectedCrop);
@@ -1257,10 +1257,11 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
   const toggleOrtho3d = () => {
     setOrtho3d(!ortho3dOpen);
   };
-  const orthoCrosshairSource = crosshair && crosshair === surfaceCrosshair ? 'surface-3d' : 'crosshair-2d';
+  const orthoCrosshairSource = crosshair && (crosshairFromSurface || isSurfacePickedPoint(crosshair))
+    ? 'surface-3d'
+    : 'crosshair-2d';
   const handleOrthoCrosshairChange = (point: Vec3, fromSurface = false) => {
-    setSurfaceCrosshair(fromSurface ? point : null);
-    onCrosshairChange(point);
+    onCrosshairChange(fromSurface ? markSurfacePickedPoint([point[0], point[1], point[2]]) : point);
   };
   const changeBone = (shown: boolean) => { setBoneShown(shown); sessionRef.current?.updateLayer(INNER_EAR_LAYER_ID, { boneOpacity: shown ? EAR_BONE : 0 }); };
   const changeGlass = (next: boolean) => {

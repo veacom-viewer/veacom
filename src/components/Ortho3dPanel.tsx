@@ -13,9 +13,10 @@ import {
   type Ortho3dSide, type Ortho3dWorkflow,
 } from '../imaging/surgical/ortho3d';
 import {
-  applyOrtho3dClearLandmark, applyOrtho3dDragCommit, applyOrtho3dPoint, applyOrtho3dReset, applyOrtho3dUndo,
-  assessOrtho3dSphere, createInitialOrtho3dDrafts, landmarkSpecOf, nextUnplacedLandmark, reconcileDraftForWorkflow,
-  workflowSupportsSphere, type Ortho3dDrafts, type Ortho3dPlaceSource, type Ortho3dSideDraft,
+  applyOrtho3dClearLandmark, applyOrtho3dClearSphere, applyOrtho3dDragCommit, applyOrtho3dPoint, applyOrtho3dReset,
+  applyOrtho3dUndo, assessOrtho3dSphere, createInitialOrtho3dDrafts, isSurfacePickedPoint, landmarkSpecOf,
+  nextUnplacedLandmark, reconcileDraftForWorkflow, workflowSupportsSphere,
+  type Ortho3dDrafts, type Ortho3dPlaceSource, type Ortho3dSideDraft,
 } from '../ui/scene3d/ortho3dDraft';
 import { ORTHO3D_LAYER_ID, Ortho3dSceneLayer } from '../ui/scene3d/ortho3dScene';
 import { surgicalSceneKey } from '../ui/scene3d/surgicalSceneStore';
@@ -104,6 +105,11 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
   const visibleSpecs = landmarksForWorkflow(workflow);
   const visibleMetrics = WORKFLOW_METRICS[workflow];
 
+  const abortActiveDrag = () => {
+    layerRef.current?.abortDrag();
+    if (liveReadoutRef.current) liveReadoutRef.current.textContent = '';
+  };
+
   const updateCurrentDraft = (updater: (prev: Ortho3dSideDraft) => Ortho3dSideDraft) => {
     setDrafts(prev => ({ ...prev, [side]: updater(prev[side]) }));
   };
@@ -118,6 +124,7 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
       }
       return false;
     }
+    abortActiveDrag();
     setStatusMessage(outcome.sphereUnderconstrained ? t('ortho3d.sphereUnderconstrained') : '');
     setDrafts(prev => ({ ...prev, [side]: outcome.draft }));
     onCrosshairChange(point, source === 'surface-3d');
@@ -186,8 +193,7 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
 
   const switchSide = (nextSide: Ortho3dSide) => {
     if (nextSide === side) return;
-    layerRef.current?.cancelDrag();
-    if (liveReadoutRef.current) liveReadoutRef.current.textContent = '';
+    abortActiveDrag();
     setStatusMessage('');
     setDrafts(prev => {
       const reconciled = reconcileDraftForWorkflow(prev[nextSide], workflow);
@@ -197,6 +203,7 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
   };
 
   const switchWorkflow = (next: Ortho3dWorkflow) => {
+    abortActiveDrag();
     setWorkflow(next);
     setStatusMessage('');
     updateCurrentDraft(prev => ({
@@ -207,7 +214,14 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
   };
 
   const clearLandmark = (key: Ortho3dLandmarkKey) => {
+    abortActiveDrag();
     updateCurrentDraft(prev => applyOrtho3dClearLandmark(prev, key));
+  };
+
+  const clearSphere = () => {
+    abortActiveDrag();
+    setStatusMessage('');
+    updateCurrentDraft(prev => applyOrtho3dClearSphere(prev));
   };
 
   const focusLandmark = (key: Ortho3dLandmarkKey) => {
@@ -219,11 +233,13 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
   };
 
   const undo = () => {
+    abortActiveDrag();
     setStatusMessage('');
     updateCurrentDraft(prev => applyOrtho3dUndo(prev, workflow));
   };
 
   const resetAll = () => {
+    abortActiveDrag();
     setStatusMessage('');
     updateCurrentDraft(prev => applyOrtho3dReset(prev, workflow));
   };
@@ -351,7 +367,13 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
       <div className="ortho3d-row">
         <h3>{t('ortho3d.landmarksCount', { placed: placedCount, total: visibleSpecs.length })}</h3>
         <button type="button" className="secondary-button compact" data-action="ortho3d-place-crosshair"
-          disabled={!crosshair || (!armed && !sphereMode)} onClick={() => { if (crosshair) placePoint(crosshair, crosshairSource); }}>
+          disabled={!crosshair || (!armed && !sphereMode)} onClick={() => {
+            if (!crosshair) return;
+            const effectiveSource: Ortho3dPlaceSource = crosshairSource === 'surface-3d' || isSurfacePickedPoint(crosshair)
+              ? 'surface-3d'
+              : 'crosshair-2d';
+            placePoint(crosshair, effectiveSource);
+          }}>
           {t('ortho3d.useCrosshair')}
         </button>
       </div>
@@ -367,13 +389,7 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
             {t('ortho3d.fitHipSphere')}
           </button>
           {sphereSamples.length > 0 && <button type="button" className="ortho3d-link" data-action="ortho3d-sphere-clear"
-            onClick={() => updateCurrentDraft(prev => ({
-              ...prev,
-              sphereSamples: [],
-              history: [...prev.history.slice(-39), {
-                landmarks: prev.landmarks, armed: prev.armed, sphereMode: prev.sphereMode, sphereSamples: prev.sphereSamples,
-              }],
-            }))}>
+            onClick={clearSphere}>
             {t('ortho3d.clearSphere')}
           </button>}
         </div>

@@ -8,7 +8,7 @@ import {
   type Ortho3dLandmarks, type Ortho3dMeasurements, type Ortho3dSide, type SphereFitResult,
 } from '../../imaging/surgical/ortho3d';
 import type { SurgicalPrimitive3D } from '../../imaging/surgical/mprSlice';
-import { add3, projectOntoPlane, quatFromAxisAngle, quatRotateVec3, scale3, unit3 } from '../../imaging/surgical/se3';
+import { add3, dist3, projectOntoPlane, quatFromAxisAngle, quatRotateVec3, scale3, unit3 } from '../../imaging/surgical/se3';
 import { GizmoController, type GizmoDragEvent, type PointGizmoSpec } from '../gizmos3d';
 import { disposeObject3D, type SceneLabelAnchor, type SceneLayer, type ScenePointerContext } from './sceneLayer';
 import { surgicalScene } from './surgicalSceneStore';
@@ -218,6 +218,7 @@ export class Ortho3dSceneLayer {
   private measurements: Ortho3dMeasurements;
   private cachedLabels: SceneLabelAnchor[] = [];
   private dragSide: Ortho3dSide | null = null;
+  private dragLandmark: Ortho3dLandmarkKey | null = null;
   private dragInitialLandmarks: Ortho3dLandmarks | null = null;
   private disposed = false;
 
@@ -240,7 +241,7 @@ export class Ortho3dSceneLayer {
 
     this.gizmos = new GizmoController({
       id: `${ORTHO3D_LAYER_ID}-gizmos`,
-      onDragStart: () => this.handleGizmoStart(),
+      onDragStart: id => this.handleGizmoStart(id as Ortho3dLandmarkKey),
       onDragLive: event => this.handleGizmoLive(event),
       onCommit: event => this.handleGizmoCommit(event),
       onCancel: () => this.handleGizmoCancel(),
@@ -281,8 +282,20 @@ export class Ortho3dSceneLayer {
     return this.gizmos.cancelDrag();
   }
 
-  private handleGizmoStart(): void {
+  /**
+   * Silently discards an active drag when a programmatic draft edit (Reset, Clear, Undo, or side switch)
+   * supersedes it so subsequent pointerup/pointercancel events cannot commit or roll back stale landmarks.
+   */
+  abortDrag(): boolean {
+    this.dragSide = null;
+    this.dragLandmark = null;
+    this.dragInitialLandmarks = null;
+    return this.gizmos.cancelDrag({ silent: true });
+  }
+
+  private handleGizmoStart(landmark: Ortho3dLandmarkKey): void {
     this.dragSide = this.side;
+    this.dragLandmark = landmark;
     this.dragInitialLandmarks = { ...this.landmarks };
   }
 
@@ -306,6 +319,7 @@ export class Ortho3dSceneLayer {
     const key = event.id as Ortho3dLandmarkKey;
     const commitSide = this.dragSide ?? this.side;
     this.dragSide = null;
+    this.dragLandmark = null;
     this.dragInitialLandmarks = null;
     this.callbacks.onLandmarkCommit?.(key, event.position, commitSide);
   }
@@ -314,6 +328,7 @@ export class Ortho3dSceneLayer {
     const initial = this.dragInitialLandmarks;
     const cancelSide = this.dragSide ?? this.side;
     this.dragSide = null;
+    this.dragLandmark = null;
     this.dragInitialLandmarks = null;
     if (initial) {
       this.landmarks = initial;
@@ -341,8 +356,14 @@ export class Ortho3dSceneLayer {
     sphereSamples: readonly Vec3[];
   }): Ortho3dMeasurements {
     if (this.disposed) return this.measurements;
-    if (this.gizmos.isDragging && state.side !== this.side) {
-      this.gizmos.cancelDrag();
+    if (this.gizmos.isDragging) {
+      const dragged = this.dragLandmark;
+      const initialPos = dragged ? this.dragInitialLandmarks?.[dragged] : undefined;
+      const nextPos = dragged ? state.landmarks[dragged] : undefined;
+      const sameDraggedLandmark = Boolean(initialPos && nextPos && dist3(initialPos, nextPos) <= 1e-6);
+      if (state.side !== this.side || !sameDraggedLandmark) {
+        this.abortDrag();
+      }
     }
     this.side = state.side;
     this.landmarks = state.landmarks;

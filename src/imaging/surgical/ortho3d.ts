@@ -353,9 +353,10 @@ export function computeOrtho3dMeasurements(side: Ortho3dSide, lm: Ortho3dLandmar
   const limbMechUp = lm.hipCentre && ankleCentre ? unit3(sub3(lm.hipCentre, ankleCentre)) : null;
 
   // Mechanical anatomical frames MUST come from that bone's own anatomical medial-lateral landmarks (never CT-table
-  // axes, and never a femoral reference for the tibial frame) so tibial slope is strictly independent of femur rotation.
+  // axes, and never a femoral or distal-ankle reference for the proximal tibial frame) so tibial slope is strictly
+  // independent of both femur rotation and ankle/plafond torsion.
   const femLatHint = pclVec ?? femCondyleVec;
-  const tibLatHint = proxTibPostVec ?? plateauCorVec ?? plafondCorVec;
+  const tibLatHint = proxTibPostVec ?? plateauCorVec;
   const limbLatHint = pclVec ?? femCondyleVec ?? plateauCorVec ?? proxTibPostVec;
 
   const femFrame = femMechUp && femLatHint && lm.kneeCentre
@@ -364,6 +365,10 @@ export function computeOrtho3dMeasurements(side: Ortho3dSide, lm: Ortho3dLandmar
   const tibFrame = tibMechUp && tibLatHint && tibialKnee
     ? frameFromAxes(tibialKnee, tibMechUp, tibLatHint, side)
     : null;
+  // Distal tibial coronal frame (for LDTA only) falls back to plafondCorVec when proximal tibial ML landmarks are absent.
+  const distalTibFrame = tibFrame ?? (tibMechUp && plafondCorVec && ankleCentre
+    ? frameFromAxes(ankleCentre, tibMechUp, plafondCorVec, side)
+    : null);
   const limbFrame = limbMechUp && limbLatHint && (lm.kneeCentre ?? tibialKnee)
     ? frameFromAxes((lm.kneeCentre ?? tibialKnee) as Vec3, limbMechUp, limbLatHint, side)
     : null;
@@ -495,10 +500,10 @@ export function computeOrtho3dMeasurements(side: Ortho3dSide, lm: Ortho3dLandmar
   }
 
   // 7. 3D Coronal LDTA: lateral angle between tibial mechanical axis (distal -> proximal) and distal tibial
-  // plafond (medial -> lateral) projected into the tibial coronal plane.
-  if (tibFrame && lm.plafondMedial && lm.plafondLateral) {
-    const plafLat = projectOntoPlane(sub3(lm.plafondLateral, lm.plafondMedial), tibFrame.posterior);
-    const angle = angleBetween3(tibFrame.superior, plafLat);
+  // plafond (medial -> lateral) projected into the distal tibial coronal plane.
+  if (distalTibFrame && lm.plafondMedial && lm.plafondLateral) {
+    const plafLat = projectOntoPlane(sub3(lm.plafondLateral, lm.plafondMedial), distalTibFrame.posterior);
+    const angle = angleBetween3(distalTibFrame.superior, plafLat);
     if (angle !== null) metrics.LDTA = metricResult('LDTA', angle, 'mechanical');
   }
 

@@ -326,6 +326,8 @@ export interface ViewportProps {
 }
 export interface VolumeViewProps {
   volume: Volume; crosshair: Vec3 | null;
+  /** True when the current crosshair originated from a 3D surface pick (survives aligned-frame remapping). */
+  crosshairFromSurface?: boolean;
   annotations?: Annotation[];
   initialView?: ViewState;
   viewportSize?: [number, number];

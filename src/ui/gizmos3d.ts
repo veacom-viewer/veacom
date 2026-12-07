@@ -473,6 +473,11 @@ export class GizmoController {
   setSpecs(specs: readonly GizmoSpec[]): void {
     if (this.disposed) return;
     const nextIds = new Set(specs.map(s => s.id));
+    if (this.drag && !nextIds.has(this.drag.id)) {
+      // Silently drop an active drag if its handle was removed so pointerup/pointercancel cannot resurrect it.
+      this.drag = null;
+      this.hovered = null;
+    }
     for (const [id, node] of this.nodes) {
       if (!nextIds.has(id)) {
         this.group.remove(node.group);
@@ -731,15 +736,20 @@ export class GizmoController {
     return true;
   }
 
-  /** Aborts any active drag, restoring the handle to its pre-drag position without firing onCommit. */
-  cancelDrag(): boolean {
+  /**
+   * Aborts any active drag without firing onCommit. When `silent` is true (e.g. a programmatic Reset/Clear/Undo
+   * supersedes the drag), clears drag state without restoring pre-drag geometry or invoking onCancel.
+   */
+  cancelDrag(options?: { silent?: boolean }): boolean {
     const drag = this.drag;
     if (!drag) return false;
     this.drag = null;
     this.hovered = null;
-    const node = this.nodes.get(drag.id);
-    if (node) this.syncNode(node, drag.initialSpec);
-    this.options.onCancel?.(drag.id);
+    if (!options?.silent) {
+      const node = this.nodes.get(drag.id);
+      if (node) this.syncNode(node, drag.initialSpec);
+      this.options.onCancel?.(drag.id);
+    }
     return true;
   }
 

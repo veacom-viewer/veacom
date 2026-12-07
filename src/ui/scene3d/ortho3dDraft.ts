@@ -7,12 +7,14 @@ import {
   type Ortho3dLandmarkKey, type Ortho3dLandmarks, type Ortho3dLandmarkSpec, type Ortho3dSide, type Ortho3dWorkflow,
   type SphereFitResult,
 } from '../../imaging/surgical/ortho3d';
+export { isSurfacePickedPoint, markSurfacePickedPoint } from './crosshairOrigin';
 
 export interface Ortho3dSnapshot {
   readonly landmarks: Ortho3dLandmarks;
   readonly armed: Ortho3dLandmarkKey | null;
   readonly sphereMode: boolean;
   readonly sphereSamples: readonly Vec3[];
+  readonly hipFromSphere: boolean;
 }
 
 export interface Ortho3dSideDraft {
@@ -20,6 +22,8 @@ export interface Ortho3dSideDraft {
   readonly armed: Ortho3dLandmarkKey | null;
   readonly sphereMode: boolean;
   readonly sphereSamples: readonly Vec3[];
+  /** True when `landmarks.hipCentre` came from the current sphere fit rather than manual placement. */
+  readonly hipFromSphere: boolean;
   readonly history: readonly Ortho3dSnapshot[];
 }
 
@@ -81,6 +85,7 @@ export function createEmptySideDraft(workflow: Ortho3dWorkflow = 'all'): Ortho3d
     armed: nextUnplacedLandmark(workflow, {}),
     sphereMode: false,
     sphereSamples: [],
+    hipFromSphere: false,
     history: [],
   };
 }
@@ -100,6 +105,7 @@ function pushSnapshot(draft: Ortho3dSideDraft): readonly Ortho3dSnapshot[] {
       armed: draft.armed,
       sphereMode: draft.sphereMode,
       sphereSamples: draft.sphereSamples,
+      hipFromSphere: draft.hipFromSphere,
     },
   ];
 }
@@ -131,9 +137,18 @@ export function applyOrtho3dPoint(
   if (draft.sphereMode) {
     const nextSamples = [...draft.sphereSamples, point];
     const assessed = assessOrtho3dSphere(nextSamples);
-    const nextLandmarks = assessed.status === 'fitted'
-      ? { ...draft.landmarks, hipCentre: assessed.fit.center }
-      : draft.landmarks;
+    let nextLandmarks = draft.landmarks;
+    let nextHipFromSphere = draft.hipFromSphere;
+    if (assessed.status === 'fitted') {
+      nextLandmarks = { ...draft.landmarks, hipCentre: assessed.fit.center };
+      nextHipFromSphere = true;
+    } else if (draft.hipFromSphere) {
+      // Invalidate a sphere-derived hipCentre when refitting fails, while preserving any separately placed manual centre.
+      const copy: Ortho3dLandmarks = { ...draft.landmarks };
+      delete copy.hipCentre;
+      nextLandmarks = copy;
+      nextHipFromSphere = false;
+    }
     return {
       accepted: true,
       sphereUnderconstrained: assessed.status === 'underconstrained',
@@ -141,6 +156,7 @@ export function applyOrtho3dPoint(
         ...draft,
         landmarks: nextLandmarks,
         sphereSamples: nextSamples,
+        hipFromSphere: nextHipFromSphere,
         history: pushSnapshot(draft),
       },
     };
@@ -161,6 +177,7 @@ export function applyOrtho3dPoint(
       armed: nextUnplacedLandmark(workflow, nextLandmarks, draft.armed),
       sphereMode: clearSphere ? false : draft.sphereMode,
       sphereSamples: clearSphere ? [] : draft.sphereSamples,
+      hipFromSphere: clearSphere ? false : draft.hipFromSphere,
       history: pushSnapshot(draft),
     },
   };
@@ -178,6 +195,7 @@ export function applyOrtho3dDragCommit(
     landmarks: { ...draft.landmarks, [key]: position },
     sphereMode: clearSphere ? false : draft.sphereMode,
     sphereSamples: clearSphere ? [] : draft.sphereSamples,
+    hipFromSphere: clearSphere ? false : draft.hipFromSphere,
     history: pushSnapshot(draft),
   };
 }
@@ -193,6 +211,25 @@ export function applyOrtho3dClearLandmark(draft: Ortho3dSideDraft, key: Ortho3dL
     armed: key,
     sphereMode: clearSphere ? false : draft.sphereMode,
     sphereSamples: clearSphere ? [] : draft.sphereSamples,
+    hipFromSphere: clearSphere ? false : draft.hipFromSphere,
+    history: pushSnapshot(draft),
+  };
+}
+
+/** Clears sphere-fit samples; removes a sphere-derived hipCentre while preserving any separately placed manual centre. */
+export function applyOrtho3dClearSphere(draft: Ortho3dSideDraft): Ortho3dSideDraft {
+  if (!draft.sphereSamples.length) return draft;
+  let nextLandmarks = draft.landmarks;
+  if (draft.hipFromSphere && draft.landmarks.hipCentre) {
+    const copy: Ortho3dLandmarks = { ...draft.landmarks };
+    delete copy.hipCentre;
+    nextLandmarks = copy;
+  }
+  return {
+    ...draft,
+    landmarks: nextLandmarks,
+    sphereSamples: [],
+    hipFromSphere: false,
     history: pushSnapshot(draft),
   };
 }
@@ -205,6 +242,7 @@ export function applyOrtho3dUndo(draft: Ortho3dSideDraft, workflow: Ortho3dWorkf
     armed: prev.armed,
     sphereMode: prev.sphereMode,
     sphereSamples: [...prev.sphereSamples],
+    hipFromSphere: prev.hipFromSphere,
     history: draft.history.slice(0, -1),
   }, workflow);
 }
@@ -216,6 +254,7 @@ export function applyOrtho3dReset(draft: Ortho3dSideDraft, workflow: Ortho3dWork
     armed: nextUnplacedLandmark(workflow, {}),
     sphereMode: false,
     sphereSamples: [],
+    hipFromSphere: false,
     history: pushSnapshot(draft),
   };
 }

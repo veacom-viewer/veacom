@@ -285,6 +285,47 @@ describe('Reusable 3D gizmo kit (gizmos3d)', () => {
     orthoLayer.gizmos.handlePointerUp(makeCtx(cam, [ttStart[0] - 8, ttStart[1], ttStart[2]]), fakePointerEvent(0, 9, 'pointerup'));
     assert.equal(commitCount, commitBeforeCancel, 'Switching sides mid-drag must cancel and never commit into the other limb');
     assert.equal(orthoLayer.gizmos.isDragging, false);
+    assert.equal(surgicalScene.getPrimitives(scopeKey).length, 0, 'Empty Left limb after side switch must keep 2D MPR empty');
+
+    // Regression (R3 #3): Reset / Clear / Undo on the SAME limb mid-drag MUST abort the drag silently so
+    // neither pointerup (commit) nor pointercancel (rollback) restores the deleted landmark or MPR overlay!
+    const hipStart = lmR.hipCentre as Vec3;
+    const hipCam: Vec3 = [hipStart[0], hipStart[1] - 260, hipStart[2]];
+    orthoLayer.sync({ side: 'R', landmarks: { hipCentre: hipStart }, selectedLandmark: 'hipCentre', sphereFit: null, sphereSamples: [] });
+    assert.equal(surgicalScene.getPrimitives(scopeKey).length, 1);
+    assert.equal(orthoLayer.gizmos.handlePointerDown(makeCtx(hipCam, hipStart), fakePointerEvent(0, 11, 'pointerdown')), true);
+    orthoLayer.gizmos.handlePointerMove(makeCtx(hipCam, [hipStart[0] + 15, hipStart[1], hipStart[2]]), fakePointerEvent(0, 11, 'pointermove'));
+    // Reset same limb while pointer is still held down.
+    orthoLayer.sync({ side: 'R', landmarks: {}, selectedLandmark: 'hipCentre', sphereFit: null, sphereSamples: [] });
+    assert.equal(orthoLayer.gizmos.isDragging, false, 'Resetting the dragged limb must abort the active drag');
+    assert.equal(surgicalScene.getPrimitives(scopeKey).length, 0, 'Resetting must clear the 2D MPR overlay immediately');
+    // Releasing pointer after reset must NOT resurrect the landmark via onCommit.
+    assert.equal(orthoLayer.gizmos.handlePointerUp(makeCtx(hipCam, [hipStart[0] + 15, hipStart[1], hipStart[2]]), fakePointerEvent(0, 11, 'pointerup')), false);
+    assert.equal(commitCount, commitBeforeCancel, 'pointerup after Reset mid-drag must NEVER commit');
+    assert.equal(surgicalScene.getPrimitives(scopeKey).length, 0);
+
+    // Repeat with pointercancel after Reset/Clear mid-drag: must NOT roll back pre-drag hipCentre onto MPR!
+    orthoLayer.sync({ side: 'R', landmarks: { hipCentre: hipStart }, selectedLandmark: 'hipCentre', sphereFit: null, sphereSamples: [] });
+    const cancelBeforeReset = cancelCount;
+    assert.equal(orthoLayer.gizmos.handlePointerDown(makeCtx(hipCam, hipStart), fakePointerEvent(0, 12, 'pointerdown')), true);
+    orthoLayer.gizmos.handlePointerMove(makeCtx(hipCam, [hipStart[0] + 12, hipStart[1], hipStart[2]]), fakePointerEvent(0, 12, 'pointermove'));
+    orthoLayer.abortDrag();
+    orthoLayer.sync({ side: 'R', landmarks: {}, selectedLandmark: 'hipCentre', sphereFit: null, sphereSamples: [] });
+    assert.equal(orthoLayer.gizmos.handlePointerCancel(makeCtx(hipCam, [hipStart[0] + 12, hipStart[1], hipStart[2]]), fakePointerEvent(0, 12, 'pointercancel')), false);
+    assert.equal(cancelCount, cancelBeforeReset, 'Silent abort during Reset must not fire rollback onCancel');
+    assert.equal(surgicalScene.getPrimitives(scopeKey).length, 0, 'pointercancel after Reset mid-drag must NOT restore deleted MPR point');
+
+    // Undo moving the dragged landmark back to an earlier position mid-drag also aborts cleanly.
+    const earlierHip: Vec3 = [hipStart[0] - 10, hipStart[1], hipStart[2]];
+    orthoLayer.sync({ side: 'R', landmarks: { hipCentre: hipStart }, selectedLandmark: 'hipCentre', sphereFit: null, sphereSamples: [] });
+    assert.equal(orthoLayer.gizmos.handlePointerDown(makeCtx(hipCam, hipStart), fakePointerEvent(0, 13, 'pointerdown')), true);
+    orthoLayer.gizmos.handlePointerMove(makeCtx(hipCam, [hipStart[0] + 20, hipStart[1], hipStart[2]]), fakePointerEvent(0, 13, 'pointermove'));
+    orthoLayer.sync({ side: 'R', landmarks: { hipCentre: earlierHip }, selectedLandmark: 'hipCentre', sphereFit: null, sphereSamples: [] });
+    assert.equal(orthoLayer.gizmos.isDragging, false, 'Undoing dragged landmark position must abort the active drag');
+    assert.equal(orthoLayer.gizmos.handlePointerUp(makeCtx(hipCam, [hipStart[0] + 20, hipStart[1], hipStart[2]]), fakePointerEvent(0, 13, 'pointerup')), false);
+    assert.equal(commitCount, commitBeforeCancel);
+    const undonePrim = surgicalScene.getPrimitives(scopeKey).find(p => p.id === 'ortho3d-pt-hipCentre');
+    assert.ok(undonePrim && undonePrim.kind === 'point' && dist3(undonePrim.point, earlierHip) < 1e-6);
 
     // Dispose and verify surgicalScene cleaned up completely.
     registry.removeLayer(ORTHO3D_LAYER_ID);
