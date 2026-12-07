@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import syncFs, { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { describe, it } from 'node:test';
 import { lowerLimbPhantom, HU } from '../tools/fixtures/make-lowerlimb-ct.mjs';
-import { auditFemurCanalSurface, auditSurfaceTopology, buildDiaphysisField } from '../tools/bench-surgical-3d.mjs';
+import { auditFemurCanalSurface, auditSurfaceTopology, buildDiaphysisField, runSurgical3dBenchmarks } from '../tools/bench-surgical-3d.mjs';
 import {
   decodeFramedPipeReply, decodeMeshBundle, decodeVmsh, parseExtractReply, parseSmoothDecimateReply, parseSplitReply,
   SurgicalMeshHandleRegistry, VMSH_MAGIC, VMSH_VERSION,
@@ -457,5 +457,28 @@ describe('Step 3 Rust/WASM surgical 3D mesh codec and Desktop/Web bridge', () =>
     assert.ok(Math.abs(nativeRes.split.meta.negative.signedVolumeMm3 - wSplit.meta.negative.signedVolumeMm3) < EPS);
     assert.equal(nativeRes.stl.byteLength, wStl.byteLength);
     assert.ok(nativeRes.stl.every((byte, i) => byte === wStl[i]), 'Native and WASM STL outputs must be byte-identical');
+  });
+
+  it('reports unmeasured full-volume and 120k-triangle workloads as pending', async (t) => {
+    const example = path.resolve('native', 'target', 'release', 'examples', process.platform === 'win32' ? 'bench_surgical_512.exe' : 'bench_surgical_512');
+    const actualExists = syncFs.existsSync;
+    const mockExists = t.mock.method(syncFs, 'existsSync', (file: Parameters<typeof existsSync>[0]) => file !== example && actualExists(file));
+    syncBuiltinESMExports();
+    try {
+      const report = await runSurgical3dBenchmarks({ preset: 'fast' });
+      const unmeasured = [
+        '120k-triangle QEM, BVH, split, SDF and STL',
+        '512x512x910 CT native extraction',
+        '512x512x910 CT incremental native RSS and release',
+      ];
+      for (const name of unmeasured) {
+        const row = report.results.find(result => result.name === name);
+        assert.equal(row?.status, 'PENDING', name);
+        assert.equal(row.measured, null, name);
+      }
+    } finally {
+      mockExists.mock.restore();
+      syncBuiltinESMExports();
+    }
   });
 });
