@@ -390,7 +390,10 @@ function buildLeg(side) {
   const trocSeg = makeSegment(neckBase, greaterTrochanter);
   const subTrocSeg = makeSegment(neckBase, canalTop);
   const tibSeg = makeSegment(tibCanalTop, tibCanalBot);
-  const tubercleSeg = makeSegment(tibialTubercle, add(tibialKnee, scale(tibiaDistalDir, 42)));
+  // Connect the tibial tubercle to the anterior cortical wall of the proximal tibia (never plugging the inner marrow canal).
+  const tubercleShaftRef = add(tibialKnee, scale(tibiaDistalDir, 42));
+  const tubercleWallAnchor = [tubercleShaftRef[0], tubercleShaftRef[1] - (tibiaInnerR + 3.0), tubercleShaftRef[2]];
+  const tubercleSeg = makeSegment(tibialTubercle, tubercleWallAnchor);
   const ankleSeg = makeSegment(tibCanalBot, ankleCentre);
   const condyleCentre = add(kneeCentre, [0, -2, 24]);
   const plateauBoxCentre = add(tibialKnee, scale(plateauNormal, -20));
@@ -458,7 +461,9 @@ function buildLeg(side) {
       if (Math.abs(px) <= plateauHalfSpan && Math.abs(py) <= 22 && Math.abs(pz) <= 20) {
         return Math.abs(px) > plateauHalfSpan - 3 || Math.abs(py) > 19 || Math.abs(pz) > 17 ? HU.cortex : HU.trabecular;
       }
-      if (dSq3(x, y, z, tibialTubercle) <= 72.25 || segDistSq(x, y, z, tubercleSeg) <= 64) return HU.cortex;
+      if (dSq3(x, y, z, tibialTubercle) <= 72.25 || segDistSq(x, y, z, tubercleSeg) <= 56.25) {
+        return segDistSq(x, y, z, tibSeg) < tibiaInnerRSq ? HU.marrow : HU.cortex;
+      }
       if (dSq3(x, y, z, proximalTibialPostMedial) <= 100 || dSq3(x, y, z, proximalTibialPostLateral) <= 100) return HU.cortex;
     }
 

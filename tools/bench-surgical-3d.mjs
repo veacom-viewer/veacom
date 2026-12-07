@@ -34,6 +34,18 @@ export function auditSurfaceTopology(positions, indices) {
     const ax = positions[3 * a], ay = positions[3 * a + 1], az = positions[3 * a + 2];
     const bx = positions[3 * b], by = positions[3 * b + 1], bz = positions[3 * b + 2];
     const cx = positions[3 * c], cy = positions[3 * c + 1], cz = positions[3 * c + 2];
+    const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+    const e2x = cx - ax, e2y = cy - ay, e2z = cz - az;
+    const e3x = cx - bx, e3y = cy - by, e3z = cz - bz;
+    const l1 = e1x * e1x + e1y * e1y + e1z * e1z;
+    const l2 = e2x * e2x + e2y * e2y + e2z * e2z;
+    const l3 = e3x * e3x + e3y * e3y + e3z * e3z;
+    const nx = e1y * e2z - e1z * e2y;
+    const ny = e1z * e2x - e1x * e2z;
+    const nz = e1x * e2y - e1y * e2x;
+    const areaSq4 = nx * nx + ny * ny + nz * nz;
+    const maxEdgeProdSq = Math.max(l1 * l2, l1 * l3, l2 * l3);
+    if (l1 <= 1e-24 || l2 <= 1e-24 || l3 <= 1e-24 || areaSq4 <= 1e-20 * maxEdgeProdSq) degenerateTriangles++;
     signedVolume6 += ax * (by * cz - bz * cy) - ay * (bx * cz - bz * cx) + az * (bx * cy - by * cx);
     const edges = [[a, b], [b, c], [c, a]];
     for (const [u, v] of edges) {
@@ -231,7 +243,17 @@ export function auditFemurCanalSurface(positions, leg, zMin = 105, zMax = 305, i
   const outerVerts = [];
   const innerVerts = [];
   const vertexCount = positions.length / 3;
+  // When indices are supplied, audit only vertices actually referenced by a triangle (ignore unused buffer entries).
+  let usedVerts = null;
+  if (indices && indices.length >= 3) {
+    usedVerts = new Uint8Array(vertexCount);
+    for (let t = 0; t < indices.length; t++) {
+      const vi = indices[t];
+      if (vi < vertexCount) usedVerts[vi] = 1;
+    }
+  }
   for (let i = 0; i < vertexCount; i++) {
+    if (usedVerts && !usedVerts[i]) continue;
     const x = positions[3 * i], y = positions[3 * i + 1], z = positions[3 * i + 2];
     if (z < zMin - 4 || z > zMax + 4) continue;
     const sdf = leg.analyticalFemurCanalSdf([x, y, z]);

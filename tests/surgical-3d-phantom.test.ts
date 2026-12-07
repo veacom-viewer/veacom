@@ -222,15 +222,27 @@ describe('synthetic 3D lower-limb CT phantom & Step 0 surgical benchmarks', () =
         assert.ok(zBone !== null && Math.abs(zBone - pt[2]) <= sz, `${side} voxel plafond surface within 1 voxel of manifest`);
       }
 
-      // Regression check (#11): 6-connected 1 mm bone flood-fill at >= 200 HU connects tibialTubercle to proximal tibial shaft!
+      // Regression check (#11 & R3 #7): 6-connected 1 mm bone flood-fill at >= 200 HU connects tibialTubercle
+      // to the proximal tibial anterior cortex, while the 12 mm tibial marrow lumen stays open (30 HU) at 42-340 mm!
       const tt = lm.tibialTubercle;
-      const shaftPt = add(lm.tibialKnee, scale(unit(sub(lm.ankleCentre, lm.tibialKnee)), 42));
-      const minX = Math.floor(Math.min(tt[0], shaftPt[0])) - 12;
-      const maxX = Math.ceil(Math.max(tt[0], shaftPt[0])) + 12;
-      const minY = Math.floor(Math.min(tt[1], shaftPt[1])) - 12;
-      const maxY = Math.ceil(Math.max(tt[1], shaftPt[1])) + 12;
-      const minZ = Math.floor(Math.min(tt[2], shaftPt[2])) - 12;
-      const maxZ = Math.ceil(Math.max(tt[2], shaftPt[2])) + 12;
+      const tibDir = unit(sub(lm.ankleCentre, lm.tibialKnee));
+      const shaftCenter42 = add(lm.tibialKnee, scale(tibDir, 42));
+      const shaftCortexPt: Vec3 = [shaftCenter42[0], shaftCenter42[1] - 9, shaftCenter42[2]];
+      for (let dMm = 42; dMm <= 340; dMm += dMm <= 54 ? 1 : 2) {
+        const lumenPt = add(lm.tibialKnee, scale(tibDir, dMm));
+        assert.equal(phantom.material(lumenPt), HU.marrow, `${side} tibial marrow canal plugged at ${dMm} mm below knee`);
+        if (dMm <= 52) {
+          // Check anterior margin of the 12 mm diameter lumen (r = 4.5 mm < 6 mm) right behind the tibial tubercle.
+          const antLumenPt: Vec3 = [lumenPt[0], lumenPt[1] - 4.5, lumenPt[2]];
+          assert.equal(phantom.material(antLumenPt), HU.marrow, `${side} anterior tibial marrow lumen encroached at ${dMm} mm`);
+        }
+      }
+      const minX = Math.floor(Math.min(tt[0], shaftCortexPt[0])) - 12;
+      const maxX = Math.ceil(Math.max(tt[0], shaftCortexPt[0])) + 12;
+      const minY = Math.floor(Math.min(tt[1], shaftCortexPt[1])) - 12;
+      const maxY = Math.ceil(Math.max(tt[1], shaftCortexPt[1])) + 12;
+      const minZ = Math.floor(Math.min(tt[2], shaftCortexPt[2])) - 12;
+      const maxZ = Math.ceil(Math.max(tt[2], shaftCortexPt[2])) + 12;
       const gx = maxX - minX + 1, gy = maxY - minY + 1, gz = maxZ - minZ + 1;
       const bone = new Uint8Array(gx * gy * gz);
       const idxOf = (ix: number, iy: number, iz: number) => (iz * gy + iy) * gx + ix;
@@ -242,9 +254,9 @@ describe('synthetic 3D lower-limb CT phantom & Step 0 surgical benchmarks', () =
         }
       }
       const startIdx = idxOf(Math.round(tt[0]) - minX, Math.round(tt[1]) - minY, Math.round(tt[2]) - minZ);
-      const targetIdx = idxOf(Math.round(shaftPt[0]) - minX, Math.round(shaftPt[1]) - minY, Math.round(shaftPt[2]) - minZ);
+      const targetIdx = idxOf(Math.round(shaftCortexPt[0]) - minX, Math.round(shaftCortexPt[1]) - minY, Math.round(shaftCortexPt[2]) - minZ);
       assert.equal(bone[startIdx], 1, `${side} tibialTubercle must be bone (>= 200 HU)`);
-      assert.equal(bone[targetIdx], 1, `${side} proximal tibial shaft must be bone (>= 200 HU)`);
+      assert.equal(bone[targetIdx], 1, `${side} proximal tibial cortex must be bone (>= 200 HU)`);
       const visited = new Uint8Array(bone.length);
       const queue: number[] = [startIdx];
       visited[startIdx] = 1;
@@ -311,21 +323,45 @@ describe('synthetic 3D lower-limb CT phantom & Step 0 surgical benchmarks', () =
     assert.ok(truncAudit.periosteum.reverseP99Mm > 20, `Truncated shaft must fail reverse Hausdorff, got ${truncAudit.periosteum.reverseP99Mm} mm`);
     assert.ok(truncAudit.endosteum.reverseP99Mm > 20, `Truncated canal must fail reverse Hausdorff, got ${truncAudit.endosteum.reverseP99Mm} mm`);
 
-    // Regression check (#10b): adding a spurious floating cylinder inside the shaft ROI MUST fail isolated ROI Hausdorff.
-    const extraVerts = new Float32Array(surf.positions.length + 1200 * 3);
+    // Regression check (#10b & R3 #5): unreferenced positions MUST be ignored on indexed meshes, while an indexed
+    // spurious floating cylinder inside the shaft ROI MUST fail isolated ROI Hausdorff.
+    const cylSegs = 24;
+    const cylRings = 50;
+    const extraVertCount = cylSegs * cylRings;
+    const extraVerts = new Float32Array(surf.positions.length + extraVertCount * 3);
     extraVerts.set(surf.positions);
     const baseV = surf.positions.length / 3;
-    for (let k = 0; k < 1200; k++) {
-      const a = (k % 24) / 24 * Math.PI * 2;
-      const z = 150 + Math.floor(k / 24) * 2;
-      extraVerts[(baseV + k) * 3] = -90 + Math.cos(a) * 6;
-      extraVerts[(baseV + k) * 3 + 1] = 35 + Math.sin(a) * 6;
-      extraVerts[(baseV + k) * 3 + 2] = z;
+    for (let r = 0; r < cylRings; r++) {
+      const z = 150 + r * 2;
+      for (let s = 0; s < cylSegs; s++) {
+        const a = (s / cylSegs) * Math.PI * 2;
+        const vi = baseV + r * cylSegs + s;
+        extraVerts[vi * 3] = -90 + Math.cos(a) * 6;
+        extraVerts[vi * 3 + 1] = 35 + Math.sin(a) * 6;
+        extraVerts[vi * 3 + 2] = z;
+      }
     }
-    const extraAudit = auditFemurCanalSurface(extraVerts, roi.legs.R, 105, 305, surf.indices);
-    assert.ok(extraAudit.periosteum.p99Mm > 5, `Spurious extra bone in ROI must fail Hausdorff p99, got ${extraAudit.periosteum.p99Mm} mm`);
+    const unusedAudit = auditFemurCanalSurface(extraVerts, roi.legs.R, 105, 305, surf.indices);
+    assert.equal(unusedAudit.periosteum.p99Mm, canal.periosteum.p99Mm, 'Unused unreferenced positions must not change indexed audit');
 
-    // Regression check (#12): appending a degenerate face [1,1,1] to a closed tetrahedron MUST fail watertight & count defects.
+    const cylTris: number[] = [];
+    for (let r = 0; r < cylRings - 1; r++) {
+      for (let s = 0; s < cylSegs; s++) {
+        const sNext = (s + 1) % cylSegs;
+        const v00 = baseV + r * cylSegs + s;
+        const v01 = baseV + r * cylSegs + sNext;
+        const v10 = baseV + (r + 1) * cylSegs + s;
+        const v11 = baseV + (r + 1) * cylSegs + sNext;
+        cylTris.push(v00, v01, v11, v00, v11, v10);
+      }
+    }
+    const extraIndices = new Uint32Array(surf.indices.length + cylTris.length);
+    extraIndices.set(surf.indices);
+    extraIndices.set(cylTris, surf.indices.length);
+    const extraAudit = auditFemurCanalSurface(extraVerts, roi.legs.R, 105, 305, extraIndices);
+    assert.ok(extraAudit.periosteum.p99Mm > 5, `Spurious indexed extra bone in ROI must fail Hausdorff p99, got ${extraAudit.periosteum.p99Mm} mm`);
+
+    // Regression check (#12 & R3 #6): both repeated-index faces [1,1,1] AND zero-area collinear faces MUST fail topology!
     const tetPos = new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10]);
     const tetClean = new Uint32Array([0, 2, 1, 0, 1, 3, 1, 2, 3, 2, 0, 3]);
     assert.equal(auditSurfaceTopology(tetPos, tetClean).watertight, true);
@@ -333,6 +369,22 @@ describe('synthetic 3D lower-limb CT phantom & Step 0 surgical benchmarks', () =
     const degenTopo = auditSurfaceTopology(tetPos, tetDegen);
     assert.equal(degenTopo.degenerateTriangles, 1);
     assert.equal(degenTopo.watertight, false);
+
+    // Closed, manifold, positive-volume tetrahedron with midpoint vertex 4 at [5,0,0] on edge (0,1)
+    // and zero-area collinear face [0,4,1] closing the gap between split bottom face and unsplit front face:
+    const colPos = new Float32Array([0, 0, 0, 10, 0, 0, 0, 10, 0, 0, 0, 10, 5, 0, 0]);
+    const colIndices = new Uint32Array([
+      0, 2, 4, 4, 2, 1, // bottom face split at midpoint 4
+      0, 4, 1,          // zero-area collinear face using 3 distinct vertex indices
+      0, 1, 3,          // unsplit front face sharing opposite directed edge 0->1
+      1, 2, 3, 2, 0, 3, // remaining two faces
+    ]);
+    const colTopo = auditSurfaceTopology(colPos, colIndices);
+    assert.equal(colTopo.openEdges, 0, 'Closed collinear-face tetrahedron should have zero open edges');
+    assert.equal(colTopo.nonManifoldEdges, 0, 'Closed collinear-face tetrahedron should be edge-manifold');
+    assert.ok(colTopo.signedVolumeMm3 > 0, 'Closed collinear-face tetrahedron should have positive volume');
+    assert.equal(colTopo.degenerateTriangles, 1, 'Collinear zero-area face must increment degenerateTriangles');
+    assert.equal(colTopo.watertight, false, 'Mesh with collinear zero-area face must fail watertight check');
 
     // Run full Step 0 benchmark suite on roi-right and verify all implemented budgets pass.
     const report = await runSurgical3dBenchmarks({ preset: 'roi-right', jsBaselineMultiplier: 2.5 });
