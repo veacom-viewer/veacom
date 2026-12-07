@@ -571,17 +571,14 @@ fn import_series(
                 early.series.push(info);
                 sources.insert(id, source);
             }
-            drop((sources, early));
-            let mut cache = core.cache.lock().unwrap();
-            for id in &grown {
-                cache.remove(id);
-            }
+            drop(early);
+            discard_series_caches(core, &grown);
         };
         let earlier = core.disc_copies.lock().unwrap().clone();
         let imported = ingest::import_session(&request.paths, Some(&hand_over), revision, &earlier);
         let result = finish_import(core, imported);
         // Commit or retract early series while the work holds its turn, even if main cancelled the request.
-        let added = {
+        let mut added = {
             let mut early = core.early.lock().unwrap();
             early.series.clear();
             early.request_id.clear();
@@ -601,9 +598,11 @@ fn import_series(
                 })
                 .unwrap_or_default();
             let mut sources = core.sources.write().unwrap();
-            for id in added.iter().filter(|id| !kept.contains(id.as_str())) {
+            added.retain(|id| !kept.contains(id.as_str()));
+            for id in &added {
                 sources.remove(id);
             }
+            discard_series_caches(core, &added);
         }
         result
     })
@@ -652,12 +651,17 @@ fn finish_import(
         if !catalog::fits(&sources, &catalog_bytes, &imported.sources, &costs) {
             return Err(ApiError(422, catalog::full_note()));
         }
-        let mut cache = core.cache.lock().unwrap();
+        let mut replaced = Vec::new();
         for s in imported.sources {
-            cache.remove(&s.info.id);
+            let revision = s.info.catalog_revision;
             catalog_bytes.insert(s.info.id.clone(), costs[&s.info.id]);
-            sources.insert(s.info.id.clone(), s);
+            if let Some(old) = sources.insert(s.info.id.clone(), s)
+                && old.info.catalog_revision != revision
+            {
+                replaced.push(old.info.id.clone());
+            }
         }
+        discard_series_caches(core, &replaced);
     }
     core.archives.lock().unwrap().extend(imported.archives);
     core.disc_copies.lock().unwrap().extend(imported.discs);
@@ -774,36 +778,35 @@ fn remove_series(core: &App, cancelled: &AtomicBool, request: RemoveRequest) -> 
     let remaining = {
         let mut sources = core.sources.write().unwrap();
         let mut catalog = core.catalog_bytes.lock().unwrap();
-        let mut cache = core.cache.lock().unwrap();
         for id in &request.ids {
             if sources.remove(id).is_some() {
                 removed += 1;
             }
             catalog.remove(id);
-            cache.remove(id);
+        }
+        discard_series_caches(core, &request.ids);
+        if sources.is_empty() {
+            core.meshes.lock().unwrap().clear();
         }
         sources.len()
     };
-    {
-        let mut meshes = core.meshes.lock().unwrap();
-        meshes.release_series(&request.ids);
-        if remaining == 0 {
-            meshes.clear();
-        }
-    }
     if remaining == 0 {
         core.archives.lock().unwrap().clear();
         core.disc_copies.lock().unwrap().clear();
     }
     Ok(json!({"removed": removed, "remaining": remaining}))
 }
-/// A cached volume and the catalog entry it was decoded from, read together under the catalog's lock, which an import
-/// or a removal holds while it drops the cached volume of a series it replaces.
-fn cached(core: &App, id: &str) -> ApiResult<Option<(Arc<PixelBuffer>, Arc<SourceSeries>)>> {
-    let sources = core.sources.read().unwrap();
-    let series = sources.get(id).cloned().ok_or_else(not_found)?;
-    let volume = core.cache.lock().unwrap().get(id);
-    Ok(volume.map(|volume| (volume, series)))
+/// Called under the catalogue write lock so pixels and derived handles expire with their source.
+fn discard_series_caches(core: &App, ids: &[String]) {
+    if ids.is_empty() {
+        return;
+    }
+    let mut cache = core.cache.lock().unwrap();
+    for id in ids {
+        cache.remove(id);
+    }
+    drop(cache);
+    core.meshes.lock().unwrap().release_series(ids);
 }
 fn load_volume(
     core: &App,
@@ -811,18 +814,34 @@ fn load_volume(
     warming: bool,
     cancelled: &AtomicBool,
 ) -> ApiResult<(Arc<PixelBuffer>, Arc<SourceSeries>)> {
-    if let Some(hit) = cached(core, id)? {
-        return Ok(hit);
+    load_volume_if(core, id, warming, cancelled, |_| Ok(()))
+}
+
+fn load_volume_if(
+    core: &App,
+    id: &str,
+    warming: bool,
+    cancelled: &AtomicBool,
+    validate: impl Fn(&SourceSeries) -> ApiResult<()>,
+) -> ApiResult<(Arc<PixelBuffer>, Arc<SourceSeries>)> {
+    // Replacement and removal hold the catalogue write lock until the old pixels are evicted.
+    let cached = || -> ApiResult<_> {
+        let sources = core.sources.read().unwrap();
+        let series = sources.get(id).cloned().ok_or_else(not_found)?;
+        validate(&series)?;
+        let volume = core.cache.lock().unwrap().get(id);
+        Ok((volume, series))
+    };
+    if let (Some(volume), series) = cached()? {
+        return Ok((volume, series));
     }
     let turn = core.jobs.turn(cancelled)?;
     progress::check()?;
-    if let Some(hit) = cached(core, id)? {
-        return Ok(hit);
+    // An import can replace the source while we wait. Validate the current source before decoding it.
+    let (volume, series) = cached()?;
+    if let Some(volume) = volume {
+        return Ok((volume, series));
     }
-    // The series as the catalog holds it now. Imports and removals need this turn to change the catalog, so it stays
-    // this series until its volume is stored. Read before waiting for the turn, it could be a series an import has
-    // replaced meanwhile, whose pixels were then cached under the new one.
-    let series = source(core, id)?;
     progress::begin("decode", series.frames.len());
     let decoded = turn.job(|| decode::decode_volume(&series));
     let volume = Arc::new(decoded?);
@@ -1117,6 +1136,8 @@ struct SeriesMeshExtractRequest {
     series_id: String,
     #[serde(default)]
     source_revision: Option<u64>,
+    #[serde(default)]
+    catalog_revision: Option<u64>,
     #[serde(flatten)]
     options: veacom_core::mesh::service::MeshExtractOptions,
 }
@@ -1126,15 +1147,18 @@ fn mesh_extract_series(
     cancelled: &AtomicBool,
     request: SeriesMeshExtractRequest,
 ) -> ApiResult<Reply> {
-    let (pixels, series) = load_volume(core, &request.series_id, false, cancelled)?;
-    if let Some(expected_rev) = request.source_revision
-        && series.info.source_revision != expected_rev
-    {
-        return Err(ApiError(409, "Source series changed".into()));
-    }
+    let (pixels, series) = load_volume_if(core, &request.series_id, false, cancelled, |series| {
+        check_revision(series, request.catalog_revision)?;
+        if let Some(expected_rev) = request.source_revision
+            && series.info.source_revision != expected_rev
+        {
+            return Err(ApiError(409, "Source series changed".into()));
+        }
+        veacom_core::mesh::VolumeGrid::validate_source(series).map_err(mesh_err)
+    })?;
     let grid =
         veacom_core::mesh::VolumeGrid::from_series_pixels(&pixels, &series).map_err(mesh_err)?;
-    let mut store = core.meshes.lock().unwrap();
+    let mut store = mesh_store_for_source(core, &series)?;
     let (meta, payload) = veacom_core::mesh::service::extract_from_volume_grid(
         &mut store,
         &grid,
@@ -1143,6 +1167,18 @@ fn mesh_extract_series(
     )
     .map_err(mesh_err)?;
     framed_mesh_reply(&meta, payload)
+}
+
+// Acquire the store under the catalogue lock so a replacement cannot publish between the revision
+// check and extraction. A replacement or removal then waits to discard all resulting handles.
+fn mesh_store_for_source<'a>(
+    core: &'a App,
+    series: &SourceSeries,
+) -> ApiResult<std::sync::MutexGuard<'a, veacom_core::mesh::SurgicalMeshStore>> {
+    let sources = core.sources.read().unwrap();
+    let current = sources.get(&series.info.id).ok_or_else(not_found)?;
+    check_revision(current, Some(series.info.catalog_revision))?;
+    Ok(core.meshes.lock().unwrap())
 }
 
 fn mesh_extract_raw(
@@ -2856,6 +2892,93 @@ mod protocol_tests {
         );
     }
 
+    fn decode_framed(body: &[u8]) -> (Value, &[u8]) {
+        let meta_len = u32::from_le_bytes(body[..4].try_into().unwrap()) as usize;
+        let meta = serde_json::from_slice(&body[4..4 + meta_len]).unwrap();
+        (meta, &body[4 + meta_len..])
+    }
+
+    #[test]
+    fn replacing_a_series_expires_extracted_and_derived_mesh_handles() {
+        use dicom_core::{Tag, VR};
+        let _turn = job_tests_progress();
+        let temp = crate::test_dir::tempdir().unwrap();
+        let ct_stack = |uid: &str, first: u16, count: u16| {
+            (0..count)
+                .map(|z| {
+                    let value = first + z;
+                    let path = super::job_tests::slice(temp.path(), &format!("{value}.dcm"), value);
+                    let mut obj = dicom_object::open_file(&path).unwrap();
+                    let ct = "1.2.840.10008.5.1.4.1.1.2";
+                    obj.put_str(Tag(0x0008, 0x0016), VR::UI, ct);
+                    obj.meta_mut().media_storage_sop_class_uid = ct.into();
+                    obj.put_str(Tag(0x0008, 0x0060), VR::CS, "CT");
+                    obj.put_str(Tag(0x0020, 0x000e), VR::UI, uid);
+                    obj.put_str(Tag(0x0020, 0x0032), VR::DS, format!("0\\0\\{z}"));
+                    obj.write_to_file(&path).unwrap();
+                    path
+                })
+                .collect::<Vec<_>>()
+        };
+        let paths = ct_stack("2.25.2", 100, 4);
+        let mut engine = Engine::start();
+        let import = |engine: &mut Engine, paths: &[String]| {
+            let (status, result) = engine.json(json!({"op":"import","body":{"paths":paths}}));
+            assert_eq!(status, 200, "{result}");
+            result["series"][0].clone()
+        };
+        let series = import(&mut engine, &paths[..3]);
+        let id = series["id"].as_str().unwrap();
+        let extract = |series: &Value| {
+            json!({"op":"meshExtract","body":{
+                "seriesId":series["id"], "catalogRevision":series["catalogRevision"], "thresholdHu":50, "includeGeometry":false
+            }})
+        };
+        let framed = |engine: &mut Engine, request: Value| {
+            let (head, body) = engine.call(request);
+            assert_eq!(head["status"], 200, "{}", String::from_utf8_lossy(&body));
+            decode_framed(&body).0
+        };
+        let unrelated = import(&mut engine, &ct_stack("2.25.4", 200, 3));
+        let kept = framed(&mut engine, extract(&unrelated))["periosteumHandle"].clone();
+        let first_source = source(&engine.core, id).ok().unwrap();
+        let mesh = framed(&mut engine, extract(&series));
+        let outer = &mesh["periosteumHandle"];
+        let smooth = framed(
+            &mut engine,
+            json!({"op":"meshSmoothDecimate","body":{
+                "handle": outer, "includeGeometry":false
+            }}),
+        );
+        let replacement = import(&mut engine, &paths);
+        assert_eq!(replacement["id"], id);
+        assert_ne!(series["catalogRevision"], replacement["catalogRevision"]);
+        // A decode that captured the previous source before the import also fails at publication.
+        assert_eq!(
+            mesh_store_for_source(&engine.core, &first_source)
+                .err()
+                .map(|e| e.0),
+            Some(409)
+        );
+        assert_eq!(engine.json(extract(&series)).0, 409);
+        assert!(engine.core.cache.lock().unwrap().get(id).is_none());
+        let stl = |handle: &Value| json!({"op":"meshStl","body":{"handle":handle}});
+        for handle in [outer, &mesh["endosteumHandle"], &smooth["handle"]] {
+            assert_eq!(engine.call(stl(handle)).0["status"], 404);
+        }
+        let new_mesh = framed(&mut engine, extract(&replacement));
+        let fresh = stl(&new_mesh["periosteumHandle"]);
+        assert_eq!(engine.call(fresh.clone()).0["status"], 200);
+        assert_eq!(
+            engine
+                .json(json!({"op":"removeSeries","body":{"ids":[id]}}))
+                .0,
+            200
+        );
+        assert_eq!(engine.call(fresh).0["status"], 404);
+        assert_eq!(engine.call(stl(&kept)).0["status"], 200);
+    }
+
     #[test]
     fn surgical_mesh_pipe_roundtrip_extract_split_centerline_sdf_stl_release() {
         let mut engine = Engine::start();
@@ -2876,12 +2999,6 @@ mod protocol_tests {
                 }
             }
         }
-        fn decode_framed(body: &[u8]) -> (Value, &[u8]) {
-            let meta_len = u32::from_le_bytes([body[0], body[1], body[2], body[3]]) as usize;
-            let meta: Value = serde_json::from_slice(&body[4..4 + meta_len]).unwrap();
-            (meta, &body[4 + meta_len..])
-        }
-
         let (head, body) = engine.call_with_data(
             json!({
                 "op": "meshExtractRaw",

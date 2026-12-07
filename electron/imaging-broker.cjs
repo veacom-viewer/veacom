@@ -255,9 +255,10 @@ class ImagingBroker {
       }
       const { bytes } = await this.requestBinary(
         'meshExtract',
-        { ...options, seriesId, ...(sourceRevision !== undefined ? { sourceRevision } : {}) },
+        { ...options, seriesId, sourceRevision, catalogRevision: series.catalogRevision },
         generation,
       );
+      if (this.requireSeries(seriesId, generation).catalogRevision !== series.catalogRevision) throw new Error(t('broker.seriesNotOpen'));
       return unpackFrame(bytes);
     }
     if (op === 'smoothDecimate') {
