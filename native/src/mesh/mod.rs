@@ -1579,6 +1579,50 @@ mod tests {
     }
 
     #[test]
+    fn smoothing_keeps_a_regular_tetrahedron_from_collapsing_to_its_centroid() {
+        let mut mesh = TriMesh {
+            positions: vec![[1., 1., 1.], [1., -1., -1.], [-1., 1., -1.], [-1., -1., 1.]],
+            indices: vec![[0, 1, 2], [0, 3, 1], [0, 2, 3], [1, 3, 2]],
+        };
+        taubin_smooth(&mut mesh, 1, 0.75, 0.0, 3.0).unwrap();
+        assert!(mesh.audit_topology().watertight);
+        assert!(mesh.positions[0][0] > 0.0 && mesh.positions[0][0] < 1.0);
+    }
+
+    #[test]
+    fn smoothing_quantized_ct_surface_keeps_disjoint_faces_separate() {
+        let n = 40;
+        let mut voxels = Vec::with_capacity(n * n * n);
+        for z in 0..n {
+            for y in 0..n {
+                for x in 0..n {
+                    let dx = x as f64 - 20.0;
+                    let dy = 1.1 * (y as f64 - 20.0);
+                    let dz = 0.8 * (z as f64 - 20.0);
+                    let distance = (dx * dx + dy * dy + dz * dz).sqrt();
+                    voxels.push((500.0 + 190.0 * (12.0 - distance).round()) as i16);
+                }
+            }
+        }
+        let affine = [
+            [1., 0., 0., 0.],
+            [0., 1., 0., 0.],
+            [0., 0., 1., 0.],
+            [0., 0., 0., 1.],
+        ];
+        let grid = VolumeGrid::new([n; 3], affine, VolumeSamples::I16(&voxels)).unwrap();
+        let mut surface = extract_dual_shell(&grid, 500.0, None, false)
+            .unwrap()
+            .periosteum;
+        let orig = surface.positions.clone();
+        assert_eq!(count_disjoint_self_intersections(&surface), 0);
+        taubin_smooth(&mut surface, 6, 0.5, -0.53, 0.35).unwrap();
+        assert_ne!(surface.positions, orig);
+        assert!(surface.audit_topology().watertight);
+        assert_eq!(count_disjoint_self_intersections(&surface), 0);
+    }
+
+    #[test]
     fn finding_8_and_9_smooth_prevents_self_intersection_and_qem_avoids_f32_degenerates() {
         // Synthetic convex CT ellipsoid (~19k faces) exercising both Finding 8 (6 default Taubin iters -> 0 self
         // intersections) and Finding 9 (10% and 60% QEM decimation -> 0 degenerate faces at f32 precision).

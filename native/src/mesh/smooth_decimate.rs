@@ -7,9 +7,70 @@ use crate::parallel;
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
-/// Bounded anti-folding Taubin lambda|mu smoothing (`lambda = 0.5`, `mu = -0.53`): removes staircase voxel aliasing
-/// without volume shrinkage while clamping every vertex within `max_disp_mm` of its original position and rejecting
-/// any vertex move that would invert, fold (`cos < 0.35`), or degenerate an incident face at `f32` output precision.
+mod contact;
+mod triangle_contact;
+
+/// Bounds the motion at each vertex by one fifth of the smallest incident face altitude.
+/// A moving face cannot turn over in its original plane under this bound: its shortest
+/// altitude exceeds four times the largest displacement of its vertices.
+fn displacement_limits(positions: &[[f32; 3]], indices: &[[u32; 3]], max_disp_mm: f32) -> Vec<f32> {
+    let mut limits = vec![max_disp_mm * max_disp_mm; positions.len()];
+    for &[ia, ib, ic] in indices {
+        let (a, b, c) = (ia as usize, ib as usize, ic as usize);
+        let [pa, pb, pc] = [positions[a], positions[b], positions[c]];
+        let ab = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
+        let ac = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
+        let bc = [pc[0] - pb[0], pc[1] - pb[1], pc[2] - pb[2]];
+        let norm2 = |v: [f32; 3]| v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+        let cross = [
+            ab[1] * ac[2] - ab[2] * ac[1],
+            ab[2] * ac[0] - ab[0] * ac[2],
+            ab[0] * ac[1] - ab[1] * ac[0],
+        ];
+        let longest_sq = norm2(ab).max(norm2(ac)).max(norm2(bc));
+        let limit = if longest_sq > 0.0 {
+            0.04 * norm2(cross) / longest_sq
+        } else {
+            0.0
+        };
+        for v in [a, b, c] {
+            limits[v] = limits[v].min(limit);
+        }
+    }
+    limits
+}
+
+/// Check the final f32 face against the area tolerance used by audit_topology and
+/// ensure that its projection onto the original face still has positive area.
+fn valid_smoothed_face(original: &[[f32; 3]], positions: &[[f32; 3]], face: [u32; 3]) -> bool {
+    let [a, b, c] = face.map(|v| original[v as usize].map(f64::from));
+    let (prior, _) = tri_cross(a, b, c);
+    let [a, b, c] = face.map(|v| positions[v as usize].map(f64::from));
+    let (normal, area_sq) = tri_cross(a, b, c);
+    let length_sq = |a: [f64; 3], b: [f64; 3]| {
+        (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)
+    };
+    let ab = length_sq(a, b);
+    let ac = length_sq(a, c);
+    let bc = length_sq(b, c);
+    ab.min(ac).min(bc) > 1.0e-24
+        && area_sq > 1.0e-20 * (ab * ac).max(ac * bc).max(bc * ab)
+        && prior[0] * normal[0] + prior[1] * normal[1] + prior[2] * normal[2] > 0.0
+}
+
+fn limit_displacement(point: &mut [f32; 3], start: [f32; 3], squared_limit: f32) {
+    let d = std::array::from_fn::<_, 3, _>(|j| point[j] - start[j]);
+    let len2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    if len2 > squared_limit {
+        let scale = (squared_limit / len2).sqrt();
+        for j in 0..3 {
+            point[j] = start[j] + scale * d[j];
+        }
+    }
+}
+
+/// Bounded Taubin smoothing in patient coordinates. If disjoint faces come into contact,
+/// shorten the proposed displacement before publishing the result.
 pub fn taubin_smooth(
     mesh: &mut TriMesh,
     iterations: usize,
@@ -20,193 +81,99 @@ pub fn taubin_smooth(
     if !lambda.is_finite() || !mu.is_finite() || !max_disp_mm.is_finite() || max_disp_mm < 0.0 {
         return Err(MeshError::Invalid("Invalid smoothing parameters".into()));
     }
-    let n = mesh.positions.len();
-    if n == 0 || iterations == 0 || mesh.indices.is_empty() {
+    if mesh.indices.is_empty() || iterations == 0 || max_disp_mm == 0.0 {
         return Ok(());
     }
     let orig = mesh.positions.clone();
-    let mut sum = vec![[0.0f32; 3]; n];
-    let mut weight = vec![0u32; n];
-    let mut cand = vec![[0.0f32; 3]; n];
-    let mut frozen = vec![false; n];
-    let mut active_tris: Vec<usize> = Vec::new();
-    let max_disp_sq = max_disp_mm * max_disp_mm;
-
-    let step = |positions: &mut [[f32; 3]],
-                indices: &[[u32; 3]],
-                orig: &[[f32; 3]],
-                sum: &mut [[f32; 3]],
-                weight: &mut [u32],
-                cand: &mut [[f32; 3]],
-                frozen: &mut [bool],
-                active_tris: &mut Vec<usize>,
-                factor: f32| {
-        sum.fill([0.0; 3]);
-        weight.fill(0);
-        for &[ia, ib, ic] in indices {
-            let (a, b, c) = (ia as usize, ib as usize, ic as usize);
-            let pa = positions[a];
-            let pb = positions[b];
-            let pc = positions[c];
-            sum[a][0] += pb[0] + pc[0];
-            sum[a][1] += pb[1] + pc[1];
-            sum[a][2] += pb[2] + pc[2];
-            weight[a] += 2;
-
-            sum[b][0] += pa[0] + pc[0];
-            sum[b][1] += pa[1] + pc[1];
-            sum[b][2] += pa[2] + pc[2];
-            weight[b] += 2;
-
-            sum[c][0] += pa[0] + pb[0];
-            sum[c][1] += pa[1] + pb[1];
-            sum[c][2] += pa[2] + pb[2];
-            weight[c] += 2;
+    let limit = max_disp_mm * max_disp_mm;
+    let mut inv_weight = vec![0.0f32; orig.len()];
+    for face in &mesh.indices {
+        for &v in face {
+            inv_weight[v as usize] += 2.0;
         }
-        for i in 0..positions.len() {
-            let w = weight[i];
-            let p = positions[i];
-            if w == 0 {
-                cand[i] = p;
-                continue;
-            }
-            let inv = 1.0 / (w as f32);
-            let nx = p[0] + factor * (sum[i][0] * inv - p[0]);
-            let ny = p[1] + factor * (sum[i][1] * inv - p[1]);
-            let nz = p[2] + factor * (sum[i][2] * inv - p[2]);
-            let dx = nx - orig[i][0];
-            let dy = ny - orig[i][1];
-            let dz = nz - orig[i][2];
-            let d2 = dx * dx + dy * dy + dz * dz;
-            if d2 > max_disp_sq && d2 > 0.0 {
-                let s = max_disp_mm / d2.sqrt();
-                cand[i] = [
-                    orig[i][0] + dx * s,
-                    orig[i][1] + dy * s,
-                    orig[i][2] + dz * s,
-                ];
-            } else {
-                cand[i] = [nx, ny, nz];
-            }
-        }
-
-        // Fast anti-folding fixpoint rollback: scan all triangles once, then re-verify only triangles touching
-        // reverted vertices until no face flips (`cos < 0.35`) or collapses at `f32` precision.
-        frozen.fill(false);
-        let check_tri = |a: usize, b: usize, c: usize, cand: &[[f32; 3]]| -> bool {
-            let pa = positions[a];
-            let pb = positions[b];
-            let pc = positions[c];
-            let na = cand[a];
-            let nb = cand[b];
-            let nc = cand[c];
-            let oe1 = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
-            let oe2 = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
-            let old_cr = [
-                oe1[1] * oe2[2] - oe1[2] * oe2[1],
-                oe1[2] * oe2[0] - oe1[0] * oe2[2],
-                oe1[0] * oe2[1] - oe1[1] * oe2[0],
-            ];
-            let old_len2 = old_cr[0] * old_cr[0] + old_cr[1] * old_cr[1] + old_cr[2] * old_cr[2];
-
-            let ne1 = [nb[0] - na[0], nb[1] - na[1], nb[2] - na[2]];
-            let ne2 = [nc[0] - na[0], nc[1] - na[1], nc[2] - na[2]];
-            let ne3 = [nc[0] - nb[0], nc[1] - nb[1], nc[2] - nb[2]];
-            let new_cr = [
-                ne1[1] * ne2[2] - ne1[2] * ne2[1],
-                ne1[2] * ne2[0] - ne1[0] * ne2[2],
-                ne1[0] * ne2[1] - ne1[1] * ne2[0],
-            ];
-            let new_len2 = new_cr[0] * new_cr[0] + new_cr[1] * new_cr[1] + new_cr[2] * new_cr[2];
-            let l1 = ne1[0] * ne1[0] + ne1[1] * ne1[1] + ne1[2] * ne1[2];
-            let l2 = ne2[0] * ne2[0] + ne2[1] * ne2[1] + ne2[2] * ne2[2];
-            let l3 = ne3[0] * ne3[0] + ne3[1] * ne3[1] + ne3[2] * ne3[2];
-            let max_edge_prod_sq = (l1 * l2).max(l1 * l3).max(l2 * l3);
-            if l1 <= 1e-22 || l2 <= 1e-22 || l3 <= 1e-22 || new_len2 <= 1e-16 * max_edge_prod_sq {
-                return true;
-            }
-            if old_len2 > 1e-24 {
-                let d = old_cr[0] * new_cr[0] + old_cr[1] * new_cr[1] + old_cr[2] * new_cr[2];
-                // Reject flips or sharp single-step turns (`cos < 0.35`, ~69 deg) that cause local self-folding.
-                if d <= 0.0 || d * d < 0.1225 * old_len2 * new_len2 {
-                    return true;
-                }
-            }
-            false
-        };
-
-        let mut any_reverted = false;
-        for &[ia, ib, ic] in indices {
-            let (a, b, c) = (ia as usize, ib as usize, ic as usize);
-            if check_tri(a, b, c, cand) {
-                for v in [a, b, c] {
-                    if !frozen[v] {
-                        frozen[v] = true;
-                        cand[v] = positions[v];
-                        any_reverted = true;
-                    }
-                }
-            }
-        }
-        // Only if pass 0 reverted any vertex, gather incident triangles of frozen vertices and run fixpoint passes.
-        if any_reverted {
-            for _ in 0..3 {
-                active_tris.clear();
-                for (ti, &[ia, ib, ic]) in indices.iter().enumerate() {
-                    let (a, b, c) = (ia as usize, ib as usize, ic as usize);
-                    if (frozen[a] || frozen[b] || frozen[c])
-                        && !(frozen[a] && frozen[b] && frozen[c])
-                    {
-                        active_tris.push(ti);
-                    }
-                }
-                let mut more = false;
-                for &ti in active_tris.iter() {
-                    let [ia, ib, ic] = indices[ti];
-                    let (a, b, c) = (ia as usize, ib as usize, ic as usize);
-                    if check_tri(a, b, c, cand) {
-                        for v in [a, b, c] {
-                            if !frozen[v] {
-                                frozen[v] = true;
-                                cand[v] = positions[v];
-                                more = true;
-                            }
-                        }
-                    }
-                }
-                if !more {
-                    break;
-                }
-            }
-        }
-        positions.copy_from_slice(cand);
-    };
-
-    for _ in 0..iterations {
-        step(
-            &mut mesh.positions,
-            &mesh.indices,
-            &orig,
-            &mut sum,
-            &mut weight,
-            &mut cand,
-            &mut frozen,
-            &mut active_tris,
-            lambda,
-        );
-        step(
-            &mut mesh.positions,
-            &mesh.indices,
-            &orig,
-            &mut sum,
-            &mut weight,
-            &mut cand,
-            &mut frozen,
-            &mut active_tris,
-            mu,
-        );
     }
-    Ok(())
+    for w in &mut inv_weight {
+        if *w != 0.0 {
+            *w = w.recip();
+        }
+    }
+    let mut sum = vec![[0.0f32; 3]; orig.len()];
+    for _ in 0..iterations {
+        for factor in [lambda, mu] {
+            sum.fill([0.0; 3]);
+            for &[a, b, c] in &mesh.indices {
+                let (a, b, c) = (a as usize, b as usize, c as usize);
+                let [pa, pb, pc] = [mesh.positions[a], mesh.positions[b], mesh.positions[c]];
+                for j in 0..3 {
+                    sum[a][j] += pb[j] + pc[j];
+                    sum[b][j] += pa[j] + pc[j];
+                    sum[c][j] += pa[j] + pb[j];
+                }
+            }
+            for (i, p) in mesh.positions.iter_mut().enumerate() {
+                if inv_weight[i] == 0.0 {
+                    continue;
+                }
+                let next: [f32; 3] =
+                    std::array::from_fn(|j| p[j] + factor * (sum[i][j] * inv_weight[i] - p[j]));
+                let d: [f32; 3] = std::array::from_fn(|j| next[j] - orig[i][j]);
+                let len2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+                *p = if len2 > limit {
+                    let scale = max_disp_mm / len2.sqrt();
+                    std::array::from_fn(|j| orig[i][j] + d[j] * scale)
+                } else {
+                    next
+                };
+            }
+        }
+    }
+    // First correct only vertices of faces that would turn over or lose area.
+    // Test the rounded result again: moving such a vertex also moves its neighbors.
+    let invalid: Vec<_> = mesh
+        .indices
+        .iter()
+        .copied()
+        .filter(|&face| !valid_smoothed_face(&orig, &mesh.positions, face))
+        .collect();
+    let mut limits = None;
+    if !invalid.is_empty() {
+        let local = displacement_limits(&orig, &mesh.indices, max_disp_mm);
+        for face in &invalid {
+            for &v in face {
+                let i = v as usize;
+                limit_displacement(&mut mesh.positions[i], orig[i], local[i]);
+            }
+        }
+        limits = Some(local);
+    }
+    let valid_faces = |positions: &[[f32; 3]]| {
+        mesh.indices
+            .iter()
+            .all(|&face| valid_smoothed_face(&orig, positions, face))
+    };
+    if (invalid.is_empty() || valid_faces(&mesh.positions)) && !contact::has_contact(mesh) {
+        return Ok(());
+    }
+    // Individual faces can retain their winding while two distinct sheets cross.
+    // Shorten the whole proposal and recheck both invariants before accepting it.
+    let limits = limits.unwrap_or_else(|| displacement_limits(&orig, &mesh.indices, max_disp_mm));
+    for (i, p) in mesh.positions.iter_mut().enumerate() {
+        limit_displacement(p, orig[i], limits[i]);
+    }
+    for _ in 0..4 {
+        if valid_faces(&mesh.positions) && !contact::has_contact(mesh) {
+            return Ok(());
+        }
+        for (p, start) in mesh.positions.iter_mut().zip(&orig) {
+            for j in 0..3 {
+                p[j] = start[j] + 0.5 * (p[j] - start[j]);
+            }
+        }
+    }
+    mesh.positions = orig;
+    Err(MeshError::Failed(
+        "Unable to smooth the mesh without a surface intersection".into(),
+    ))
 }
 
 /// Symmetric 4x4 fundamental quadric error matrix stored as 10 upper-triangular `f64` coefficients:
@@ -329,8 +296,13 @@ struct CollapseCandidate {
     cost: f32,
     u: u32,
     v: u32,
-    ver_u: u32,
-    ver_v: u32,
+    generation: u32,
+}
+
+impl CollapseCandidate {
+    fn is_current(self, generations: &[u32]) -> bool {
+        generations[self.u as usize].max(generations[self.v as usize]) <= self.generation
+    }
 }
 
 impl PartialEq for CollapseCandidate {
@@ -457,12 +429,51 @@ impl FaceAdj {
     }
 }
 
-#[inline]
-fn cmp_cand_asc(a: &CollapseCandidate, b: &CollapseCandidate) -> Ordering {
-    a.cost
-        .total_cmp(&b.cost)
-        .then_with(|| a.u.cmp(&b.u))
-        .then_with(|| a.v.cmp(&b.v))
+struct CollapseQueue {
+    pending: Vec<Vec<CollapseCandidate>>,
+    active: BinaryHeap<CollapseCandidate>,
+    next_bucket: usize,
+    bucket_shift: u32,
+}
+
+impl CollapseQueue {
+    fn new(candidates: Vec<CollapseCandidate>) -> Self {
+        let bucket_shift = if candidates.len() < 4096 { 31 } else { 20 };
+        let mut queue = Self {
+            pending: vec![Vec::new(); 1 << (31 - bucket_shift)],
+            active: BinaryHeap::new(),
+            next_bucket: 0,
+            bucket_shift,
+        };
+        for candidate in candidates {
+            queue.push(candidate);
+        }
+        queue
+    }
+
+    fn push(&mut self, candidate: CollapseCandidate) {
+        // Quadric costs are nonnegative. The exponent and top mantissa bits preserve
+        // cost order, with either sign of zero in the first bucket.
+        let bucket = ((candidate.cost.to_bits() & 0x7fff_ffff) >> self.bucket_shift) as usize;
+        if bucket < self.next_bucket {
+            self.active.push(candidate);
+        } else {
+            self.pending[bucket].push(candidate);
+        }
+    }
+
+    fn pop(&mut self, generations: &[u32]) -> Option<CollapseCandidate> {
+        loop {
+            if let Some(candidate) = self.active.pop() {
+                return Some(candidate);
+            }
+            let bucket = self.pending.get_mut(self.next_bucket)?;
+            self.next_bucket += 1;
+            // Most expensive edges have already changed by the time their bucket opens.
+            bucket.retain(|c| c.is_current(generations));
+            self.active = BinaryHeap::from(std::mem::take(bucket));
+        }
+    }
 }
 
 /// Topology-preserving Garland-Heckbert QEM decimation down to `target_triangles` (stopping earlier if the cheapest
@@ -492,8 +503,9 @@ pub fn decimate_qem(
         .collect();
     let mut faces: Vec<[u32; 3]> = mesh.indices.clone();
     let mut face_alive = vec![true; orig_tris];
-    let mut vert_alive = vec![true; n_verts];
-    let mut vert_ver = vec![0u32; n_verts];
+    let mut generation = 0u32;
+    // A candidate stays valid until either endpoint changes. Dead endpoints carry u32::MAX.
+    let mut vertex_generations = vec![0u32; n_verts];
     let mut quadrics = vec![Quadric::default(); n_verts];
 
     // Vertex-to-incident-face adjacency (inline-buffered, ~0 per-vertex heap allocs) and initial quadrics.
@@ -513,10 +525,9 @@ pub fn decimate_qem(
         }
     }
 
-    // Seed initial canonical edges (u < v) in parallel on native, then keep only the hot cheapest prefix in an
-    // L2-resident BinaryHeap while deferring expensive edges (exact global minimum order is strictly preserved).
+    // Seed each oriented manifold edge once using its canonical direction.
     let threads = parallel::available(4).min(4);
-    let mut init_cands: Vec<CollapseCandidate> = if threads > 1 && orig_tris >= 16_384 {
+    let init_cands: Vec<CollapseCandidate> = if threads > 1 && orig_tris >= 16_384 {
         let chunk_size = orig_tris.div_ceil(threads);
         let mut buckets: Vec<Vec<CollapseCandidate>> = (0..threads)
             .map(|_| Vec::with_capacity(chunk_size * 3 / 2 + 16))
@@ -540,8 +551,7 @@ pub fn decimate_qem(
                                 cost: cost as f32,
                                 u: a,
                                 v: b,
-                                ver_u: 0,
-                                ver_v: 0,
+                                generation: 0,
                             });
                         }
                     }
@@ -565,8 +575,7 @@ pub fn decimate_qem(
                         cost: cost as f32,
                         u: a,
                         v: b,
-                        ver_u: 0,
-                        ver_v: 0,
+                        generation: 0,
                     });
                 }
             }
@@ -574,57 +583,14 @@ pub fn decimate_qem(
         cands
     };
 
-    let needed_collapses = (orig_tris - target_triangles) / 2;
-    let hot_n = needed_collapses.saturating_mul(2).saturating_add(4096);
-    let (mut heap, mut deferred, mut cutoff_pivot): (
-        BinaryHeap<CollapseCandidate>,
-        Vec<CollapseCandidate>,
-        Option<CollapseCandidate>,
-    ) = if init_cands.len() > hot_n.saturating_add(8192) {
-        init_cands.select_nth_unstable_by(hot_n, cmp_cand_asc);
-        let pivot = init_cands[hot_n];
-        let rest = init_cands.split_off(hot_n);
-        (BinaryHeap::from(init_cands), rest, Some(pivot))
-    } else {
-        (BinaryHeap::from(init_cands), Vec::new(), None)
-    };
-
+    let mut queue = CollapseQueue::new(init_cands);
     let max_cost = max_error_mm.map_or(f64::INFINITY, |e| e * e);
     let mut live_tris = orig_tris;
-    let mut nbr_u: Vec<u32> = Vec::with_capacity(16);
-    let mut nbr_v: Vec<u32> = Vec::with_capacity(16);
-    let mut shared_faces: Vec<u32> = Vec::with_capacity(4);
-    let mut shared_nbrs: Vec<u32> = Vec::with_capacity(4);
+    let mut neighbors = Vec::<u32>::with_capacity(16);
+    let mut neighbor_side = vec![0u8; n_verts];
 
-    while live_tris > target_triangles {
-        if let Some(pivot) = cutoff_pivot
-            && heap
-                .peek()
-                .is_none_or(|top| cmp_cand_asc(top, &pivot) != Ordering::Less)
-        {
-            // Refill the L2-hot heap from `deferred`, dropping already-stale entries first.
-            deferred.retain(|c| {
-                let cu = c.u as usize;
-                let cv = c.v as usize;
-                vert_alive[cu]
-                    && vert_alive[cv]
-                    && vert_ver[cu] == c.ver_u
-                    && vert_ver[cv] == c.ver_v
-            });
-            if deferred.len() <= 24_576 {
-                heap.extend(deferred.drain(..));
-                cutoff_pivot = None;
-            } else {
-                let batch = 16_384;
-                deferred.select_nth_unstable_by(batch, cmp_cand_asc);
-                let next_pivot = deferred[batch];
-                let rest = deferred.split_off(batch);
-                heap.extend(deferred.drain(..));
-                deferred = rest;
-                cutoff_pivot = Some(next_pivot);
-            }
-        }
-        let Some(cand) = heap.pop() else {
+    'collapse: while live_tris > target_triangles {
+        let Some(cand) = queue.pop(&vertex_generations) else {
             break;
         };
         if (cand.cost as f64) > max_cost {
@@ -632,55 +598,60 @@ pub fn decimate_qem(
         }
         let u = cand.u as usize;
         let v = cand.v as usize;
-        if !vert_alive[u]
-            || !vert_alive[v]
-            || vert_ver[u] != cand.ver_u
-            || vert_ver[v] != cand.ver_v
-        {
+        if !cand.is_current(&vertex_generations) {
             continue;
         }
 
-        // Gather neighbors of u and v, and faces shared by (u, v). Every live vertex's FaceAdj holds only live faces.
-        nbr_u.clear();
-        shared_faces.clear();
+        // Gather the union once for both the link check and the updated incident edges.
+        for w in neighbors.drain(..) {
+            neighbor_side[w as usize] = 0;
+        }
+        let mut shared_faces = [0u32; 2];
+        let mut opposite = [0u32; 2];
+        let mut shared = 0;
         for &fi in v_faces[u].as_slice() {
-            let f = faces[fi as usize];
-            if f[0] == cand.v || f[1] == cand.v || f[2] == cand.v {
-                shared_faces.push(fi);
+            let face = faces[fi as usize];
+            if face.contains(&cand.v) {
+                if shared == 2 {
+                    continue 'collapse;
+                }
+                let Some(w) = face.into_iter().find(|&w| w != cand.u && w != cand.v) else {
+                    continue 'collapse;
+                };
+                shared_faces[shared] = fi;
+                opposite[shared] = w;
+                shared += 1;
             }
-            for vert in f {
-                if vert != cand.u && !nbr_u.contains(&vert) {
-                    nbr_u.push(vert);
+            for w in face {
+                if w != cand.u && w != cand.v && neighbor_side[w as usize] == 0 {
+                    neighbor_side[w as usize] = 1;
+                    neighbors.push(w);
                 }
             }
         }
-        // Only collapse strictly interior manifold edges (exactly 2 shared faces).
-        if shared_faces.len() != 2 {
-            continue;
-        }
-        nbr_v.clear();
-        for &fi in v_faces[v].as_slice() {
-            for vert in faces[fi as usize] {
-                if vert != cand.v && !nbr_v.contains(&vert) {
-                    nbr_v.push(vert);
-                }
-            }
-        }
-
-        // Edelsbrunner link condition: |N(u) ∩ N(v)| must be strictly 2 (the two opposite vertices of the 2 shared
-        // triangles). Also require each opposite vertex to have degree >= 4 so collapsing cannot create a double face
-        // or degenerate 2-triangle pouch.
-        shared_nbrs.clear();
-        for &w in &nbr_u {
-            if w != cand.v && nbr_v.contains(&w) {
-                shared_nbrs.push(w);
-            }
-        }
-        if shared_nbrs.len() != 2
-            || v_faces[shared_nbrs[0] as usize].len() <= 3
-            || v_faces[shared_nbrs[1] as usize].len() <= 3
+        // An interior edge needs two distinct opposite vertices, each with enough
+        // incident faces to survive losing one triangle.
+        if shared != 2
+            || opposite[0] == opposite[1]
+            || opposite.iter().any(|&w| v_faces[w as usize].len() <= 3)
         {
             continue;
+        }
+        for &fi in v_faces[v].as_slice() {
+            for w in faces[fi as usize] {
+                if w == cand.u || w == cand.v {
+                    continue;
+                }
+                match neighbor_side[w as usize] {
+                    0 => {
+                        neighbor_side[w as usize] = 2;
+                        neighbors.push(w);
+                    }
+                    // The two opposite vertices must be the only common neighbors.
+                    1 if w != opposite[0] && w != opposite[1] => continue 'collapse,
+                    _ => {}
+                }
+            }
         }
 
         let q_sum = quadrics[u].add(&quadrics[v]);
@@ -767,8 +738,9 @@ pub fn decimate_qem(
         // Execute collapse `(u, v) -> u`.
         pos[u] = p_opt;
         quadrics[u] = q_sum;
-        vert_alive[v] = false;
-        vert_ver[u] = vert_ver[u].wrapping_add(1);
+        generation += 1;
+        vertex_generations[u] = generation;
+        vertex_generations[v] = u32::MAX;
         face_alive[sf0 as usize] = false;
         face_alive[sf1 as usize] = false;
         live_tris -= 2;
@@ -790,37 +762,19 @@ pub fn decimate_qem(
         }
 
         // Prune dead faces on the two opposite vertices so every live vertex's FaceAdj stays 100% live.
-        v_faces[shared_nbrs[0] as usize].retain_alive(&face_alive);
-        v_faces[shared_nbrs[1] as usize].retain_alive(&face_alive);
+        v_faces[opposite[0] as usize].retain_alive(&face_alive);
+        v_faces[opposite[1] as usize].retain_alive(&face_alive);
 
         // Re-enqueue updated incident edges around u.
-        nbr_u.clear();
-        for &fi in v_faces[u].as_slice() {
-            for vert in faces[fi as usize] {
-                if vert != cand.u && vert_alive[vert as usize] && !nbr_u.contains(&vert) {
-                    nbr_u.push(vert);
-                }
-            }
-        }
-        let ver_u = vert_ver[u];
-        for &w in &nbr_u {
+        for &w in &neighbors {
             let (a, b) = if cand.u < w { (cand.u, w) } else { (w, cand.u) };
             let q = quadrics[a as usize].add(&quadrics[b as usize]);
             let (_, cost) = q.optimal_point(pos[a as usize], pos[b as usize]);
-            heap.push(CollapseCandidate {
+            queue.push(CollapseCandidate {
                 cost: cost as f32,
                 u: a,
                 v: b,
-                ver_u: if a == cand.u {
-                    ver_u
-                } else {
-                    vert_ver[a as usize]
-                },
-                ver_v: if b == cand.u {
-                    ver_u
-                } else {
-                    vert_ver[b as usize]
-                },
+                generation,
             });
         }
     }
