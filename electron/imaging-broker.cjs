@@ -50,6 +50,15 @@ class ImagingBroker {
     const value = await response.json(); epoch.signal.throwIfAborted(); this.engine.connection(connection.generation);
     return { value, generation: connection.generation };
   }
+  async requestBinary(op, body, generation) {
+    const connection = this.engine.connection(generation), epoch = this.epoch;
+    const response = await connection.request(op, body, { signal: epoch.signal });
+    epoch.signal.throwIfAborted();
+    if (!response.ok) throw new Error(coreErrorText(await response.text()));
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    epoch.signal.throwIfAborted(); this.engine.connection(connection.generation);
+    return { bytes, generation: connection.generation };
+  }
   catalog(result) {
     const series = result.value.series.map(value => ({ ...value, engineGeneration: result.generation }));
     for (const value of series) {
@@ -216,6 +225,68 @@ class ImagingBroker {
     const result = (await this.requestJson('cochlea', { shape, affine, mask, roundWindow, apex }, generation)).value;
     if (!result?.frame || !point(result.frame.origin) || !point(result.frame.z) || !Array.isArray(result.curve?.r) || !result.measures) throw new Error('Invalid cochlea result.');
     return result;
+  }
+  /** Surgical 3D dual-shell mesh, smoothing/decimation, plane-split, centerline, BVH SDF, and sanitized STL bridge. */
+  async surgicalMesh(request) {
+    if (!request || typeof request !== 'object' || typeof request.op !== 'string') throw new Error('Invalid surgical mesh request.');
+    const { op, generation } = request;
+    const unpackFrame = bytes => {
+      if (bytes.byteLength < 4) throw new Error('Invalid framed surgical mesh reply.');
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const metaLen = view.getUint32(0, true);
+      if (4 + metaLen > bytes.byteLength) throw new Error('Truncated surgical mesh metadata.');
+      const meta = Buffer.from(bytes.buffer, bytes.byteOffset + 4, metaLen).toString('utf8');
+      return { meta, bytes: bytes.subarray(4 + metaLen) };
+    };
+    if (op === 'extract') {
+      const { seriesId, sourceRevision, catalogRevision, options } = request;
+      if (typeof seriesId !== 'string' || !options || typeof options !== 'object' || Array.isArray(options)) {
+        throw new Error('Invalid mesh extract request.');
+      }
+      if ('seriesId' in options || 'sourceRevision' in options || 'catalogRevision' in options) {
+        throw new Error('Invalid mesh extract options.');
+      }
+      const series = this.requireSeries(seriesId, generation);
+      if (sourceRevision !== undefined && (!Number.isSafeInteger(sourceRevision) || sourceRevision < 1 || series.sourceRevision !== sourceRevision)) {
+        throw new Error('Source series changed.');
+      }
+      if (catalogRevision !== undefined && series.catalogRevision !== catalogRevision) {
+        throw new Error(t('broker.seriesNotOpen'));
+      }
+      const { bytes } = await this.requestBinary(
+        'meshExtract',
+        { ...options, seriesId, ...(sourceRevision !== undefined ? { sourceRevision } : {}) },
+        generation,
+      );
+      return unpackFrame(bytes);
+    }
+    if (op === 'smoothDecimate') {
+      if (!request.request || typeof request.request !== 'object') throw new Error('Invalid mesh smooth/decimate request.');
+      const { bytes } = await this.requestBinary('meshSmoothDecimate', request.request, generation);
+      return unpackFrame(bytes);
+    }
+    if (op === 'split') {
+      if (!request.request || typeof request.request !== 'object') throw new Error('Invalid mesh split request.');
+      const { bytes } = await this.requestBinary('meshSplit', request.request, generation);
+      return unpackFrame(bytes);
+    }
+    if (op === 'centerline') {
+      if (!request.request || typeof request.request !== 'object') throw new Error('Invalid mesh centerline request.');
+      return (await this.requestJson('meshCenterline', request.request, generation)).value;
+    }
+    if (op === 'sdf') {
+      if (!request.request || typeof request.request !== 'object') throw new Error('Invalid mesh SDF request.');
+      return (await this.requestJson('meshSdf', request.request, generation)).value;
+    }
+    if (op === 'stl') {
+      if (!Number.isSafeInteger(request.handle) || request.handle < 1) throw new Error('Invalid mesh STL handle.');
+      return (await this.requestBinary('meshStl', { handle: request.handle }, generation)).bytes;
+    }
+    if (op === 'release') {
+      if (!request.request || typeof request.request !== 'object') throw new Error('Invalid mesh release request.');
+      return (await this.requestJson('meshRelease', request.request, generation)).value;
+    }
+    throw new Error(`Unknown surgical mesh operation: ${op}`);
   }
   getPixels(request) {
     if (!request || typeof request !== 'object' || Object.keys(request).some(key => !['seriesId', 'generation', 'index', 'revision'].includes(key))) throw new Error('Invalid pixel request.');

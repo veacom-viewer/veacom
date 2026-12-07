@@ -38,6 +38,7 @@ pub mod input_guard;
 pub mod measure;
 pub mod media_directory;
 pub mod memory_fs;
+pub mod mesh;
 pub mod modality_lut;
 pub mod model;
 pub mod palette;

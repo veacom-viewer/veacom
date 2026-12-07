@@ -101,6 +101,7 @@ struct Core {
     sources: RwLock<BTreeMap<String, Arc<SourceSeries>>>,
     catalog_bytes: Mutex<BTreeMap<String, usize>>,
     cache: Mutex<Cache>,
+    meshes: Mutex<veacom_core::mesh::SurgicalMeshStore>,
     archives: Mutex<Vec<archive_temp::ArchiveTempDir>>,
     /// The discs those of `archives` that hold a disc's copy are of, for a later import of the same disc (see
     /// ingest::DiscCopy). Kept and let go with `archives`.
@@ -373,6 +374,16 @@ fn handle(core: &App, request: &pipe::Request) -> Reply {
                 register_series(core, cancelled, body(call.body)?).and_then(|result| ok(&result))
             }
             "cochlea" => measure_cochlea(body(call.body)?).and_then(|result| ok(&result)),
+            "meshExtract" => mesh_extract_series(core, cancelled, body(call.body)?),
+            "meshExtractRaw" => mesh_extract_raw(core, body(call.body)?, request.data()),
+            "meshSmoothDecimate" => mesh_smooth_decimate(core, body(call.body)?),
+            "meshSplit" => mesh_split(core, body(call.body)?),
+            "meshCenterline" => {
+                mesh_centerline(core, body(call.body)?).and_then(|result| ok(&result))
+            }
+            "meshSdf" => mesh_sdf(core, body(call.body)?).and_then(|result| ok(&result)),
+            "meshStl" => mesh_stl(core, body(call.body)?),
+            "meshRelease" => ok(&mesh_release(core, body(call.body)?)),
             "export" => {
                 export_series(core, request, body(call.body)?).and_then(|result| ok(&result))
             }
@@ -774,6 +785,13 @@ fn remove_series(core: &App, cancelled: &AtomicBool, request: RemoveRequest) -> 
         }
         sources.len()
     };
+    {
+        let mut meshes = core.meshes.lock().unwrap();
+        meshes.release_series(&request.ids);
+        if remaining == 0 {
+            meshes.clear();
+        }
+    }
     if remaining == 0 {
         core.archives.lock().unwrap().clear();
         core.disc_copies.lock().unwrap().clear();
@@ -1065,6 +1083,135 @@ fn measure_cochlea(
         }
     })
 }
+
+fn mesh_err(error: veacom_core::mesh::MeshError) -> ApiError {
+    use veacom_core::mesh::MeshError;
+    match error {
+        MeshError::Invalid(reason) => {
+            ApiError(400, format!("Invalid mesh request: {reason}").into())
+        }
+        MeshError::Failed(reason) => {
+            ApiError(422, format!("Mesh operation failed: {reason}").into())
+        }
+        MeshError::NotFound(reason) => ApiError(404, reason.into()),
+    }
+}
+
+/// Frames `{meta_json, binary_payload}` as `[u32 meta_len_le][meta_json][binary_payload]` in one binary reply.
+fn framed_mesh_reply(meta: &impl Serialize, payload: Vec<u8>) -> ApiResult<Reply> {
+    let meta_bytes = serde_json::to_vec(meta)
+        .map_err(|e| ApiError(500, format!("Mesh reply encode: {e}").into()))?;
+    let mut body = Vec::with_capacity(4 + meta_bytes.len() + payload.len());
+    body.extend_from_slice(&(meta_bytes.len() as u32).to_le_bytes());
+    body.extend_from_slice(&meta_bytes);
+    body.extend_from_slice(&payload);
+    Ok(Reply {
+        status: 200,
+        headers: vec![("content-type", "application/octet-stream".into())],
+        body: Box::new(body),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SeriesMeshExtractRequest {
+    series_id: String,
+    #[serde(default)]
+    source_revision: Option<u64>,
+    #[serde(flatten)]
+    options: veacom_core::mesh::service::MeshExtractOptions,
+}
+
+fn mesh_extract_series(
+    core: &App,
+    cancelled: &AtomicBool,
+    request: SeriesMeshExtractRequest,
+) -> ApiResult<Reply> {
+    let (pixels, series) = load_volume(core, &request.series_id, false, cancelled)?;
+    if let Some(expected_rev) = request.source_revision
+        && series.info.source_revision != expected_rev
+    {
+        return Err(ApiError(409, "Source series changed".into()));
+    }
+    let grid = veacom_core::mesh::VolumeGrid::from_series_pixels(&pixels, &series.info)
+        .map_err(mesh_err)?;
+    let mut store = core.meshes.lock().unwrap();
+    let (meta, payload) = veacom_core::mesh::service::extract_from_volume_grid(
+        &mut store,
+        &grid,
+        Some(request.series_id),
+        &request.options,
+    )
+    .map_err(mesh_err)?;
+    framed_mesh_reply(&meta, payload)
+}
+
+fn mesh_extract_raw(
+    core: &App,
+    request: veacom_core::mesh::service::MeshExtractRawRequest,
+    raw_bytes: &[u8],
+) -> ApiResult<Reply> {
+    let mut store = core.meshes.lock().unwrap();
+    let (meta, payload) =
+        veacom_core::mesh::service::extract_from_raw_bytes(&mut store, &request, raw_bytes)
+            .map_err(mesh_err)?;
+    framed_mesh_reply(&meta, payload)
+}
+
+fn mesh_smooth_decimate(
+    core: &App,
+    request: veacom_core::mesh::service::MeshSmoothDecimateRequest,
+) -> ApiResult<Reply> {
+    let mut store = core.meshes.lock().unwrap();
+    let (meta, payload) = veacom_core::mesh::service::smooth_decimate_handle(&mut store, &request)
+        .map_err(mesh_err)?;
+    framed_mesh_reply(&meta, payload)
+}
+
+fn mesh_split(
+    core: &App,
+    request: veacom_core::mesh::service::MeshSplitRequest,
+) -> ApiResult<Reply> {
+    let mut store = core.meshes.lock().unwrap();
+    let (meta, payload) =
+        veacom_core::mesh::service::split_plane_handle(&mut store, &request).map_err(mesh_err)?;
+    framed_mesh_reply(&meta, payload)
+}
+
+fn mesh_centerline(
+    core: &App,
+    request: veacom_core::mesh::service::MeshCenterlineRequest,
+) -> ApiResult<veacom_core::mesh::centerline::CanalCenterline> {
+    let mut store = core.meshes.lock().unwrap();
+    veacom_core::mesh::service::centerline_handle(&mut store, &request).map_err(mesh_err)
+}
+
+fn mesh_sdf(
+    core: &App,
+    request: veacom_core::mesh::service::MeshSdfRequest,
+) -> ApiResult<veacom_core::mesh::service::SdfBatchReply> {
+    let mut store = core.meshes.lock().unwrap();
+    veacom_core::mesh::service::sdf_query_handle(&mut store, &request).map_err(mesh_err)
+}
+
+fn mesh_stl(core: &App, request: veacom_core::mesh::service::MeshStlRequest) -> ApiResult<Reply> {
+    let mut store = core.meshes.lock().unwrap();
+    let bytes =
+        veacom_core::mesh::service::stl_export_handle(&mut store, &request).map_err(mesh_err)?;
+    Ok(Reply {
+        status: 200,
+        headers: vec![("content-type", "application/octet-stream".into())],
+        body: Box::new(bytes),
+    })
+}
+
+fn mesh_release(
+    core: &App,
+    request: veacom_core::mesh::service::MeshReleaseRequest,
+) -> veacom_core::mesh::service::ReleaseReply {
+    let mut store = core.meshes.lock().unwrap();
+    veacom_core::mesh::service::release_handles(&mut store, &request)
+}
 /// Lays the moving series over the fixed one (registration.rs): both volumes are decoded as `volume` decodes them, and
 /// neither is changed. A series an import replaced meanwhile is refused, as `sample` refuses it.
 fn register_series(
@@ -1230,6 +1377,7 @@ fn new_core(cache_limit: usize) -> App {
             limit: cache_limit,
             handoff: None,
         }),
+        meshes: Mutex::new(veacom_core::mesh::SurgicalMeshStore::default()),
         archives: Mutex::new(Vec::new()),
         disc_copies: Mutex::new(Vec::new()),
         jobs: Queue::new(),
@@ -2144,9 +2292,12 @@ mod protocol_tests {
         }
         /// Sends a request without waiting for its answer, as main does before it cancels one.
         fn send(&mut self, request: Value) -> u32 {
+            self.send_with_data(request, b"")
+        }
+        fn send_with_data(&mut self, request: Value, data: &[u8]) -> u32 {
             let id = self.next;
             self.next += 1;
-            let payload = pipe::tests::call(&request, b"");
+            let payload = pipe::tests::call(&request, data);
             let mut message = vec![1u8];
             message.extend(id.to_le_bytes());
             message.extend((payload.len() as u32).to_le_bytes());
@@ -2161,7 +2312,10 @@ mod protocol_tests {
             std::io::Write::write_all(&mut self.requests, &message).unwrap();
         }
         fn call(&mut self, request: Value) -> (Value, Vec<u8>) {
-            let id = self.send(request);
+            self.call_with_data(request, b"")
+        }
+        fn call_with_data(&mut self, request: Value, data: &[u8]) -> (Value, Vec<u8>) {
+            let id = self.send_with_data(request, data);
             let (kind, from, head) = pipe::read_message(&mut self.replies).unwrap();
             assert_eq!((kind, from), (1, id));
             let head: Value = serde_json::from_slice(&head).unwrap();
@@ -2701,5 +2855,99 @@ mod protocol_tests {
             frame(&core, &KEPT, "s", 0, None).is_ok(),
             "and the queue still serves the next request"
         );
+    }
+
+    #[test]
+    fn surgical_mesh_pipe_roundtrip_extract_split_centerline_sdf_stl_release() {
+        let mut engine = Engine::start();
+        let (nx, ny, nz) = (28usize, 28, 40);
+        let mut raw = Vec::with_capacity(nx * ny * nz * 2);
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let dx = x as f64 - 14.0;
+                    let dy = y as f64 - 14.0;
+                    let r = (dx * dx + dy * dy).sqrt();
+                    let hu: i16 = if (4..36).contains(&z) && r <= 9.0 {
+                        if r < 4.5 { 30 } else { 1200 }
+                    } else {
+                        50
+                    };
+                    raw.extend_from_slice(&hu.to_le_bytes());
+                }
+            }
+        }
+        fn decode_framed(body: &[u8]) -> (Value, &[u8]) {
+            let meta_len = u32::from_le_bytes([body[0], body[1], body[2], body[3]]) as usize;
+            let meta: Value = serde_json::from_slice(&body[4..4 + meta_len]).unwrap();
+            (meta, &body[4 + meta_len..])
+        }
+
+        let (head, body) = engine.call_with_data(
+            json!({
+                "op": "meshExtractRaw",
+                "body": {
+                    "dims": [nx, ny, nz],
+                    "affine": [[1.0, 0.0, 0.0, -14.0], [0.0, 1.0, 0.0, -14.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]],
+                    "pixelType": "int16",
+                    "thresholdHu": 625.0,
+                    "includeCortex": true,
+                    "buildBvh": true,
+                    "includeGeometry": true
+                }
+            }),
+            &raw,
+        );
+        assert_eq!(head["status"], json!(200));
+        let (meta, bundle) = decode_framed(&body);
+        assert_eq!(meta["periosteum"]["watertight"], json!(true));
+        assert_eq!(meta["endosteum"]["watertight"], json!(true));
+        assert_eq!(meta["cortex"]["watertight"], json!(true));
+        assert!(bundle.len() > 100);
+        let endo_h = meta["endosteumHandle"].as_u64().unwrap();
+        let cortex_h = meta["cortexHandle"].as_u64().unwrap();
+
+        let (st_cl, cl) = engine.json(json!({
+            "op": "meshCenterline",
+            "body": { "handle": endo_h, "axisHint": [0.0, 0.0, 1.0], "stepMm": 2.0, "trimMm": 4.0 }
+        }));
+        assert_eq!(st_cl, 200);
+        assert!((cl["meanRadiusMm"].as_f64().unwrap() - 4.5).abs() < 0.45);
+
+        let (st_sdf, sdf) = engine.json(json!({
+            "op": "meshSdf",
+            "body": { "handle": endo_h, "points": [[0.0, 0.0, 20.0], [10.0, 0.0, 20.0]] }
+        }));
+        assert_eq!(st_sdf, 200);
+        assert!(sdf["hits"][0]["signedDistance"].as_f64().unwrap() < -3.5);
+        assert!(sdf["hits"][1]["signedDistance"].as_f64().unwrap() > 4.5);
+
+        let (sp_head, sp_body) = engine.call(json!({
+            "op": "meshSplit",
+            "body": { "handle": cortex_h, "origin": [0.0, 0.0, 20.0], "normal": [0.0, 0.0, 1.0] }
+        }));
+        assert_eq!(sp_head["status"], json!(200));
+        let (sp_meta, _) = decode_framed(&sp_body);
+        assert_eq!(sp_meta["cutLoopCount"], json!(2));
+        assert_eq!(sp_meta["positive"]["watertight"], json!(true));
+        assert_eq!(sp_meta["negative"]["watertight"], json!(true));
+
+        let (stl_head, stl_bytes) = engine.call(json!({
+            "op": "meshStl",
+            "body": { "handle": cortex_h }
+        }));
+        assert_eq!(stl_head["status"], json!(200));
+        assert_eq!(
+            &stl_bytes[0..80],
+            veacom_core::mesh::stl::SANITIZED_STL_HEADER
+        );
+
+        let (st_rel, rel) = engine.json(json!({
+            "op": "meshRelease",
+            "body": { "all": true }
+        }));
+        assert_eq!(st_rel, 200);
+        assert_eq!(rel["storeBytes"], json!(0));
+        assert_eq!(rel["remainingHandles"], json!(0));
     }
 }

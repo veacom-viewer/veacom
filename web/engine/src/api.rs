@@ -25,6 +25,8 @@ static SHARED_PROGRESS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 
 thread_local! {
     static SESSION: RefCell<Session> = RefCell::new(Session::default());
+    static MESHES: RefCell<veacom_core::mesh::SurgicalMeshStore> =
+        RefCell::new(veacom_core::mesh::SurgicalMeshStore::default());
     /// The page's progress listener and its cancel flag (a request id or zero).
     static WATCH: RefCell<Option<(js_sys::Function, js_sys::Int32Array)>> = const { RefCell::new(None) };
     static LAST_REPORT: Cell<f64> = const { Cell::new(0.) };
@@ -281,6 +283,9 @@ pub fn listed_files() -> Vec<u32> {
 #[wasm_bindgen]
 pub fn reset() {
     SESSION.with_borrow_mut(|session| *session = Session::default());
+    MESHES.with_borrow_mut(|meshes| {
+        meshes.clear();
+    });
     crate::blob::clear();
 }
 
@@ -312,6 +317,12 @@ pub fn list_series() -> Result<String, JsError> {
 #[wasm_bindgen(js_name = removeSeries)]
 pub fn remove_series(ids: Vec<String>) -> Result<String, JsError> {
     let (removed, remaining) = SESSION.with_borrow_mut(|session| session.remove(&ids));
+    MESHES.with_borrow_mut(|meshes| {
+        meshes.release_series(&ids);
+        if remaining == 0 {
+            meshes.clear();
+        }
+    });
     release_files();
     json(serde_json::json!({ "removed": removed, "remaining": remaining }))
 }
@@ -810,4 +821,139 @@ pub fn file_reads() -> Vec<f64> {
 #[wasm_bindgen(js_name = extractedBytes)]
 pub fn extracted_bytes() -> f64 {
     veacom_core::memory_fs::memory_bytes() as f64
+}
+
+fn mesh_error(err: veacom_core::mesh::MeshError) -> JsError {
+    JsError::new(&err.to_string())
+}
+
+fn mesh_response_object(
+    meta: &impl serde::Serialize,
+    bytes: &[u8],
+) -> Result<js_sys::Object, JsError> {
+    let object = js_sys::Object::new();
+    let meta_json = json(meta)?;
+    js_sys::Reflect::set(&object, &"meta".into(), &meta_json.into())
+        .map_err(|_| JsError::new("mesh meta response"))?;
+    js_sys::Reflect::set(
+        &object,
+        &"bytes".into(),
+        &js_sys::Uint8Array::from(bytes).into(),
+    )
+    .map_err(|_| JsError::new("mesh binary response"))?;
+    Ok(object)
+}
+
+/// Extracts watertight dual-shell surgical meshes from a decoded series in the browser engine.
+/// Returns `{meta: string, bytes: Uint8Array}` matching the desktop engine's `meshExtract` operation.
+#[wasm_bindgen(js_name = meshExtractSeries)]
+pub fn mesh_extract_series(
+    id: &str,
+    options_json: &str,
+    catalog_revision: Option<f64>,
+) -> Result<js_sys::Object, JsError> {
+    let options: veacom_core::mesh::service::MeshExtractOptions =
+        serde_json::from_str(options_json)
+            .map_err(|e| JsError::new(&format!("Invalid mesh extract options: {e}")))?;
+    let pixels = decode_volume_of(id, revision(catalog_revision)).map_err(error)?;
+    let series_info = SESSION
+        .with_borrow(|session| Ok::<_, anyhow::Error>(session.source(id)?.info.clone()))
+        .map_err(error)?;
+    let grid = veacom_core::mesh::VolumeGrid::from_series_pixels(&pixels, &series_info)
+        .map_err(mesh_error)?;
+    let (meta, bytes) = MESHES
+        .with_borrow_mut(|store| {
+            veacom_core::mesh::service::extract_from_volume_grid(
+                store,
+                &grid,
+                Some(id.to_owned()),
+                &options,
+            )
+        })
+        .map_err(mesh_error)?;
+    mesh_response_object(&meta, &bytes)
+}
+
+/// Extracts watertight dual-shell surgical meshes from raw little-endian voxel bytes (benchmarks & parity tests).
+#[wasm_bindgen(js_name = meshExtractRaw)]
+pub fn mesh_extract_raw(request_json: &str, raw_bytes: &[u8]) -> Result<js_sys::Object, JsError> {
+    let request: veacom_core::mesh::service::MeshExtractRawRequest =
+        serde_json::from_str(request_json)
+            .map_err(|e| JsError::new(&format!("Invalid raw mesh request: {e}")))?;
+    let (meta, bytes) = MESHES
+        .with_borrow_mut(|store| {
+            veacom_core::mesh::service::extract_from_raw_bytes(store, &request, raw_bytes)
+        })
+        .map_err(mesh_error)?;
+    mesh_response_object(&meta, &bytes)
+}
+
+/// Runs bounded Taubin smoothing and/or topology-preserving QEM decimation on a cached mesh handle.
+#[wasm_bindgen(js_name = meshSmoothDecimate)]
+pub fn mesh_smooth_decimate(request_json: &str) -> Result<js_sys::Object, JsError> {
+    let request: veacom_core::mesh::service::MeshSmoothDecimateRequest =
+        serde_json::from_str(request_json)
+            .map_err(|e| JsError::new(&format!("Invalid smooth/decimate request: {e}")))?;
+    let (meta, bytes) = MESHES
+        .with_borrow_mut(|store| {
+            veacom_core::mesh::service::smooth_decimate_handle(store, &request)
+        })
+        .map_err(mesh_error)?;
+    mesh_response_object(&meta, &bytes)
+}
+
+/// Splits a cached surgical mesh by a 3D plane with watertight annular hole-bridging capping.
+#[wasm_bindgen(js_name = meshSplit)]
+pub fn mesh_split(request_json: &str) -> Result<js_sys::Object, JsError> {
+    let request: veacom_core::mesh::service::MeshSplitRequest = serde_json::from_str(request_json)
+        .map_err(|e| JsError::new(&format!("Invalid mesh split request: {e}")))?;
+    let (meta, bytes) = MESHES
+        .with_borrow_mut(|store| veacom_core::mesh::service::split_plane_handle(store, &request))
+        .map_err(mesh_error)?;
+    mesh_response_object(&meta, &bytes)
+}
+
+/// Extracts the medullary canal centerline and 3D inscribed radius profile from a cached endosteal mesh handle.
+#[wasm_bindgen(js_name = meshCenterline)]
+pub fn mesh_centerline(request_json: &str) -> Result<String, JsError> {
+    let request: veacom_core::mesh::service::MeshCenterlineRequest =
+        serde_json::from_str(request_json)
+            .map_err(|e| JsError::new(&format!("Invalid centerline request: {e}")))?;
+    let result = MESHES
+        .with_borrow_mut(|store| veacom_core::mesh::service::centerline_handle(store, &request))
+        .map_err(mesh_error)?;
+    json(result)
+}
+
+/// Evaluates exact 3D BVH signed distances for a batch of patient-mm query points against a cached mesh handle.
+#[wasm_bindgen(js_name = meshSdf)]
+pub fn mesh_sdf(request_json: &str) -> Result<String, JsError> {
+    let request: veacom_core::mesh::service::MeshSdfRequest = serde_json::from_str(request_json)
+        .map_err(|e| JsError::new(&format!("Invalid SDF query request: {e}")))?;
+    let result = MESHES
+        .with_borrow_mut(|store| veacom_core::mesh::service::sdf_query_handle(store, &request))
+        .map_err(mesh_error)?;
+    json(result)
+}
+
+/// Encodes a cached surgical mesh into a strictly de-identified little-endian binary STL buffer.
+#[wasm_bindgen(js_name = meshStl)]
+pub fn mesh_stl(request_json: &str) -> Result<js_sys::Uint8Array, JsError> {
+    let request: veacom_core::mesh::service::MeshStlRequest = serde_json::from_str(request_json)
+        .map_err(|e| JsError::new(&format!("Invalid STL export request: {e}")))?;
+    let bytes = MESHES
+        .with_borrow_mut(|store| veacom_core::mesh::service::stl_export_handle(store, &request))
+        .map_err(mesh_error)?;
+    Ok(js_sys::Uint8Array::from(bytes.as_slice()))
+}
+
+/// Releases cached surgical mesh handles and their BVHs back to baseline memory.
+#[wasm_bindgen(js_name = meshRelease)]
+pub fn mesh_release(request_json: &str) -> Result<String, JsError> {
+    let request: veacom_core::mesh::service::MeshReleaseRequest =
+        serde_json::from_str(request_json)
+            .map_err(|e| JsError::new(&format!("Invalid mesh release request: {e}")))?;
+    let result = MESHES
+        .with_borrow_mut(|store| veacom_core::mesh::service::release_handles(store, &request));
+    json(result)
 }

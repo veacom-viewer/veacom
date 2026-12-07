@@ -730,6 +730,23 @@ export function createWebBridge(): DesktopBridge {
       const { shape, affine, mask, roundWindow, apex } = request;
       return call({ op: 'cochlea', request: JSON.stringify({ shape, affine, mask, roundWindow, apex }) });
     },
+    async surgicalMesh(request) {
+      requireGeneration(request.generation);
+      if (request.op === 'extract') {
+        const series = openSeries.get(request.seriesId);
+        return call({
+          op: 'surgicalMesh',
+          meshOp: 'extract',
+          seriesId: request.seriesId,
+          options: JSON.stringify(request.options),
+          catalogRevision: request.catalogRevision ?? series?.catalogRevision,
+        });
+      }
+      if (request.op === 'stl') {
+        return call({ op: 'surgicalMesh', meshOp: 'stl', request: JSON.stringify({ handle: request.handle }) });
+      }
+      return call({ op: 'surgicalMesh', meshOp: request.op, request: JSON.stringify(request.request) });
+    },
     copyText: text => navigator.clipboard.writeText(text),
 
     // Exports end in the browser's downloads: DICOM (with a DICOMDIR when asked) and pictures as one ZIP, video as MP4.
