@@ -337,14 +337,13 @@ export class SurgicalMeshHandleRegistry {
     return id;
   }
 
-  /** Resolves a public handle, throwing if the worker recycled or the owning series closed/changed. */
+  /** Rejects stale handles on access. Keep the binding until release so callers can free an old revision. */
   resolve(
     publicHandle: number,
     isSeriesCurrent: (seriesId: string, catalogRevision?: number) => boolean,
   ): BoundMeshHandle {
     const rec = this.handles.get(publicHandle);
     if (!rec || rec.epoch !== this.epoch || !isSeriesCurrent(rec.seriesId, rec.catalogRevision)) {
-      this.handles.delete(publicHandle);
       throw new Error(`Surgical mesh handle ${publicHandle} not found or expired.`);
     }
     return rec;

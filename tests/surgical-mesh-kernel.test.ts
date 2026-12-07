@@ -287,6 +287,8 @@ describe('Step 3 Rust/WASM surgical 3D mesh codec and Desktop/Web bridge', () =>
     revisions.set('patient-b-series', 2);
     assert.throws(() => registry.resolve(bPeri, isCurrent), /not found or expired/);
     const bNew = registry.bind(2, epochB, 'patient-b-series', 2);
+    assert.deepEqual(registry.unbind([bPeri], false), [1]);
+    assert.deepEqual(registry.unbind([bPeri], false), []);
     assert.equal(registry.resolve(bNew, isCurrent).workerHandle, 2);
 
     // Removing the series explicitly drops its handles so later exports fail cleanly.
