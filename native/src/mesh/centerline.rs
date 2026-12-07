@@ -1,15 +1,13 @@
 //! Medullary endosteal canal centerline and 3D inscribed radius `r(s)` extractor.
 //! Slices the watertight endosteal canal shell along its principal longitudinal axis (found by exact 3x3 symmetric
-//! Jacobi eigendecomposition), finds each slice's largest closed cross-section centroid, refines the center inside
-//! the slice plane by exact 3D BVH signed-distance ascent, and splits the output into contiguous segments whenever
-//! solid bone interrupts the lumen so obstructions are never bridged and whole-canal minimums are withheld when
-//! coverage is incomplete.
+//! Jacobi eigendecomposition) and maximizes 3D wall clearance within the largest slice contour. When the widest
+//! station is across a wall, it searches for a reachable station before starting a new segment.
 
 use crate::mesh::bvh::MeshBvh;
 use crate::mesh::split::orthonormal_plane_basis;
 use crate::mesh::{MeshError, TriMesh};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// Hard ceiling on sampled axial stations per centerline call (explicitly validated, never silently truncated).
 pub const MAX_CENTERLINE_STATIONS: usize = 4000;
@@ -17,6 +15,13 @@ pub const MAX_CENTERLINE_STATIONS: usize = 4000;
 const MIN_LOOP_AREA_MM2: f64 = 0.04;
 /// Minimum 3D inscribed radius (mm) accepted for a valid station.
 const MIN_INSCRIBED_RADIUS_MM: f64 = 0.05;
+/// Stop refining once a cell cannot improve the inscribed radius by 0.025 mm.
+const RADIUS_TOLERANCE_MM: f64 = 0.025;
+/// Limit refinement work across all stations. Exhaustion is an error, not a missing lumen.
+const MAX_SEARCH_CELLS: usize = 2_000_000;
+
+#[cfg(test)]
+mod tests;
 
 /// One sampled axial station along the medullary canal centerline.
 #[derive(Clone, Debug, Serialize)]
@@ -66,6 +71,13 @@ pub struct CanalCenterline {
 type EdgeKey = (u32, u32);
 type SliceSeg = (EdgeKey, EdgeKey, [f64; 2], [f64; 2]);
 type BestLoop = (f64, f64, f64, Vec<([f64; 2], [f64; 2])>);
+
+#[derive(PartialEq, Eq)]
+enum Visibility {
+    Visible,
+    Occluded,
+    WholeCellOccluded,
+}
 
 /// Extracts the medullary canal centerline and exact 3D inscribed radius `r(s)` from a watertight `endosteum` mesh
 /// and its `MeshBvh`. `step_mm` sets axial sampling spacing (e.g. `2.0` mm); `trim_mm` trims flat end caps (`4.0` mm).
@@ -155,6 +167,7 @@ pub fn extract_canal_centerline(
     let mut missing_slice_count = 0usize;
     let mut wall_breaks = 0usize;
     let mut segs: Vec<SliceSeg> = Vec::with_capacity(128);
+    let mut remaining_cells = MAX_SEARCH_CELLS;
 
     let to_world = |s: f64, u: f64, v: f64| -> [f64; 3] {
         [
@@ -233,28 +246,68 @@ pub fn extract_canal_centerline(
             }
         }
 
+        let project =
+            |p: [f64; 3]| [u_axis, v_axis].map(|v| v[0] * p[0] + v[1] * p[1] + v[2] * p[2]);
         let station_opt = if segs.len() >= 3 {
-            extract_slice_station(s, &segs, endosteum, bvh, &to_world, u_axis, v_axis)
+            let previous = current_seg.last().map(|st| st.point);
+            let wall = |p: [f64; 2], half: f64| {
+                let hit = bvh.signed_distance(endosteum, to_world(s, p[0], p[1]))?;
+                let radius = -hit.signed_distance;
+                // The farthest corner from this particular wall point bounds clearance throughout
+                // the cell, especially near a flat end cap parallel to the slice.
+                let q = project(hit.closest_point);
+                let farthest = (radius * radius
+                    + 2.0 * half * ((q[0] - p[0]).abs() + (q[1] - p[1]).abs() + half))
+                    .sqrt();
+                Some((radius, farthest))
+            };
+            let visibility = |p: [f64; 2], diagonal: f64| {
+                let Some(prev) = previous else {
+                    return Visibility::Visible;
+                };
+                let target = to_world(s, p[0], p[1]);
+                if !bvh.intersects_segment(prev, target) {
+                    return Visibility::Visible;
+                }
+                // At fraction t, rays to this square lie within t * diagonal of the centre ray.
+                // An exterior sample deeper than that proves every ray crosses the wall.
+                let blocked = diagonal > 0.0
+                    && [0.5, 0.25, 0.75, 0.125, 0.375, 0.625, 0.875]
+                        .into_iter()
+                        .any(|t| {
+                            let q = [0, 1, 2].map(|i| prev[i] + t * (target[i] - prev[i]));
+                            bvh.signed_distance(endosteum, q)
+                                .is_some_and(|hit| hit.signed_distance > t * diagonal + 1e-9)
+                        });
+                if blocked {
+                    Visibility::WholeCellOccluded
+                } else {
+                    Visibility::Occluded
+                }
+            };
+            widest_slice_point(
+                &segs,
+                previous.map(project),
+                wall,
+                visibility,
+                &mut remaining_cells,
+            )?
+            .map(|(p, radius, area)| CanalStation {
+                s_mm: s,
+                point: to_world(s, p[0], p[1]),
+                inscribed_radius_mm: radius,
+                area_mm2: area,
+            })
         } else {
             None
         };
 
         if let Some(st) = station_opt {
-            // Also verify the midpoint between consecutive stations stays inside the lumen so a solid septum thinner
-            // than `step_mm` breaks the segment rather than bridging solid bone.
-            if let Some(prev) = current_seg.last() {
-                let mid = [
-                    0.5 * (prev.point[0] + st.point[0]),
-                    0.5 * (prev.point[1] + st.point[1]),
-                    0.5 * (prev.point[2] + st.point[2]),
-                ];
-                let mid_inside = bvh
-                    .signed_distance(endosteum, mid)
-                    .is_some_and(|h| h.signed_distance < 0.0);
-                if !mid_inside {
-                    segments_raw.push(std::mem::take(&mut current_seg));
-                    wall_breaks += 1;
-                }
+            if let Some(prev) = current_seg.last()
+                && bvh.intersects_segment(prev.point, st.point)
+            {
+                segments_raw.push(std::mem::take(&mut current_seg));
+                wall_breaks += 1;
             }
             current_seg.push(st);
         } else {
@@ -330,15 +383,13 @@ pub fn extract_canal_centerline(
     })
 }
 
-fn extract_slice_station(
-    s: f64,
+fn widest_slice_point(
     segs: &[SliceSeg],
-    endosteum: &TriMesh,
-    bvh: &MeshBvh,
-    to_world: &impl Fn(f64, f64, f64) -> [f64; 3],
-    u_axis: [f64; 3],
-    v_axis: [f64; 3],
-) -> Option<CanalStation> {
+    previous_uv: Option<[f64; 2]>,
+    wall: impl Fn([f64; 2], f64) -> Option<(f64, f64)>,
+    visibility: impl Fn([f64; 2], f64) -> Visibility,
+    remaining_cells: &mut usize,
+) -> Result<Option<([f64; 2], f64, f64)>, MeshError> {
     let mut adj: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(segs.len());
     for (si, &(from_k, _, _, _)) in segs.iter().enumerate() {
         adj.entry(from_k).or_default().push(si);
@@ -386,68 +437,123 @@ fn extract_slice_station(
             best_loop = Some((area, cx / (3.0 * area2), cy / (3.0 * area2), ring_segs));
         }
     }
-    let (area, mut u_c, mut v_c, best_ring) = best_loop?;
-
-    // Refine center inside the slice plane by ascending the exact 3D BVH inscribed distance `-signed_distance`.
-    let mut pt = to_world(s, u_c, v_c);
-    let mut best_hit = bvh.signed_distance(endosteum, pt)?;
-    if best_hit.signed_distance >= 0.0 {
-        let inv = 1.0 / best_ring.len() as f64;
-        u_c = best_ring
-            .iter()
-            .map(|(a, b)| 0.5 * (a[0] + b[0]))
-            .sum::<f64>()
-            * inv;
-        v_c = best_ring
-            .iter()
-            .map(|(a, b)| 0.5 * (a[1] + b[1]))
-            .sum::<f64>()
-            * inv;
-        pt = to_world(s, u_c, v_c);
-        best_hit = bvh.signed_distance(endosteum, pt)?;
-    }
-    let mut best_r = (-best_hit.signed_distance).max(0.0);
-    let approx_r = (area / std::f64::consts::PI).sqrt();
-    let mut step_len = (approx_r * 0.25).clamp(0.05, 0.4);
-    for _ in 0..12 {
-        let away = [
-            pt[0] - best_hit.closest_point[0],
-            pt[1] - best_hit.closest_point[1],
-            pt[2] - best_hit.closest_point[2],
-        ];
-        let du = away[0] * u_axis[0] + away[1] * u_axis[1] + away[2] * u_axis[2];
-        let dv = away[0] * v_axis[0] + away[1] * v_axis[1] + away[2] * v_axis[2];
-        let dlen = (du * du + dv * dv).sqrt();
-        if dlen < 1e-9 || step_len < 1e-3 {
-            break;
+    let Some((area, cx, cy, ring)) = best_loop else {
+        return Ok(None);
+    };
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    for &(p, _) in &ring {
+        for i in 0..2 {
+            lo[i] = lo[i].min(p[i]);
+            hi[i] = hi[i].max(p[i]);
         }
-        let cand_u = u_c + (du / dlen) * step_len;
-        let cand_v = v_c + (dv / dlen) * step_len;
-        let cand_pt = to_world(s, cand_u, cand_v);
-        if let Some(hit) = bvh.signed_distance(endosteum, cand_pt) {
-            let r = (-hit.signed_distance).max(0.0);
-            if r > best_r {
-                u_c = cand_u;
-                v_c = cand_v;
-                pt = cand_pt;
-                best_hit = hit;
-                best_r = r;
-                step_len *= 0.8;
-                continue;
+    }
+
+    let mut search = |require_visible: bool| -> Result<_, MeshError> {
+        let mut best = [cx, cy];
+        let mut best_radius = f64::NEG_INFINITY;
+        for p in [previous_uv, Some(best)].into_iter().flatten() {
+            if contour_clearance(p, &ring) > 0.0
+                && let Some((r, _)) = wall(p, 0.0)
+                && r > best_radius + 1e-9
+                && (!require_visible || visibility(p, 0.0) == Visibility::Visible)
+            {
+                best = p;
+                best_radius = r;
             }
         }
-        step_len *= 0.5;
-    }
 
-    if best_r > MIN_INSCRIBED_RADIUS_MM {
-        Some(CanalStation {
-            s_mm: s,
-            point: pt,
-            inscribed_radius_mm: best_r,
-            area_mm2: area,
-        })
+        // Square subdivision (the polylabel bound). Signed clearance is 1-Lipschitz:
+        // no point in a square can gain more than its half-diagonal over the centre.
+        let half = (hi[0] - lo[0]).max(hi[1] - lo[1]) * 0.5;
+        let mid = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
+        // Find interior seeds across disconnected lobes before refining near the edge
+        // of one lobe. Switch to depth first when the working queue reaches its ceiling.
+        let mut cells = VecDeque::from([(mid, half)]);
+        while let Some((p, half)) = cells.pop_front() {
+            *remaining_cells = remaining_cells.checked_sub(1).ok_or_else(|| {
+                MeshError::Failed("Canal clearance search exceeded its refinement budget".into())
+            })?;
+            let goal = if best_radius > MIN_INSCRIBED_RADIUS_MM {
+                best_radius + RADIUS_TOLERANCE_MM
+            } else {
+                MIN_INSCRIBED_RADIUS_MM
+            };
+            let diagonal = half * std::f64::consts::SQRT_2;
+            let in_plane = contour_clearance(p, &ring);
+            if in_plane + diagonal <= goal {
+                continue;
+            }
+            if in_plane > 0.0 {
+                let Some((r, wall_bound)) = wall(p, half) else {
+                    return Ok(None);
+                };
+                if (r + diagonal).min(wall_bound) <= goal {
+                    continue;
+                }
+                let sight = if require_visible {
+                    visibility(p, diagonal)
+                } else {
+                    Visibility::Visible
+                };
+                if sight == Visibility::Visible && r > best_radius + 1e-9 {
+                    best = p;
+                    best_radius = r;
+                }
+                // Visibility may change at a silhouette. Resolve remaining mixed cells to the
+                // same physical tolerance as the radius search.
+                if sight == Visibility::WholeCellOccluded
+                    || (sight == Visibility::Occluded && diagonal <= RADIUS_TOLERANCE_MM)
+                {
+                    continue;
+                }
+            }
+            let h = half * 0.5;
+            for dx in [-h, h] {
+                for dy in [-h, h] {
+                    let child = ([p[0] + dx, p[1] + dy], h);
+                    if cells.len() < 4096 {
+                        cells.push_back(child);
+                    } else {
+                        cells.push_front(child);
+                    }
+                }
+            }
+        }
+        Ok((best_radius > MIN_INSCRIBED_RADIUS_MM).then_some((best, best_radius, area)))
+    };
+    let Some(widest) = search(false)? else {
+        return Ok(None);
+    };
+    if previous_uv.is_some() && visibility(widest.0, 0.0) != Visibility::Visible {
+        return Ok(search(true)?.or(Some(widest)));
+    }
+    Ok(Some(widest))
+}
+
+/// Signed distance from a slice point to the selected loop, positive inside. This restricts
+/// the search to this contour even if its bounding box overlaps another lumen.
+fn contour_clearance([x, y]: [f64; 2], edges: &[([f64; 2], [f64; 2])]) -> f64 {
+    let mut inside = false;
+    let mut nearest_sq = f64::INFINITY;
+    for &([ax, ay], [bx, by]) in edges {
+        let dx = bx - ax;
+        let dy = by - ay;
+        if (ay > y) != (by > y) && x < ax + (y - ay) * dx / dy {
+            inside = !inside;
+        }
+        let len_sq = dx * dx + dy * dy;
+        let t = if len_sq == 0.0 {
+            0.0
+        } else {
+            (((x - ax) * dx + (y - ay) * dy) / len_sq).clamp(0.0, 1.0)
+        };
+        nearest_sq = nearest_sq.min((x - ax - t * dx).powi(2) + (y - ay - t * dy).powi(2));
+    }
+    if inside {
+        nearest_sq.sqrt()
     } else {
-        None
+        -nearest_sq.sqrt()
     }
 }
 

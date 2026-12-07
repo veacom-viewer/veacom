@@ -202,6 +202,33 @@ impl MeshBvh {
             + self.v_tris.capacity() * size_of::<u32>()
     }
 
+    /// Tests the full closed segment against the surface, including edge and coplanar contact.
+    pub(super) fn intersects_segment(&self, a: [f64; 3], b: [f64; 3]) -> bool {
+        !self.nodes.is_empty() && self.segment_hits_node(0, a, b)
+    }
+
+    fn segment_hits_node(&self, index: usize, a: [f64; 3], b: [f64; 3]) -> bool {
+        let node = self.nodes[index];
+        let mut interval = [0.0, 1.0];
+        for axis in 0..3 {
+            let lo = f64::from(node.min[axis]) - CONTACT_EPS_MM;
+            let hi = f64::from(node.max[axis]) + CONTACT_EPS_MM;
+            if !clip_nonnegative(a[axis] - lo, b[axis] - lo, &mut interval)
+                || !clip_nonnegative(hi - a[axis], hi - b[axis], &mut interval)
+            {
+                return false;
+            }
+        }
+        if node.count == 0 {
+            return self.segment_hits_node(index + 1, a, b)
+                || self.segment_hits_node(node.left_or_first as usize, a, b);
+        }
+        let first = node.left_or_first as usize;
+        self.leaf_verts[first..first + node.count as usize]
+            .iter()
+            .any(|tri| segment_hits_triangle(a, b, tri.map(f64_pos)))
+    }
+
     /// Exact `f64` Bærentzen-Aanæs (2005) angle-weighted pseudo-normal evaluated on demand for the winning feature.
     fn feature_pseudo_normal(
         &self,
@@ -893,6 +920,52 @@ fn aabb_dist_sq(lo: &[f32; 3], hi: &[f32; 3], p: [f64; 3]) -> f64 {
     dx * dx + dy * dy + dz * dz
 }
 
+const CONTACT_EPS_MM: f64 = 1e-9;
+
+/// Clips a segment's parameter interval to the half-space with nonnegative signed distance.
+fn clip_nonnegative(start: f64, end: f64, interval: &mut [f64; 2]) -> bool {
+    if start < 0.0 {
+        if end < 0.0 {
+            return false;
+        }
+        interval[0] = interval[0].max(start / (start - end));
+    } else if end < 0.0 {
+        interval[1] = interval[1].min(start / (start - end));
+    }
+    interval[0] <= interval[1]
+}
+
+fn segment_hits_triangle(a: [f64; 3], b: [f64; 3], tri: [[f64; 3]; 3]) -> bool {
+    let normal = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+    if normal == [0.0; 3] {
+        return false;
+    }
+    let tolerance = |n: [f64; 3]| CONTACT_EPS_MM * (n[0].abs() + n[1].abs() + n[2].abs());
+    let mut interval = [0.0, 1.0];
+    let da = dot(normal, sub(a, tri[0]));
+    let db = dot(normal, sub(b, tri[0]));
+    let eps = tolerance(normal);
+    if !clip_nonnegative(da + eps, db + eps, &mut interval)
+        || !clip_nonnegative(eps - da, eps - db, &mut interval)
+    {
+        return false;
+    }
+    // Clipping against all three edges also handles segments lying in the face plane.
+    for i in 0..3 {
+        let edge = sub(tri[(i + 1) % 3], tri[i]);
+        let inward = cross(normal, edge);
+        let eps = tolerance(inward);
+        if !clip_nonnegative(
+            dot(inward, sub(a, tri[i])) + eps,
+            dot(inward, sub(b, tri[i])) + eps,
+            &mut interval,
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Exact Voronoi-region closest point on triangle `(a, b, c)` to point `p` (Ericson, Real-Time Collision Detection §5.1.5).
 #[inline]
 fn closest_point_triangle(
@@ -1003,5 +1076,32 @@ fn normalize(v: [f64; 3]) -> [f64; 3] {
         [v[0] / len, v[1] / len, v[2] / len]
     } else {
         [0.0, 0.0, 1.0]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segment_triangle_contact_includes_edges_and_coplanar_segments() {
+        let mesh = TriMesh {
+            positions: vec![[0., 0., 0.], [2., 0., 0.], [0., 2., 0.]],
+            indices: vec![[0, 1, 2]],
+        };
+        let bvh = MeshBvh::build(&mesh);
+        for (a, b) in [
+            ([0.5, 0.5, -3.], [0.5, 0.5, 1.]),
+            ([1., 1., -3.], [1., 1., 1.]),
+            ([0., 0., -3.], [0., 0., 0.]),
+            ([-1., 1., 0.], [3., 1., 0.]),
+            ([0.5, 0.5, 0.], [0.5, 0.5, 0.]),
+        ] {
+            assert!(bvh.intersects_segment(a, b));
+            assert!(bvh.intersects_segment(b, a));
+        }
+        assert!(!bvh.intersects_segment([1.5, 1.5, -3.], [1.5, 1.5, 1.]));
+        assert!(!bvh.intersects_segment([1.5, 1.5, 0.], [2., 1.5, 0.]));
+        assert!(!bvh.intersects_segment([0.5, 0.5, 0.1], [0.5, 0.5, 1.]));
     }
 }
