@@ -3,7 +3,7 @@
 // plane splits, provides 6-DOF cut-and-swing controls with 3D gizmos and live 2D MPR sync, evaluates live IM nail
 // cortical breach / Poller-screw guidance via BVH SDF, runs Single-Cut vs. Bifocal RPM auto-planning, and exports
 // sanitized post-op STL surfaces.
-import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import type { RefObject } from 'react';
 import type { Vec3, Volume } from '../model';
 import { useTranslation } from '../i18n/react';
@@ -11,17 +11,23 @@ import type { MessageKey } from '../i18n';
 import {
   extractCanalCenterline, extractSurgicalDualShell, querySurgicalMeshSdf, releaseSurgicalMeshes, splitSurgicalMesh,
 } from '../api';
+import { selectOsteotomyBone } from '../imaging/surgical/boneSelection';
+import { hasFragmentMotion, prepareOsteotomyExport, saveOsteotomyExport } from '../imaging/surgical/osteotomyExport';
 import type { CanalCenterline, SurgicalTriMesh } from '../imaging/surgical/meshCodec';
+import { cutCorticalContour } from '../imaging/surgical/cutContour';
 import type { Ortho3dLandmarks, Ortho3dSide } from '../imaging/surgical/ortho3d';
-import { defaultNailForBone, findImNailSpec, IM_NAIL_CATALOG } from '../imaging/surgical/imNails';
 import {
-  encodeTransformedFragmentsStl, evaluateImNailFit, evaluateOsteotomyPlan, isolateDiaphysealStations,
+  catalogNailLength, changeNailModelPose, defaultNailForBone, findImNailSpec, IM_NAIL_CATALOG, imNailLengthMm, imNailTipAtLength,
+} from '../imaging/surgical/imNails';
+import {
+  evaluateImNailFit, evaluateOsteotomyPlan, hasContinuousCanal, isolateDiaphysealStations,
   projectPostOpAlignment, solveSingleVsBifocalRpm, type ImNailFitEvaluation, type OsteotomyBone, type OsteotomyCutSpec,
   type RpmCandidatePlan, type RpmFeasibilityResult,
 } from '../imaging/surgical/osteotomy3d';
-import { add3, scale3, sub3, unit3 } from '../imaging/surgical/se3';
+import { awaitMeshReply, splitOsteotomyCortex, type OsteotomyFragments } from '../imaging/surgical/osteotomySplit';
+import { sub3, unit3 } from '../imaging/surgical/se3';
 import {
-  computeSmartBoneCrop, OSTEOTOMY_3D_LAYER_ID, OsteotomySceneLayer, type OsteotomyFragmentView,
+  orientOsteotomyPlaneNormal, OSTEOTOMY_3D_LAYER_ID, OsteotomySceneLayer, type OsteotomyFragmentView,
 } from '../ui/scene3d/osteotomyScene';
 import { surgicalSceneKey } from '../ui/scene3d/surgicalSceneStore';
 import type { SurgerySession } from './VolumeView';
@@ -36,13 +42,29 @@ interface ExtractedBoneSession {
   readonly boundsMax: Vec3;
   readonly triangleCount: number;
   readonly watertight: boolean;
+  readonly unsmoothed: boolean;
   readonly centerline: CanalCenterline | null;
 }
 
-interface SplitFragmentsState {
-  readonly handles: readonly number[];
-  readonly meshes: readonly SurgicalTriMesh[];
-  readonly loopCounts: readonly number[];
+const MESH_REPLY_TIMEOUT_MS = 120_000;
+
+function canalDistanceQuery(generation: number | undefined, handle: number, current: () => boolean, timeoutMessage: string) {
+  return async (points: readonly Vec3[]) => {
+    if (!current()) throw new DOMException('The plan changed.', 'AbortError');
+    const reply = await awaitMeshReply(querySurgicalMeshSdf(generation, { handle, points }), MESH_REPLY_TIMEOUT_MS, timeoutMessage);
+    if (!current()) throw new DOMException('The plan changed.', 'AbortError');
+    return reply.hits;
+  };
+}
+
+interface NailFitReply {
+  readonly split: OsteotomyFragments;
+  readonly cuts: readonly OsteotomyCutSpec[];
+  readonly specId: string;
+  readonly diameterMm: number;
+  readonly entry: Vec3;
+  readonly tip: Vec3;
+  readonly result: ImNailFitEvaluation | null;
 }
 
 function defaultNailBoundsFromSession(bone: ExtractedBoneSession): { entry: Vec3; tip: Vec3 } {
@@ -79,7 +101,6 @@ function makeDefaultCut(id: string, bone: ExtractedBoneSession, fracFromTop: num
       bone.boundsMax[2] - fracFromTop * (bone.boundsMax[2] - bone.boundsMin[2]),
     ];
   }
-  const estDiam = Math.min(bone.boundsMax[0] - bone.boundsMin[0], bone.boundsMax[1] - bone.boundsMin[1]);
   return {
     id,
     origin,
@@ -89,7 +110,6 @@ function makeDefaultCut(id: string, bone: ExtractedBoneSession, fracFromTop: num
     axialDeg: 0,
     translationMm: [0, 0, 0],
     wedgeMode: 'neutral',
-    boneDiameterMm: Math.max(16, Math.min(42, estDiam * 0.6 || 22.5)),
   };
 }
 
@@ -97,10 +117,12 @@ function orderCutsProximalFirst(cuts: readonly OsteotomyCutSpec[]): OsteotomyCut
   return [...cuts].sort((a, b) => b.origin[2] - a.origin[2]);
 }
 
-export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, landmarks, boneDimmed, onStatus }: {
+export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, stageActive, onPlanChange, side, landmarks, boneDimmed, onStatus }: {
   volume: Volume;
   sessionRef: RefObject<SurgerySession | null>;
   sceneReady: boolean;
+  stageActive: boolean;
+  onPlanChange: (hasPlan: boolean) => void;
   side: Ortho3dSide;
   landmarks: Ortho3dLandmarks;
   boneDimmed: boolean;
@@ -113,8 +135,11 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
   const [thresholdHu, setThresholdHu] = useState(325);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState('');
+  const [exporting, setExporting] = useState(false);
   const [extracted, setExtracted] = useState<ExtractedBoneSession | null>(null);
-  const [splitState, setSplitState] = useState<SplitFragmentsState | null>(null);
+  const hasPlan = extracted !== null || busy;
+  useEffect(() => { onPlanChange(hasPlan); }, [hasPlan, onPlanChange]);
+  const [splitState, setSplitState] = useState<OsteotomyFragments | null>(null);
   const [cuts, setCuts] = useState<OsteotomyCutSpec[]>([]);
   const [selectedCutIndex, setSelectedCutIndex] = useState(0);
 
@@ -122,18 +147,30 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
   const [showGhost, setShowGhost] = useState(true);
   const [showCanal, setShowCanal] = useState(true);
 
-  const [rpmResult, setRpmResult] = useState<RpmFeasibilityResult | null>(null);
+  const [solvedRpm, setRpmResult] = useState<RpmFeasibilityResult | null>(null);
   const [showNail, setShowNail] = useState(false);
   const [nailSpecId, setNailSpecId] = useState(() => defaultNailForBone('femur').id);
   const [nailDiameterMm, setNailDiameterMm] = useState(() => defaultNailForBone('femur').defaultDiameterMm);
   const [nailEntry, setNailEntry] = useState<Vec3>([0, 0, 100]);
   const [nailTip, setNailTip] = useState<Vec3>([0, 0, -100]);
-  const [nailFit, setNailFit] = useState<ImNailFitEvaluation | null>(null);
+  const activeNailSpec = findImNailSpec(nailSpecId);
+  const currentNailLength = imNailLengthMm(nailEntry, nailTip, activeNailSpec.anteriorBowRadiusMm);
+  const catalogLength = catalogNailLength(activeNailSpec, currentNailLength);
+  const rpmResult = solvedRpm?.nailSpecId === nailSpecId && solvedRpm.nailDiameterMm === nailDiameterMm
+    && solvedRpm.nailLengthMm !== undefined && Math.abs(solvedRpm.nailLengthMm - currentNailLength) < 1e-6
+    ? solvedRpm : null;
+  const [fitReply, setFitReply] = useState<NailFitReply | null>(null);
+  const [fitAttempt, setFitAttempt] = useState(0);
+  const hasCurrentSplit = splitState !== null && !busy;
+  const currentFit = hasCurrentSplit && showNail && fitReply?.split === splitState && fitReply.cuts === cuts
+    && fitReply.specId === nailSpecId && fitReply.diameterMm === nailDiameterMm
+    && fitReply.entry === nailEntry && fitReply.tip === nailTip ? fitReply : null;
+  const nailFit = currentFit?.result ?? null;
 
   const layerRef = useRef<OsteotomySceneLayer | null>(null);
   const liveDragRef = useRef<HTMLDivElement>(null);
   const opEpochRef = useRef(0);
-  const fitEpochRef = useRef(0);
+  const splitHandlesRef = useRef<readonly number[]>([]);
   const activeHandlesRef = useRef<Set<number>>(new Set());
 
   const evaluation = evaluateOsteotomyPlan(cuts);
@@ -159,7 +196,7 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
     setSplitState(null);
     setCuts([]);
     setRpmResult(null);
-    setNailFit(null);
+    setFitReply(null);
     setShowNail(false);
     setErrorText('');
     onStatus('');
@@ -173,105 +210,54 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
     boneSession: ExtractedBoneSession,
     nextCuts: readonly OsteotomyCutSpec[],
     epoch: number,
-  ): Promise<SplitFragmentsState | null> => {
+  ): Promise<OsteotomyFragments | null> => {
     const gen = volume.series.engineGeneration;
+    releaseTrackedHandles(splitHandlesRef.current);
+    splitHandlesRef.current = [];
+    setSplitState(null);
+    setErrorText('');
+    const release = (handles: number[]) => { void releaseSurgicalMeshes(gen, { handles }).catch(() => {}); };
+    const current = () => epoch === opEpochRef.current;
     if (nextCuts.length === 0) {
-      setSplitState(prev => {
-        if (prev) releaseTrackedHandles(prev.handles);
-        return null;
-      });
-      return null;
+      const intact = { handles: [], meshes: [boneSession.cortexMesh], loopCounts: [] };
+      setSplitState(intact);
+      return intact;
     }
-    const ordered = orderCutsProximalFirst(nextCuts);
-    const createdHandles: number[] = [];
-    const splitWithFallback = async (handle: number, origin: Vec3, normal: Vec3) => {
-      try {
-        return await splitSurgicalMesh(gen, { handle, origin, normal, buildBvh: false, includeGeometry: true });
-      } catch (firstErr) {
-        const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
-        if (!/cap|ear|loop|intersect/i.test(msg)) throw firstErr;
-        // Real clinical CTs can land coplanar with a voxel slice or hit bone-kernel trabecular pinholes;
-        // nudge 0.37 mm off-grid and fall back to the watertight outer periosteum shell if needed.
-        const nudged: Vec3 = [origin[0], origin[1], origin[2] + 0.37];
-        try {
-          return await splitSurgicalMesh(gen, { handle, origin: nudged, normal, buildBvh: false, includeGeometry: true });
-        } catch {
-          if (handle !== boneSession.cortexHandle || boneSession.periosteumHandle === handle) throw firstErr;
-          return await splitSurgicalMesh(gen, {
-            handle: boneSession.periosteumHandle,
-            origin: nudged,
-            normal,
-            buildBvh: false,
-            includeGeometry: true,
-          });
-        }
-      }
-    };
     try {
-      const sp1 = await splitWithFallback(boneSession.cortexHandle, ordered[0].origin, ordered[0].normal);
-      createdHandles.push(sp1.meta.positiveHandle, sp1.meta.negativeHandle);
-      if (epoch !== opEpochRef.current) {
-        void releaseSurgicalMeshes(gen, { handles: createdHandles }).catch(() => {});
+      const ordered = orderCutsProximalFirst(nextCuts);
+      const contours = new Map<string, readonly Vec3[]>();
+      let sourceMesh = boneSession.cortexMesh;
+      const split = await splitOsteotomyCortex(boneSession.cortexHandle, ordered,
+        async (handle, origin, normal) => {
+          const cut = ordered[contours.size];
+          contours.set(cut.id, cutCorticalContour(sourceMesh, origin, normal));
+          const result = await awaitMeshReply(
+            splitSurgicalMesh(gen, { handle, origin, normal, buildBvh: false, includeGeometry: true }),
+            MESH_REPLY_TIMEOUT_MS, t('ortho3d.ost.operationTimedOut'),
+            late => release([late.meta.positiveHandle, late.meta.negativeHandle]),
+          );
+          if (result.negative) sourceMesh = result.negative;
+          return result;
+        }, release, current, t('ortho3d.ost.cutMissed'));
+      if (!split) return null;
+      if (!current()) {
+        release([...split.handles]);
         return null;
       }
-      if (!sp1.positive || !sp1.negative || sp1.meta.positive.triangleCount === 0 || sp1.meta.negative.triangleCount === 0) {
-        void releaseSurgicalMeshes(gen, { handles: createdHandles }).catch(() => {});
-        setErrorText(t('ortho3d.ost.cutMissed'));
-        return null;
-      }
-
-      if (ordered.length === 1) {
-        for (const h of createdHandles) activeHandlesRef.current.add(h);
-        const nextSplit: SplitFragmentsState = {
-          handles: createdHandles,
-          meshes: [sp1.positive, sp1.negative],
-          loopCounts: [sp1.meta.cutLoopCount],
-        };
-        setSplitState(prev => {
-          if (prev) releaseTrackedHandles(prev.handles);
-          return nextSplit;
-        });
-        setErrorText('');
-        return nextSplit;
-      }
-
-      // 2-level bifocal split: Cut 2 divides the distal (`negative`) fragment of Cut 1 into middle + distal.
-      const sp2 = await splitWithFallback(sp1.meta.negativeHandle, ordered[1].origin, ordered[1].normal);
-      createdHandles.push(sp2.meta.positiveHandle, sp2.meta.negativeHandle);
-      if (epoch !== opEpochRef.current) {
-        void releaseSurgicalMeshes(gen, { handles: createdHandles }).catch(() => {});
-        return null;
-      }
-      if (!sp2.positive || !sp2.negative || sp2.meta.positive.triangleCount === 0 || sp2.meta.negative.triangleCount === 0) {
-        void releaseSurgicalMeshes(gen, { handles: createdHandles }).catch(() => {});
-        setErrorText(t('ortho3d.ost.cutMissed'));
-        return null;
-      }
-      // Intermediate `sp1.meta.negativeHandle` is superseded by sp2's positive (middle) and negative (distal).
-      void releaseSurgicalMeshes(gen, { handles: [sp1.meta.negativeHandle] }).catch(() => {});
-      const keptHandles = [sp1.meta.positiveHandle, sp2.meta.positiveHandle, sp2.meta.negativeHandle];
-      for (const h of keptHandles) activeHandlesRef.current.add(h);
-      const nextSplit: SplitFragmentsState = {
-        handles: keptHandles,
-        meshes: [sp1.positive, sp2.positive, sp2.negative],
-        loopCounts: [sp1.meta.cutLoopCount, sp2.meta.cutLoopCount],
-      };
-      setSplitState(prev => {
-        if (prev) releaseTrackedHandles(prev.handles);
-        return nextSplit;
-      });
-      setErrorText('');
-      return nextSplit;
+      for (const handle of split.handles) activeHandlesRef.current.add(handle);
+      splitHandlesRef.current = split.handles;
+      setCuts(latest => latest.map(cut => {
+        const corticalContour = contours.get(cut.id);
+        return corticalContour ? { ...cut, corticalContour, wedgeMode: corticalContour.length ? cut.wedgeMode : 'neutral' } : cut;
+      }));
+      setSplitState(split);
+      return split;
     } catch (caught) {
-      if (createdHandles.length) void releaseSurgicalMeshes(gen, { handles: createdHandles }).catch(() => {});
-      if (epoch === opEpochRef.current) {
-        setErrorText(caught instanceof Error ? caught.message : String(caught));
-      }
+      if (current()) setErrorText(caught instanceof Error ? caught.message : String(caught));
       return null;
     }
   };
 
-  // Extract 3D dual-shell bone, extract canal centerline, run RPM auto-plan, and create initial cut in one click!
   const handleExtractBone = async () => {
     const epoch = ++opEpochRef.current;
     setBusy(true);
@@ -281,30 +267,40 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
     setExtracted(null);
     setSplitState(null);
     setRpmResult(null);
-    setNailFit(null);
+    setFitReply(null);
     setCuts([]);
 
     const gen = volume.series.engineGeneration;
     try {
-      const crop = computeSmartBoneCrop(volume.series, side, bone, landmarks);
+      const selection = await selectOsteotomyBone(volume, side, bone, landmarks, thresholdHu, () => epoch === opEpochRef.current);
+      if (epoch !== opEpochRef.current) return;
       const baseOpts = {
         thresholdHu,
-        crop,
+        ...selection,
         includeCortex: true,
         smoothMaxDispMm: 0.25,
         targetTriangles: 120_000,
         buildBvh: true,
         includeGeometry: true,
       };
+      const extract = (smoothIterations: number) => awaitMeshReply(
+        extractSurgicalDualShell(volume.series, { ...baseOpts, smoothIterations }),
+        MESH_REPLY_TIMEOUT_MS, t('ortho3d.ost.operationTimedOut'), late => {
+          const { periosteumHandle, endosteumHandle, cortexHandle } = late.meta;
+          void releaseSurgicalMeshes(gen, { handles: [periosteumHandle, endosteumHandle, ...(cortexHandle === undefined ? [] : [cortexHandle])] }).catch(() => {});
+        },
+      );
       let ext;
+      let unsmoothed = false;
       try {
-        ext = await extractSurgicalDualShell(volume.series, { ...baseOpts, smoothIterations: 4 });
+        ext = await extract(4);
       } catch (smoothErr) {
         // Real clinical CTs with thin osteopenic trabecular bridges can trigger the strict no-intersection
         // smoother guard; retry once with smoothIterations=0 to return the exact watertight marching-tetrahedra bone.
         const msg = smoothErr instanceof Error ? smoothErr.message : String(smoothErr);
-        if (!/smooth|intersect/i.test(msg)) throw smoothErr;
-        ext = await extractSurgicalDualShell(volume.series, { ...baseOpts, smoothIterations: 0 });
+        if (!msg.includes('Unable to smooth the mesh without a surface intersection') || epoch !== opEpochRef.current) throw smoothErr;
+        ext = await extract(0);
+        unsmoothed = true;
       }
       const baseHandles = [
         ext.meta.periosteumHandle,
@@ -317,10 +313,11 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
       }
       for (const h of baseHandles) activeHandlesRef.current.add(h);
 
-      const cortexHandle = ext.meta.cortexHandle ?? ext.meta.periosteumHandle;
-      const cortexMesh = ext.cortex ?? ext.periosteum;
+      const cortexHandle = ext.meta.cortexHandle;
+      const cortexMesh = ext.cortex;
       const endosteumMesh = ext.endosteum ?? { positions: new Float32Array(0), indices: new Uint32Array(0) };
-      if (!cortexMesh || cortexMesh.indices.length === 0) {
+      if (cortexHandle === undefined || !cortexMesh?.indices.length || !ext.meta.cortex) {
+        releaseTrackedHandles(baseHandles);
         setErrorText(t('ortho3d.ost.emptyMesh'));
         return;
       }
@@ -328,18 +325,18 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
       let centerline: CanalCenterline | null = null;
       if (ext.meta.endosteum.triangleCount > 20) {
         try {
-          centerline = await extractCanalCenterline(gen, {
+          centerline = await awaitMeshReply(extractCanalCenterline(gen, {
             handle: ext.meta.endosteumHandle,
             stepMm: 3.0,
             trimMm: 8.0,
-          });
+          }), MESH_REPLY_TIMEOUT_MS, t('ortho3d.ost.operationTimedOut'));
         } catch {
           centerline = null;
         }
       }
       if (epoch !== opEpochRef.current) return;
 
-      const topo = ext.meta.cortex ?? ext.meta.periosteum;
+      const topo = ext.meta.cortex;
       const boneSession: ExtractedBoneSession = {
         cortexHandle,
         endosteumHandle: ext.meta.endosteumHandle,
@@ -350,6 +347,7 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
         boundsMax: topo.boundsMax,
         triangleCount: topo.triangleCount,
         watertight: topo.watertight,
+        unsmoothed,
         centerline,
       };
       setExtracted(boneSession);
@@ -361,7 +359,6 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
       setNailEntry(nb.entry);
       setNailTip(nb.tip);
 
-      // Frame the 3D camera cleanly on the extracted bone so cut planes and fragments fill the viewport.
       const boneCenter: Vec3 = [
         0.5 * (topo.boundsMin[0] + topo.boundsMax[0]),
         0.5 * (topo.boundsMin[1] + topo.boundsMax[1]),
@@ -372,33 +369,31 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
         topo.boundsMax[2] - topo.boundsMin[2],
         topo.boundsMax[0] - topo.boundsMin[0],
       );
-      sessionRef.current?.focusAxis(boneCenter, [0, -1, 0], boneSpan * 1.45, 160);
+      if (layerRef.current) sessionRef.current?.focusAxis(boneCenter, [0, -1, 0], boneSpan * 1.45, 160);
 
-      // Immediately place a default mid-shaft cut and split the bone so cut-and-swing works right away!
       const initialCut = makeDefaultCut('cut-1', boneSession, 0.5);
       setCuts([initialCut]);
       setSelectedCutIndex(0);
-      await runSplits(boneSession, [initialCut], epoch);
-      if (epoch !== opEpochRef.current) return;
+      const split = await runSplits(boneSession, [initialCut], epoch);
+      if (!split || epoch !== opEpochRef.current) return;
 
-      // Also compute Single-Cut vs. Bifocal RPM feasibility automatically when a canal centerline is available.
-      if (centerline && centerline.stations.length >= 6) {
+      if (centerline && hasContinuousCanal(centerline) && centerline.stations.length >= 6) {
         try {
           const rpm = await solveSingleVsBifocalRpm({
             centerline,
             nailDiameterMm: defaultNail.defaultDiameterMm,
-            boneDiameterMm: initialCut.boneDiameterMm,
-            queryEndosteumSdf: async pts => (await querySurgicalMeshSdf(gen, {
-              handle: boneSession.endosteumHandle,
-              points: pts,
-            })).hits,
+            nailSpecId: defaultNail.id,
+            nailLengthMm: imNailLengthMm(nb.entry, nb.tip, defaultNail.anteriorBowRadiusMm),
+            endosteumMesh: boneSession.endosteumMesh,
+            queryEndosteumSdf: canalDistanceQuery(gen, boneSession.endosteumHandle, () => epoch === opEpochRef.current,
+              t('ortho3d.ost.operationTimedOut')),
           });
           if (epoch === opEpochRef.current) setRpmResult(rpm);
         } catch {
-          // Non-fatal: manual osteotomy and IM nail placement remain fully usable.
+          if (epoch === opEpochRef.current) setErrorText(t('ortho3d.ost.rpmFailed'));
         }
       }
-      onStatus(t('ortho3d.ost.extractedStatus', { count: topo.triangleCount.toLocaleString() }));
+      if (epoch === opEpochRef.current) onStatus(t('ortho3d.ost.extractedStatus', { count: topo.triangleCount.toLocaleString() }));
     } catch (caught) {
       if (epoch === opEpochRef.current) {
         setErrorText(caught instanceof Error ? caught.message : String(caught));
@@ -408,21 +403,21 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
     }
   };
 
-  // Re-run RPM feasibility when user clicks Auto-Plan (e.g., after changing nail diameter).
   const handleRunRpm = async () => {
-    if (!extracted?.centerline || extracted.centerline.stations.length < 6) return;
+    if (!extracted?.centerline || !hasContinuousCanal(extracted.centerline) || extracted.centerline.stations.length < 6) return;
     const epoch = opEpochRef.current;
     setBusy(true);
+    setRpmResult(null);
     setErrorText('');
     try {
       const rpm = await solveSingleVsBifocalRpm({
         centerline: extracted.centerline,
         nailDiameterMm,
-        boneDiameterMm: cuts[0]?.boneDiameterMm ?? 22.5,
-        queryEndosteumSdf: async pts => (await querySurgicalMeshSdf(volume.series.engineGeneration, {
-          handle: extracted.endosteumHandle,
-          points: pts,
-        })).hits,
+        nailSpecId,
+        nailLengthMm: currentNailLength,
+        endosteumMesh: extracted.endosteumMesh,
+        queryEndosteumSdf: canalDistanceQuery(volume.series.engineGeneration, extracted.endosteumHandle,
+          () => epoch === opEpochRef.current, t('ortho3d.ost.operationTimedOut')),
       });
       if (epoch === opEpochRef.current) setRpmResult(rpm);
     } catch (caught) {
@@ -432,9 +427,9 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
     }
   };
 
-  // Apply either the 1-cut or 2-cut bifocal RPM candidate directly onto the 3D bone and enable the IM nail!
   const applyRpmCandidate = async (candidate: RpmCandidatePlan) => {
-    if (!extracted) return;
+    if (!extracted || !hasCurrentSplit || !candidate.feasible || !rpmResult
+      || ![rpmResult.noCut, rpmResult.singleCut, rpmResult.bifocal].includes(candidate)) return;
     const epoch = ++opEpochRef.current;
     setBusy(true);
     setErrorText('');
@@ -445,9 +440,10 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
     setNailTip(candidate.nailTip);
     setShowNail(true);
     try {
-      await runSplits(extracted, ordered, epoch);
-      if (epoch === opEpochRef.current) {
-        onStatus(candidate.label === 'bifocal' ? t('ortho3d.ost.appliedBifocal') : t('ortho3d.ost.appliedSingle'));
+      const split = await runSplits(extracted, ordered, epoch);
+      if (split && epoch === opEpochRef.current) {
+        onStatus(t(ordered.length === 0 ? 'ortho3d.ost.appliedNoCut'
+          : ordered.length === 2 ? 'ortho3d.ost.appliedBifocal' : 'ortho3d.ost.appliedSingle'));
       }
     } finally {
       if (epoch === opEpochRef.current) setBusy(false);
@@ -493,10 +489,20 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
   // Shift cut plane level along shaft Z and re-split the bone watertightly.
   const moveCutPlane = async (cutIndex: number, origin: Vec3, normal: Vec3) => {
     if (!extracted) return;
+    const proximal = bone === 'femur' ? landmarks.hipCentre : landmarks.tibialKnee;
+    const distal = bone === 'femur' ? landmarks.kneeCentre : landmarks.ankleCentre;
+    const boneAxis = proximal && distal ? unit3(sub3(proximal, distal)) : null;
+    const oriented = orientOsteotomyPlaneNormal(normal, origin, extracted.centerline, boneAxis);
+    if (!oriented) {
+      setErrorText(t('ortho3d.ost.longitudinalCut'));
+      return;
+    }
     const epoch = ++opEpochRef.current;
+    const selectedId = cuts[selectedCutIndex]?.id;
     const updated = orderCutsProximalFirst(
-      cuts.map((cut, i) => (i === cutIndex ? { ...cut, origin, normal: unit3(normal) ?? cut.normal } : cut)),
+      cuts.map((cut, i) => i === cutIndex ? { ...cut, origin, normal: oriented } : cut),
     );
+    setSelectedCutIndex(Math.max(0, updated.findIndex(cut => cut.id === selectedId)));
     setCuts(updated);
     setBusy(true);
     try {
@@ -526,7 +532,7 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
   });
   const handleNailLive = useEffectEvent((entry: Vec3, tip: Vec3) => {
     if (liveDragRef.current) {
-      const len = Math.hypot(tip[0] - entry[0], tip[1] - entry[1], tip[2] - entry[2]);
+      const len = imNailLengthMm(entry, tip, activeNailSpec.anteriorBowRadiusMm);
       liveDragRef.current.textContent = `IM ${nailDiameterMm} × ${len.toFixed(0)} mm`;
     }
   });
@@ -536,10 +542,16 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
     setNailTip(tip);
   });
 
-  // Mount and dispose the imperative 3D Osteotomy SceneLayer, freeing Rust/WASM handles on unmount.
+  // The worker also owns meshes when the viewer has no WebGL context.
+  useEffect(() => () => {
+    opEpochRef.current += 1;
+    releaseAllOnUnmount();
+  }, []);
+
+  // The scene comes and goes independently of this plan.
   useEffect(() => {
     const session = sessionRef.current;
-    if (!sceneReady || !session) return;
+    if (!stageActive || !sceneReady || !session) return;
     const layer = new OsteotomySceneLayer({
       scopeKey,
       boneOpacity: initialBoneOpacity(),
@@ -549,47 +561,42 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
       onHingeAngleCommit: (idx, deg) => handleHingeCommit(idx, deg),
       onNailTrajectoryLive: (a, b) => handleNailLive(a, b),
       onNailTrajectoryCommit: (a, b) => handleNailCommit(a, b),
+      onDragCancel: () => { if (liveDragRef.current) liveDragRef.current.textContent = ''; },
     });
     layerRef.current = layer;
     session.setLayer(layer.layer);
     return () => {
-      opEpochRef.current += 1;
       if (layerRef.current === layer) layerRef.current = null;
       if (session.getLayer(OSTEOTOMY_3D_LAYER_ID) === layer.layer) {
         session.removeLayer(OSTEOTOMY_3D_LAYER_ID);
       }
-      releaseAllOnUnmount();
     };
-  }, [sceneReady, scopeKey, sessionRef]);
+  }, [stageActive, sceneReady, scopeKey, sessionRef]);
 
   // Evaluate IM nail fit via Rust/WASM BVH SDF whenever nail or osteotomy poses change.
   useEffect(() => {
-    if (!showNail || !extracted || extracted.endosteumMesh.indices.length === 0) {
-      return;
-    }
-    const stamp = ++fitEpochRef.current;
+    if (!stageActive || !showNail || !hasCurrentSplit || !extracted?.endosteumMesh.indices.length) return;
+    let active = true;
+    const inputs = { split: splitState, cuts, specId: nailSpecId, diameterMm: nailDiameterMm, entry: nailEntry, tip: nailTip };
     const spec = findImNailSpec(nailSpecId);
-    const evalNow = evaluateOsteotomyPlan(cuts);
     const timer = window.setTimeout(() => {
       void evaluateImNailFit({
-        entry: nailEntry,
-        tip: nailTip,
-        diameterMm: nailDiameterMm,
+        entry: nailEntry, tip: nailTip, diameterMm: nailDiameterMm,
         anteriorBowRadiusMm: spec.anteriorBowRadiusMm,
-        stationCount: 160,
         cuts,
-        fragmentTransforms: evalNow.fragmentTransforms,
-        queryEndosteumSdf: async pts => (await querySurgicalMeshSdf(volume.series.engineGeneration, {
-          handle: extracted.endosteumHandle,
-          points: pts,
-        })).hits,
+        fragmentTransforms: evaluateOsteotomyPlan(cuts).fragmentTransforms,
+        endosteumMesh: extracted.endosteumMesh,
+        queryEndosteumSdf: canalDistanceQuery(volume.series.engineGeneration, extracted.endosteumHandle,
+          () => active, t('ortho3d.ost.operationTimedOut')),
         tightMarginMm: spec.recommendedClearanceMm,
       }).then(result => {
-        if (stamp === fitEpochRef.current) setNailFit(result);
-      }).catch(() => {});
+        if (active) setFitReply({ ...inputs, result });
+      }, () => {
+        if (active) setFitReply({ ...inputs, result: null });
+      });
     }, 25);
-    return () => { window.clearTimeout(timer); };
-  }, [showNail, extracted, nailSpecId, nailDiameterMm, nailEntry, nailTip, cuts, volume.series.engineGeneration]);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [fitAttempt, stageActive, showNail, hasCurrentSplit, splitState, extracted, nailSpecId, nailDiameterMm, nailEntry, nailTip, cuts, volume.series.engineGeneration, t]);
 
   // Build fragment views for STL export; mirror inside the Three.js sync effect to keep effect deps clean.
   const fragments: OsteotomyFragmentView[] = splitState
@@ -598,13 +605,11 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
       mesh,
       transform: evaluation.fragmentTransforms[i] ?? evaluation.fragmentTransforms[evaluation.fragmentTransforms.length - 1],
     }))
-    : extracted
-      ? [{ id: 'intact', mesh: extracted.cortexMesh, transform: evaluation.fragmentTransforms[0] }]
-      : [];
+    : [];
 
   useEffect(() => {
     const layer = layerRef.current;
-    if (!sceneReady || !layer) return;
+    if (!stageActive || !sceneReady || !layer) return;
     const syncEval = evaluateOsteotomyPlan(cuts);
     const syncFragments: OsteotomyFragmentView[] = splitState
       ? splitState.meshes.map((mesh, i) => ({
@@ -612,10 +617,8 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
         mesh,
         transform: syncEval.fragmentTransforms[i] ?? syncEval.fragmentTransforms[syncEval.fragmentTransforms.length - 1],
       }))
-      : extracted
-        ? [{ id: 'intact', mesh: extracted.cortexMesh, transform: syncEval.fragmentTransforms[0] }]
-        : [];
-    const effectiveBoneOpacity = extracted ? (hideUncutCt ? 0 : 0.2) : (boneDimmed ? 0.65 : 1);
+      : [];
+    const effectiveBoneOpacity = splitState ? (hideUncutCt ? 0 : 0.2) : (boneDimmed ? 0.65 : 1);
     layer.sync({
       cuts,
       selectedCutIndex,
@@ -624,9 +627,9 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
       ghostMesh: extracted?.cortexMesh ?? null,
       showGhost,
       endosteumMesh: extracted?.endosteumMesh ?? null,
-      showCanal,
+      showCanal: showCanal && hasCurrentSplit,
       centerline: extracted?.centerline ?? null,
-      nail: showNail && extracted ? {
+      nail: showNail && extracted && hasCurrentSplit ? {
         visible: true,
         specId: nailSpecId,
         diameterMm: nailDiameterMm,
@@ -639,50 +642,62 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
     sessionRef.current?.updateLayer(OSTEOTOMY_3D_LAYER_ID, { boneOpacity: effectiveBoneOpacity });
     sessionRef.current?.requestRender();
   }, [
-    sceneReady, extracted, splitState, cuts, selectedCutIndex, hideUncutCt, boneDimmed, showGhost, showCanal,
+    stageActive, sceneReady, extracted, splitState, hasCurrentSplit, cuts, selectedCutIndex, hideUncutCt, boneDimmed, showGhost, showCanal,
     showNail, nailSpecId, nailDiameterMm, nailEntry, nailTip, nailFit, sessionRef,
   ]);
 
-  // Export sanitized post-op STL with all fragments baked into their corrected SE(3) positions.
-  const handleExportPostOpStl = () => {
-    if (fragments.length === 0) return;
-    const stl = encodeTransformedFragmentsStl(fragments);
-    const copy = new Uint8Array(stl.byteLength);
-    copy.set(stl);
-    const blob = new Blob([copy], { type: 'application/octet-stream' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `veacom-osteotomy-${side.toLowerCase()}-${bone}.stl`;
-    a.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    onStatus(t('ortho3d.ost.stlExported', { kb: Math.round(stl.byteLength / 1024) }));
+  const corrected = hasFragmentMotion(fragments);
+  const bridge = window.veacom;
+  const canExport = hasCurrentSplit && !!bridge && !!extracted?.watertight && fragments.length === cuts.length + 1;
+  const exportRevision = useRef(0);
+  useLayoutEffect(() => {
+    exportRevision.current++;
+  }, [cuts, extracted, splitState, stageActive]);
+  const handleExportPostOpStl = async () => {
+    if (!canExport || exporting) return;
+    setExporting(true);
+    const epoch = opEpochRef.current;
+    const revision = exportRevision.current;
+    const isCurrent = () => epoch === opEpochRef.current && revision === exportRevision.current;
+    try {
+      const prepared = prepareOsteotomyExport(extracted.cortexMesh, fragments, cuts);
+      const notice = await saveOsteotomyExport(prepared, `veacom-osteotomy-${side.toLowerCase()}-${bone}`, fragments.length, bridge, isCurrent);
+      if (notice && isCurrent()) onStatus(t(notice.key, notice.params));
+    } finally {
+      setExporting(false);
+    }
   };
 
   // Pre-op vs Post-op Stage 1 alignment comparison when landmarks exist.
-  const alignmentDiff = Object.keys(landmarks).length > 0 && cuts.length > 0
-    ? projectPostOpAlignment(side, landmarks, cuts, evaluation)
+  const alignmentDiff = hasCurrentSplit && Object.keys(landmarks).length > 0 && cuts.length > 0
+    ? projectPostOpAlignment(side, landmarks, cuts, evaluation, bone)
     : null;
-  const activeCutEval = evaluation.cuts.at(selectedCutIndex);
-  const activeNailSpec = findImNailSpec(nailSpecId);
-
+  const activeCutEval = hasCurrentSplit ? evaluation.cuts.at(selectedCutIndex) : undefined;
+  const beforeLength = alignmentDiff?.preOp.lengths.limbMm;
+  const afterLength = alignmentDiff?.postOp.lengths.limbMm;
+  const limbDelta = beforeLength != null && afterLength != null ? afterLength - beforeLength : null;
+  const lengthDelta = limbDelta ?? evaluation.totalLengthDeltaMm;
   const changeNailLength = (newLenMm: number) => {
-    const dir = unit3(sub3(nailTip, nailEntry)) ?? [0, 0, -1];
-    setNailTip(add3(nailEntry, scale3(dir, newLenMm)));
+    const tip = imNailTipAtLength(nailEntry, nailTip, newLenMm, activeNailSpec.anteriorBowRadiusMm);
+    if (tip) setNailTip(tip);
   };
-
-  const currentNailLength = Math.round(Math.hypot(
-    nailTip[0] - nailEntry[0],
-    nailTip[1] - nailEntry[1],
-    nailTip[2] - nailEntry[2],
-  ));
+  const changeNailModel = (id: string) => {
+    const next = findImNailSpec(id);
+    const pose = changeNailModelPose(activeNailSpec, next, nailEntry, nailTip);
+    if (!pose) return;
+    setNailEntry(pose.entry);
+    setNailTip(pose.tip);
+    setNailSpecId(next.id);
+    if (!next.diametersMm.includes(nailDiameterMm)) setNailDiameterMm(next.defaultDiameterMm);
+  };
 
   const zMin = extracted ? Math.round(extracted.boundsMin[2] + 10) : -200;
   const zMax = extracted ? Math.round(extracted.boundsMax[2] - 10) : 200;
-  const shaftStations = extracted?.centerline ? isolateDiaphysealStations(extracted.centerline) : [];
-  const displayMinCanalR = shaftStations.length > 0
-    ? Math.min(...shaftStations.map(s => s.inscribedRadiusMm))
-    : (extracted?.centerline?.minRadiusMm ?? null);
+  const canal = extracted?.centerline;
+  const canalInterrupted = !!canal && !hasContinuousCanal(canal);
+  const displayMinCanalR = canal?.minRadiusMm;
+
+  if (!stageActive) return null;
 
   return <div className="ortho3d-ost" data-testid="ortho3d-osteotomy">
     <section className="ortho3d-card">
@@ -705,10 +720,11 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
         <input type="range" min={100} max={900} step={25} value={thresholdHu} disabled={busy}
           data-action="ortho3d-ost-threshold" onChange={e => setThresholdHu(Number(e.target.value))} />
       </label>
+      {extracted?.unsmoothed && <p className="field-help">{t('ortho3d.ost.unsmoothed')}</p>}
       {extracted && <div className="ortho3d-meta">
         <span>{t('ortho3d.ost.meshStats', {
           tris: extracted.triangleCount.toLocaleString(),
-          canal: displayMinCanalR != null ? `${(displayMinCanalR * 2).toFixed(1)} mm` : '-',
+          canal: canalInterrupted ? t('ortho3d.ost.canalInterrupted') : displayMinCanalR != null ? `${(displayMinCanalR * 2).toFixed(1)} mm` : t('caliper.unavailable'),
         })}</span>
         <div className="ortho3d-toggles">
           <label><input type="checkbox" data-action="ortho3d-ost-hide-ct" checked={hideUncutCt} onChange={e => setHideUncutCt(e.target.checked)} /> {t('ortho3d.ost.hideCt')}</label>
@@ -717,12 +733,20 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
         </div>
       </div>}
       {!extracted && !busy && <p className="field-help">{t('ortho3d.ost.introHint')}</p>}
+      {extracted && cuts.length > 0 && !splitState && !busy && <button type="button" className="secondary-button compact"
+        data-action="ortho3d-ost-retry-split" onClick={() => {
+          const epoch = ++opEpochRef.current;
+          setBusy(true);
+          void runSplits(extracted, cuts, epoch).finally(() => { if (opEpochRef.current === epoch) setBusy(false); });
+        }}>{t('ortho3d.ost.retrySplit')}</button>}
       {errorText && <div className="ortho3d-alert is-breach" role="alert">{errorText}</div>}
     </section>
 
     <div ref={liveDragRef} className="ortho3d-live" aria-live="polite" />
 
-    {extracted && rpmResult && <section className="ortho3d-card" data-testid="ortho3d-rpm-card">
+    {extracted && (!canal || (!canalInterrupted && canal.stations.length < 6)) && <p role="status">{t('ortho3d.ost.rpmMissingCenterline')}</p>}
+    {canalInterrupted && <p role="status">{t('ortho3d.ost.rpmInterrupted')}</p>}
+    {extracted?.centerline && !canalInterrupted && extracted.centerline.stations.length >= 6 && <section className="ortho3d-card" data-testid="ortho3d-rpm-card">
       <div className="ortho3d-row">
         <h3>{t('ortho3d.ost.rpmTitle')}</h3>
         <button type="button" className="secondary-button compact" data-action="ortho3d-ost-rpm"
@@ -730,27 +754,34 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
           {t('ortho3d.ost.rpmRecalc')}
         </button>
       </div>
-      <div className={`ortho3d-alert ${rpmResult.rule === 'infeasible-canal-too-narrow' ? 'is-breach' : rpmResult.rule === 'bifocal-required' ? 'is-tight' : 'is-safe'}`}>
-        {t(`ortho3d.ost.rpmRule.${rpmResult.rule}` as MessageKey, {
-          bend: rpmResult.totalBendDeg.toFixed(1),
-          breach: rpmResult.singleCut.maxBreachMm.toFixed(1),
-          clearance: rpmResult.recommended.minClearanceMm.toFixed(2),
-          nail: rpmResult.nailDiameterMm,
-        })}
-      </div>
-      <div className="ortho3d-rpm-grid">
-        <button type="button" className="secondary-button compact" data-action="ortho3d-ost-apply-single"
-          disabled={busy} onClick={() => void applyRpmCandidate(rpmResult.singleCut)}>
-          {t('ortho3d.ost.applySingle')} ({rpmResult.singleCut.feasible ? `+${rpmResult.singleCut.minClearanceMm.toFixed(1)}` : `-${rpmResult.singleCut.maxBreachMm.toFixed(1)}`} mm)
-        </button>
-        <button type="button" className="secondary-button compact" data-action="ortho3d-ost-apply-bifocal"
-          disabled={busy} onClick={() => void applyRpmCandidate(rpmResult.bifocal)}>
-          {t('ortho3d.ost.applyBifocal')} ({rpmResult.bifocal.feasible ? `+${rpmResult.bifocal.minClearanceMm.toFixed(1)}` : `-${rpmResult.bifocal.maxBreachMm.toFixed(1)}`} mm)
-        </button>
-      </div>
+      {rpmResult && <>
+        <div className={`ortho3d-alert ${rpmResult.rule === 'no-feasible-candidate' ? 'is-breach' : (rpmResult.rule === 'bifocal-feasible' || rpmResult.rule === 'verification-incomplete') ? 'is-tight' : 'is-safe'}`}>
+          {t(`ortho3d.ost.rpmRule.${rpmResult.rule}` as MessageKey, {
+            clearance: rpmResult.recommended?.minClearanceMm?.toFixed(2) ?? '',
+            nail: rpmResult.nailDiameterMm,
+            implant: t(activeNailSpec.labelMessage as MessageKey),
+            length: catalogLength ?? currentNailLength.toFixed(2),
+          })}
+        </div>
+        <div className="ortho3d-rpm-grid">
+          {([
+            [rpmResult.noCut, 'ortho3d-ost-apply-no-cut', 'ortho3d.ost.applyNoCut'],
+            [rpmResult.singleCut, 'ortho3d-ost-apply-single', 'ortho3d.ost.applySingle'],
+            [rpmResult.bifocal, 'ortho3d-ost-apply-bifocal', 'ortho3d.ost.applyBifocal'],
+          ] as const).map(([candidate, action, label]) => {
+            const clearance = candidate.verification === 'unverified'
+              ? t('ortho3d.ost.fitNotVerified')
+              : `${candidate.feasible ? '+' : ''}${candidate.minClearanceMm.toFixed(1)} mm`;
+            return <button key={action} type="button" className="secondary-button compact" data-action={action}
+              disabled={!hasCurrentSplit || !candidate.feasible} onClick={() => void applyRpmCandidate(candidate)}>
+              {t(label)} ({clearance})
+            </button>;
+          })}
+        </div>
+      </>}
     </section>}
 
-    {extracted && activeCut && <section className="ortho3d-card" data-testid="ortho3d-cut-controls">
+    {extracted && <section className="ortho3d-card" data-testid="ortho3d-cut-controls">
       <div className="ortho3d-row">
         <h3>{t('ortho3d.ost.cutSection')}</h3>
         <div className="v3d-group" role="group">
@@ -765,6 +796,7 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
         </div>
       </div>
 
+      {activeCut && <>
       {cuts.length > 1 && <div className="ortho3d-tabs" role="group">
         {cuts.map((c, idx) => (
           <button key={c.id} type="button" data-action="ortho3d-ost-select-cut"
@@ -779,7 +811,8 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
         <div className="v3d-group" role="group">
           {(['neutral', 'opening', 'closing'] as const).map(wm => (
             <button key={wm} type="button" className="secondary-button compact" data-action="ortho3d-ost-wedge"
-              aria-pressed={activeCut.wedgeMode === wm} onClick={() => updateActiveCut({ wedgeMode: wm })}>
+              aria-pressed={activeCut.wedgeMode === wm} disabled={wm !== 'neutral' && !activeCut.corticalContour?.length}
+              onClick={() => updateActiveCut({ wedgeMode: wm })}>
               {t(`ortho3d.ost.wedge.${wm}` as MessageKey)}
             </button>
           ))}
@@ -841,19 +874,24 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
 
       {activeCutEval && <div className="ortho3d-summary-grid" data-testid="ortho3d-cut-summary">
         <span>{t('ortho3d.ost.angleReadout', { deg: activeCutEval.angularCorrectionDeg.toFixed(1) })}</span>
-        <span>{t('ortho3d.ost.wedgeGap', { mm: activeCutEval.wedgeGapMm.toFixed(1) })}</span>
-        <span>{t('ortho3d.ost.lengthDelta', { mm: `${evaluation.totalLengthDeltaMm >= 0 ? '+' : ''}${evaluation.totalLengthDeltaMm.toFixed(1)}` })}</span>
+        <span>{activeCut.corticalContour?.length && activeCutEval.wedgeGapMm !== null
+          ? t('ortho3d.ost.wedgeGap', { mm: activeCutEval.wedgeGapMm.toFixed(1) })
+          : t('ortho3d.ost.wedgeUnavailable')}</span>
+        <span>{t(limbDelta === null ? 'ortho3d.ost.distalCutShift' : 'ortho3d.ost.lengthDelta',
+          { mm: `${lengthDelta >= 0 ? '+' : ''}${lengthDelta.toFixed(1)}` })}</span>
       </div>}
 
+      </>}
       <div className="ortho3d-row">
-        <button type="button" className="secondary-button compact" data-action="ortho3d-ost-zero" onClick={resetCorrections}>
+        <button type="button" className="secondary-button compact" data-action="ortho3d-ost-zero" disabled={!activeCut} onClick={resetCorrections}>
           {t('ortho3d.ost.zeroAngles')}
         </button>
         <button type="button" className="secondary-button compact" data-action="ortho3d-ost-export-stl"
-          disabled={fragments.length === 0} onClick={handleExportPostOpStl}>
-          {t('ortho3d.ost.exportStl')}
+          disabled={!canExport || exporting} onClick={() => void handleExportPostOpStl()}>
+          {t(corrected ? 'ortho3d.ost.exportFragmentStls' : 'ortho3d.ost.exportStl')}
         </button>
       </div>
+      {corrected && <p className="field-help">{t('ortho3d.ost.fragmentExportNote')}</p>}
     </section>}
 
     {extracted && <section className="ortho3d-card" data-testid="ortho3d-nail-card">
@@ -864,7 +902,7 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
           <input type="checkbox" role="switch" data-action="ortho3d-ost-nail-toggle" checked={showNail} onChange={e => {
             const next = e.target.checked;
             setShowNail(next);
-            if (!next) setNailFit(null);
+            if (!next) setFitReply(null);
           }} />
         </label>
       </div>
@@ -872,36 +910,40 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
       {showNail && <>
         <div className="ortho3d-nail-selects">
           <select aria-label={t('ortho3d.ost.nailModel')} data-action="ortho3d-ost-nail-spec"
-            value={nailSpecId} onChange={e => {
-              const next = findImNailSpec(e.target.value);
-              setNailSpecId(next.id);
-              if (!next.diametersMm.includes(nailDiameterMm)) setNailDiameterMm(next.defaultDiameterMm);
-            }}>
-            {IM_NAIL_CATALOG.map(spec => (
+            value={nailSpecId} disabled={busy} onChange={e => changeNailModel(e.target.value)}>
+            {IM_NAIL_CATALOG.filter(spec => spec.bone === bone).map(spec => (
               <option key={spec.id} value={spec.id}>{t(spec.labelMessage as MessageKey)}</option>
             ))}
           </select>
           <select aria-label={t('ortho3d.ost.nailDiameter')} data-action="ortho3d-ost-nail-diameter"
-            value={nailDiameterMm} onChange={e => setNailDiameterMm(Number(e.target.value))}>
+            value={nailDiameterMm} disabled={busy} onChange={e => setNailDiameterMm(Number(e.target.value))}>
             {activeNailSpec.diametersMm.map(d => (
               <option key={d} value={d}>Ø {d} mm</option>
             ))}
           </select>
           <select aria-label={t('ortho3d.ost.nailLength')} data-action="ortho3d-ost-nail-length"
-            value={activeNailSpec.lengthsMm.reduce((best, l) => (Math.abs(l - currentNailLength) < Math.abs(best - currentNailLength) ? l : best), activeNailSpec.defaultLengthMm)}
-            onChange={e => changeNailLength(Number(e.target.value))}>
+            value={catalogLength ?? 'custom'} disabled={busy} onChange={e => changeNailLength(Number(e.target.value))}>
+            {catalogLength === undefined && <option value="custom">
+              {Number.isFinite(currentNailLength) ? t('ortho3d.ost.customNailLength', { mm: currentNailLength.toFixed(2) }) : t('caliper.unavailable')}
+            </option>}
             {activeNailSpec.lengthsMm.map(l => (
               <option key={l} value={l}>{l} mm</option>
             ))}
           </select>
         </div>
 
+        {!nailFit && <p className="field-help" role="status">{t(
+          hasCurrentSplit && extracted.endosteumMesh.indices.length > 0 && !currentFit ? 'ortho3d.ost.fitPending' : 'ortho3d.ost.fitUnavailable',
+        )}</p>}
+        {currentFit && !nailFit && <button type="button" className="secondary-button compact" data-action="ortho3d-ost-retry-fit"
+          onClick={() => { setFitReply(null); setFitAttempt(n => n + 1); }}>{t('measurement.retry')}</button>}
         {nailFit && <div className={`ortho3d-alert ${!nailFit.feasible ? 'is-breach' : nailFit.tightStationCount > 0 ? 'is-tight' : 'is-safe'}`} data-testid="ortho3d-nail-status">
           {!nailFit.feasible
             ? t('ortho3d.ost.nailBreach', { breach: nailFit.maxBreachMm.toFixed(2), stations: nailFit.breachStationCount })
             : nailFit.tightStationCount > 0
               ? t('ortho3d.ost.nailTight', { clearance: nailFit.minClearanceMm.toFixed(2) })
               : t('ortho3d.ost.nailSafe', { clearance: nailFit.minClearanceMm.toFixed(2) })}
+          {!!nailFit.unverifiedIntervalCount && <p>{t('ortho3d.ost.partialFit', { count: nailFit.unverifiedIntervalCount })}</p>}
         </div>}
         {nailFit?.pollerScrew && <p className="field-help">
           {t('ortho3d.ost.pollerHint', { s: nailFit.pollerScrew.stationSMm.toFixed(0), clearance: nailFit.pollerScrew.clearanceMm.toFixed(1) })}

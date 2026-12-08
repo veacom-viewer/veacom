@@ -91,10 +91,13 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
   const scopeKey = surgicalSceneKey(volume.series);
   const [stage, setStage] = useState<'alignment' | 'osteotomy'>('alignment');
   const [side, setSide] = useState<Ortho3dSide>('R');
+  const [sideToConfirm, setSideToConfirm] = useState<Ortho3dSide | null>(null);
+  const [hasOsteotomyPlan, setHasOsteotomyPlan] = useState(false);
   const [workflow, setWorkflow] = useState<Ortho3dWorkflow>('all');
   const [drafts, setDrafts] = useState<Ortho3dDrafts>(() => createInitialOrtho3dDrafts('all'));
   const [boneDimmed, setBoneDimmed] = useState(true);
   const [statusMessage, setStatusMessage] = useState('');
+  const [osteotomyMessage, setOsteotomyMessage] = useState('');
 
   const layerRef = useRef<Ortho3dSceneLayer | null>(null);
   const liveReadoutRef = useRef<HTMLDivElement>(null);
@@ -195,6 +198,9 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
 
   const switchSide = (nextSide: Ortho3dSide) => {
     if (nextSide === side) return;
+    setSideToConfirm(null);
+    setHasOsteotomyPlan(false);
+    setOsteotomyMessage('');
     abortActiveDrag();
     setStatusMessage('');
     setDrafts(prev => {
@@ -313,7 +319,11 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
       <div className="v3d-group" role="group" aria-label={t('ortho3d.side')}>
         {(['R', 'L'] as const).map(value => (
           <button key={value} type="button" className="secondary-button compact" data-action="ortho3d-side" data-side={value}
-            aria-pressed={side === value} onClick={() => switchSide(value)}>
+            aria-pressed={side === value} onClick={() => {
+              if (value === side) setSideToConfirm(null);
+              else if (hasOsteotomyPlan) setSideToConfirm(value);
+              else switchSide(value);
+            }}>
             {t(value === 'R' ? 'ortho3d.right' : 'ortho3d.left')}
           </button>
         ))}
@@ -324,19 +334,28 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
       </label>}
     </div>
 
+    {sideToConfirm && <div className="ortho3d-card" role="group" aria-label={t('ortho3d.ost.discardSidePlan')}>
+      <p>{t('ortho3d.ost.discardSidePlan')}</p>
+      <div className="ortho3d-row">
+        <button type="button" className="secondary-button compact" onClick={() => setSideToConfirm(null)}>{t('common.cancel')}</button>
+        <button type="button" className="secondary-button compact" onClick={() => switchSide(sideToConfirm)}>{t('ortho3d.ost.discardAndSwitch')}</button>
+      </div>
+    </div>}
+    <Ortho3dOsteotomySection
+      key={side}
+      volume={volume}
+      sessionRef={sessionRef}
+      sceneReady={sceneReady}
+      stageActive={stage === 'osteotomy'}
+      onPlanChange={setHasOsteotomyPlan}
+      side={side}
+      landmarks={landmarks}
+      boneDimmed={boneDimmed}
+      onStatus={setOsteotomyMessage}
+    />
     {stage === 'osteotomy' ? <>
-      <Ortho3dOsteotomySection
-        key={`${scopeKey}:${side}`}
-        volume={volume}
-        sessionRef={sessionRef}
-        sceneReady={sceneReady}
-        side={side}
-        landmarks={landmarks}
-        boneDimmed={boneDimmed}
-        onStatus={setStatusMessage}
-      />
-      {statusMessage && <div className="ortho3d-footer">
-        <span className="ortho3d-status" role="status">{statusMessage}</span>
+      {osteotomyMessage && <div className="ortho3d-footer">
+        <span className="ortho3d-status" role="status">{osteotomyMessage}</span>
       </div>}
     </> : <>
 
