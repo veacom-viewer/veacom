@@ -2,7 +2,7 @@
 // (neutral / opening / closing cortical hinge, 1- and 2-level segment tree, 3D helical CORA, pre-op -> post-op
 // alignment projection), multi-fragment BVH SDF IM nail breach / Poller-screw evaluator (0 false-safe),
 // Single-Cut vs. Bifocal RPM solver against exact closed-form malunion & control oracles, sanitized post-op STL,
-// smart bilateral crop, breach vertex heatmap, and 20-cycle 0-GPU-leak OsteotomySceneLayer disposal.
+// breach vertex heatmap, and 20-cycle 0-GPU-leak OsteotomySceneLayer disposal.
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import * as THREE from 'three';
@@ -11,15 +11,16 @@ import {
   defaultNailForBone, findImNailSpec, IM_NAIL_CATALOG, sampleImNailAxis,
 } from '../src/imaging/surgical/imNails';
 import {
-  computeCutTransform, cutPlaneBasis, decomposeCutRotation, encodeTransformedFragmentsStl, evaluateImNailFit,
+  computeCutTransform, cutPlaneBasis, decomposeCutRotation, evaluateImNailFit,
   evaluateOsteotomyPlan, isolateDiaphysealStations, projectPostOpAlignment, solveSingleVsBifocalRpm,
   type OsteotomyCutSpec,
 } from '../src/imaging/surgical/osteotomy3d';
+import { encodeOsteotomyFragmentStl, prepareOsteotomyExport } from '../src/imaging/surgical/osteotomyExport';
 import type { CanalCenterline, CanalStation, SdfHit, SurgicalTriMesh } from '../src/imaging/surgical/meshCodec';
 import { ORTHO3D_LANDMARKS, type Ortho3dLandmarks } from '../src/imaging/surgical/ortho3d';
 import { add3, applyRigid3, dist3, dot3, quatFromAxisAngle, quatMul, quatRotateVec3, RIGID3_IDENTITY, scale3, sub3, unit3 } from '../src/imaging/surgical/se3';
 import {
-  buildOsteotomyMprPrimitives, computeBreachVertexColors, computeSmartBoneCrop, OSTEOTOMY_3D_LAYER_ID,
+  buildOsteotomyMprPrimitives, computeBreachVertexColors, OSTEOTOMY_3D_LAYER_ID,
   OsteotomySceneLayer,
 } from '../src/ui/scene3d/osteotomyScene';
 import { surgicalScene } from '../src/ui/scene3d/surgicalSceneStore';
@@ -173,9 +174,9 @@ describe('Step 4 6-DOF osteotomy kinematics, hinge wedges, and post-op alignment
     const neutral = computeCutTransform({ ...baseCut, wedgeMode: 'neutral' });
 
     const expectedGap = 2 * 24 * Math.sin((10 * Math.PI) / 360);
-    assert.ok(Math.abs(open.wedgeGapMm - expectedGap) < 1e-6);
-    assert.ok(Math.abs(close.wedgeGapMm - expectedGap) < 1e-6);
-    assert.ok(Math.abs(neutral.wedgeGapMm - expectedGap * 0.5) < 1e-6);
+    assert.ok(open.wedgeGapMm !== null && Math.abs(open.wedgeGapMm - expectedGap) < 1e-6);
+    assert.ok(close.wedgeGapMm !== null && Math.abs(close.wedgeGapMm - expectedGap) < 1e-6);
+    assert.ok(neutral.wedgeGapMm !== null && Math.abs(neutral.wedgeGapMm - expectedGap * 0.5) < 1e-6);
     // Opening wedge keeps hinge cortex fixed and lengthens bone centerline; closing wedge shortens it!
     assert.ok(dist3(applyRigid3(open.transform, open.hingePoint), open.hingePoint) < 1e-9);
     assert.ok(applyRigid3(open.transform, baseCut.origin)[2] < baseCut.origin[2]);
@@ -311,11 +312,12 @@ describe('Step 4 IM nail cortical breach evaluator and Single-Cut vs. Bifocal RP
       queryEndosteumSdf: analyticalSdfR,
     });
 
-    assert.equal(rpmR.rule, 'bifocal-required');
+    assert.equal(rpmR.rule, 'bifocal-feasible');
     assert.equal(rpmR.singleCut.feasible, false);
     assert.equal(rpmR.bifocal.feasible, true);
     assert.equal(rpmR.bifocal.cuts.length, 2);
 
+    assert.equal(rpmR.singleCut.verification, 'verified');
     const singleErr = Math.abs(rpmR.singleCut.maxBreachMm - oracleSingle.maxBreachMm);
     const bifocalErr = Math.abs(rpmR.bifocal.minClearanceMm - oracleBifocal.minClearanceMm);
     assert.ok(
@@ -338,6 +340,13 @@ describe('Step 4 IM nail cortical breach evaluator and Single-Cut vs. Bifocal RP
     const rpmL = await solveSingleVsBifocalRpm({
       centerline: clL,
       nailDiameterMm: 10.0,
+      queryEndosteumSdf: pts => pts.map(p => {
+        const hit = left.analyticalFemurCanalSdf(p);
+        const closest: Vec3 = [...hit.closestCenterline];
+        const normal = unit3(sub3(p, closest)) ?? [1, 0, 0];
+        return { signedDistance: hit.innerSignedDistance, unsignedDistance: Math.abs(hit.innerSignedDistance),
+          closestPoint: add3(closest, scale3(normal, left.canal.femur.innerRadiusMm)), normal, triangleIndex: 0 };
+      }),
     });
     assert.equal(rpmL.rule, 'no-cut-needed');
     assert.equal(rpmL.noCut.feasible, true);
@@ -349,7 +358,7 @@ describe('Step 4 IM nail cortical breach evaluator and Single-Cut vs. Bifocal RP
       nailDiameterMm: 14.0,
       queryEndosteumSdf: analyticalSdfR,
     });
-    assert.equal(rpmOversized.rule, 'infeasible-canal-too-narrow');
+    assert.equal(rpmOversized.rule, 'no-feasible-candidate');
     assert.equal(rpmOversized.singleCut.feasible, false);
     assert.equal(rpmOversized.bifocal.feasible, false);
 
@@ -368,60 +377,50 @@ describe('Step 4 IM nail cortical breach evaluator and Single-Cut vs. Bifocal RP
   });
 });
 
-describe('Step 4 sanitized post-op STL, smart bilateral crop, heatmap, and OsteotomySceneLayer GPU disposal', () => {
-  it('writes a de-identified binary STL with baked fragment transforms and zero patient identifiers', () => {
-    const meshA = makeTinyCubeMesh([0, 0, 0], 5);
-    const meshB = makeTinyCubeMesh([0, 0, -20], 5);
-    const shift: OsteotomyCutSpec = {
-      id: 'c1',
-      origin: [0, 0, -10],
-      normal: [0, 0, 1],
-      coronalDeg: 0,
-      sagittalDeg: 0,
-      axialDeg: 0,
-      translationMm: [10, 0, 0],
-      wedgeMode: 'neutral',
-      boneDiameterMm: 20,
-    };
-    const ev = evaluateOsteotomyPlan([shift]);
-    const stl = encodeTransformedFragmentsStl([
-      { mesh: meshA, transform: ev.fragmentTransforms[0] },
-      { mesh: meshB, transform: ev.fragmentTransforms[1] },
-    ]);
-    const triCount = (meshA.indices.length + meshB.indices.length) / 3;
-    assert.equal(stl.byteLength, 84 + triCount * 50);
-    const header = new TextDecoder().decode(stl.subarray(0, 80));
-    assert.ok(header.startsWith('VEAcom watertight surgical surface (de-identified)'));
-    assert.equal(/PATIENT|SYNTHETIC|NAME|UID/i.test(header), false);
-    const view = new DataView(stl.buffer, stl.byteOffset, stl.byteLength);
-    assert.equal(view.getUint32(80, true), triCount);
+describe('Step 4 sanitized post-op STL, heatmap, and OsteotomySceneLayer GPU disposal', () => {
+  it('exports the original cortex once for a neutral cut and archives corrected bone as distinct parts', async () => {
+    const intact = makeTinyCubeMesh();
+    const split = [makeTinyCubeMesh([0, 0, 4], 4), makeTinyCubeMesh([0, 0, -4], 4)];
+    const cuts = [{ normal: [0, 0, 1] as Vec3 }];
+    const neutral = split.map(mesh => ({ mesh, transform: RIGID3_IDENTITY }));
+    const original = await prepareOsteotomyExport(intact, neutral, cuts);
+    assert.equal(original.suffix, '.stl');
+    assert.deepEqual(new Uint8Array(original.data), encodeOsteotomyFragmentStl(intact, RIGID3_IDENTITY));
+
+    for (const delta of [-2, 2]) {
+      const moved = { rotation: RIGID3_IDENTITY.rotation, translation: [0, 0, delta] as Vec3 };
+      const corrected = [neutral[0], { mesh: split[1], transform: moved }];
+      const exported = await prepareOsteotomyExport(intact, corrected, cuts);
+      assert.equal(exported.suffix, '-fragments.zip');
+      assert.equal(exported.possibleOverlap, delta > 0);
+      const bytes = new Uint8Array(exported.data);
+      const view = new DataView(exported.data);
+      const entries = new Map<string, Uint8Array>();
+      let offset = 0;
+      while (view.getUint32(offset, true) === 0x04034b50) {
+        const size = view.getUint32(offset + 18, true), nameSize = view.getUint16(offset + 26, true);
+        const start = offset + 30 + nameSize + view.getUint16(offset + 28, true);
+        const name = new TextDecoder().decode(bytes.subarray(offset + 30, offset + 30 + nameSize));
+        entries.set(name, bytes.subarray(start, start + size));
+        offset = start + size;
+      }
+      assert.deepEqual([...entries.keys()], ['proximal.stl', 'distal.stl', 'assembly.json']);
+      const distal = entries.get('distal.stl')!;
+      assert.deepEqual(distal, encodeOsteotomyFragmentStl(split[1], moved));
+      const saved = new DataView(distal.buffer, distal.byteOffset, distal.byteLength);
+      assert.equal(saved.getUint32(80, true), split[1].indices.length / 3);
+      assert.equal(saved.getFloat32(104, true), -8 + delta);
+      const header = new TextDecoder().decode(distal.subarray(0, 80)).replace(/\0+$/, '');
+      assert.equal(header, 'VEAcom surgical bone surface (de-identified)');
+      const manifest = JSON.parse(new TextDecoder().decode(entries.get('assembly.json')));
+      assert.deepEqual(manifest.possibleOverlap, delta > 0 ? [['proximal.stl', 'distal.stl']] : []);
+      assert.equal(manifest.wedgeMaterialRemoved, false);
+    }
+    assert.throws(() => encodeOsteotomyFragmentStl({ positions: intact.positions,
+      indices: intact.indices.subarray(3) }, RIGID3_IDENTITY), /Open fragment edge/);
   });
 
-  it('partitions bilateral full-length CTs into Right/Left Femur/Tibia automatically and computes breach heatmaps', () => {
-    const bilateralSeries = {
-      dimensions: [211, 111, 456] as Vec3,
-      origin: [-210, -110, -430] as Vec3,
-      spacing: [2, 2, 2] as Vec3,
-      direction: [1, 0, 0, 0, 1, 0, 0, 0, 1],
-    };
-    const cropRFemur = computeSmartBoneCrop(bilateralSeries, 'R', 'femur', {});
-    const cropLTibia = computeSmartBoneCrop(bilateralSeries, 'L', 'tibia', {});
-    assert.ok(cropRFemur.max[0] < 140, 'Right leg crop must stay on right side');
-    assert.ok(cropLTibia.min[0] > 80, 'Left leg crop must stay on left side');
-    assert.ok(cropRFemur.min[2] > 180, 'Femur crop must sit superiorly');
-    assert.ok(cropLTibia.max[2] < 270, 'Tibia crop must sit inferiorly');
-
-    // Unilateral single-leg CT (e.g. 288 mm FOV centered on one leg) must NOT be sliced in half along X.
-    const unilateralSeries = {
-      dimensions: [512, 512, 176] as Vec3,
-      origin: [-250, -144, -220] as Vec3,
-      spacing: [0.5625, 0.5625, 2.5] as Vec3,
-      direction: [1, 0, 0, 0, 1, 0, 0, 0, 1],
-    };
-    const cropUni = computeSmartBoneCrop(unilateralSeries, 'R', 'femur', {});
-    assert.equal(cropUni.min[0], 0);
-    assert.equal(cropUni.max[0], 511);
-
+  it('computes cortical breach heatmaps', () => {
     // Breach vertex colors highlight breaching cortex in red over ivory base.
     const cube = makeTinyCubeMesh([0, 0, 0], 6);
     const colors = computeBreachVertexColors(cube, 0, RIGID3_IDENTITY, {

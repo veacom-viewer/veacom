@@ -3,12 +3,14 @@
 // Pure float64 TypeScript with zero DOM/WebGL dependency so Native Rust, Browser WASM, unit tests,
 // and benchmark oracles run identically.
 import type { Vec3 } from '../../model';
+import { evaluateImNailFit, NailFitUnverifiedError } from './nailFit';
+export { evaluateImNailFit } from './nailFit';
 import type { CanalCenterline, CanalStation, SdfHit, SurgicalTriMesh } from './meshCodec';
-import { computeOrtho3dMeasurements, type Ortho3dLandmarks, type Ortho3dMeasurements, type Ortho3dSide } from './ortho3d';
-import { sampleImNailAxis } from './imNails';
+import { computeOrtho3dMeasurements, type Ortho3dLandmarkKey, type Ortho3dLandmarks, type Ortho3dMeasurements, type Ortho3dSide } from './ortho3d';
+import { findImNailSpec, imNailTipAtLength } from './imNails';
 import {
   add3, angleBetween3, applyRigid3, cross3, dist3, dot3, evaluateSegmentTree, helicalAxis,
-  invertRigid3, projectOntoPlane, quatFromAxisAngle, quatMul, quatRotateVec3, RIGID3_IDENTITY,
+  projectOntoPlane, quatConjugate, quatFromAxisAngle, quatMul, quatRotateVec3, RIGID3_IDENTITY,
   scale3, sub3, unit3, type HelicalAxis, type Quat, type Rigid3,
 } from './se3';
 
@@ -31,7 +33,9 @@ export interface OsteotomyCutSpec {
   readonly translationMm: Vec3;
   /** Opening, closing, or neutral center-pivot hinge mode. */
   readonly wedgeMode: OsteotomyWedgeMode;
-  /** Estimated cortical diameter at the cut plane (mm) used to place cortical hinge & compute wedge gap. */
+  /** Ordered outside edge of the actual patient-space section at this cut. */
+  readonly corticalContour?: readonly Vec3[];
+  /** Diameter for an explicitly circular analytical section. A measured contour takes precedence. */
   readonly boneDiameterMm?: number;
   /** Optional explicit 3D axis-angle correction overriding Euler sliders (used by exact RPM / helical solvers). */
   readonly directRotation?: { readonly axis: Vec3; readonly angleDeg: number };
@@ -43,7 +47,7 @@ export interface OsteotomyCutEvaluation {
   readonly worldTransform: Rigid3;
   readonly hingePoint: Vec3;
   readonly helical: HelicalAxis;
-  readonly wedgeGapMm: number;
+  readonly wedgeGapMm: number | null;
   readonly angularCorrectionDeg: number;
   readonly axialLengthDeltaMm: number;
 }
@@ -54,6 +58,7 @@ export interface OsteotomyPlanEvaluation {
   readonly cuts: readonly OsteotomyCutEvaluation[];
   readonly totalDistalTransform: Rigid3;
   readonly totalAngularCorrectionDeg: number;
+  /** Axial shift of the distal cut centre under the composed plan, along the original proximal cut normal. */
   readonly totalLengthDeltaMm: number;
 }
 
@@ -66,9 +71,12 @@ export interface PostOpAlignmentComparison {
 /** Orthonormal cut-plane basis `(mlAxis, apAxis, normal)` matching `computeCutTransform` Euler conventions. */
 export function cutPlaneBasis(normal: Vec3): { mlAxis: Vec3; apAxis: Vec3; n: Vec3 } {
   const n = unit3(normal) ?? [0, 0, 1];
-  const apRef: Vec3 = Math.abs(dot3([0, 1, 0], n)) < 0.9 ? [0, 1, 0] : [1, 0, 0];
-  const apAxis = unit3(projectOntoPlane(apRef, n)) ?? [0, 1, 0];
-  const mlAxis = unit3(cross3(apAxis, n)) ?? [1, 0, 0];
+  // Parallel transport the patient ML and AP axes by the shortest rotation taking superior onto n.
+  const xy = Math.hypot(n[0], n[1]);
+  const axis: Vec3 = xy === 0 ? [1, 0, 0] : [-n[1] / xy, n[0] / xy, 0];
+  const q = quatFromAxisAngle(axis, Math.atan2(xy, n[2]) * 180 / Math.PI);
+  const mlAxis = quatRotateVec3(q, [1, 0, 0]);
+  const apAxis = quatRotateVec3(q, [0, 1, 0]);
   return { mlAxis, apAxis, n };
 }
 
@@ -112,15 +120,12 @@ export function decomposeCutRotation(q: Quat, normal: Vec3): { coronalDeg: numbe
  * In `opening` or `closing` wedge mode, shifts the rotational pivot onto the opposite cortex along the bend
  * plane so the wedge hinges cleanly on bone rather than pivoting through the medullary center.
  */
-export function computeCutTransform(cut: OsteotomyCutSpec): { transform: Rigid3; hingePoint: Vec3; wedgeGapMm: number; angleDeg: number } {
+export function computeCutTransform(cut: OsteotomyCutSpec): { transform: Rigid3; hingePoint: Vec3; wedgeGapMm: number | null; angleDeg: number } {
   const { mlAxis, apAxis, n } = cutPlaneBasis(cut.normal);
-  const boneR = Math.max(4, (cut.boneDiameterMm ?? 22.5) * 0.5);
-
   let rot: Rigid3['rotation'];
   let angleDeg: number;
-  let rotAxis: Vec3;
   if (cut.directRotation) {
-    rotAxis = unit3(cut.directRotation.axis) ?? [0, 1, 0];
+    const rotAxis = unit3(cut.directRotation.axis) ?? [0, 1, 0];
     angleDeg = cut.directRotation.angleDeg;
     rot = quatFromAxisAngle(rotAxis, angleDeg);
   } else {
@@ -130,26 +135,49 @@ export function computeCutTransform(cut: OsteotomyCutSpec): { transform: Rigid3;
     rot = quatMul(qCor, quatMul(qSag, qAxial));
     const sinHalf = Math.hypot(rot[0], rot[1], rot[2]);
     angleDeg = (2 * Math.atan2(sinHalf, rot[3]) * 180) / Math.PI;
-    rotAxis = sinHalf > 1e-12 ? [rot[0] / sinHalf, rot[1] / sinHalf, rot[2] / sinHalf] : apAxis;
   }
 
-  // Hinge pivot: center for neutral, or cortical edge perpendicular to both rotation axis and cut normal.
+  // For any pre-op rim point, its normal displacement under rotation is linear along bendDirection.
+  const inverseNormal = quatRotateVec3(quatConjugate(rot), n);
+  const slope = projectOntoPlane(inverseNormal, n);
+  const bendDirection = unit3(slope);
   let hingePoint: Vec3 = cut.origin;
-  if (cut.wedgeMode !== 'neutral' && Math.abs(angleDeg) > 1e-4) {
-    const hingeDir = unit3(cross3(n, rotAxis));
-    if (hingeDir) {
-      // Opening wedge places hinge on the closing cortex so the opposite cortex distracts; closing flips sides.
-      const sign = (cut.wedgeMode === 'opening' ? 1 : -1) * (angleDeg >= 0 ? 1 : -1);
-      hingePoint = add3(cut.origin, scale3(hingeDir, sign * boneR));
+  const shift = dot3(cut.translationMm, n);
+  let wedgeGapMm: number | null = Math.abs(shift);
+  if (bendDirection) {
+    const radius = (cut.boneDiameterMm ?? 0) / 2;
+    const rim = cut.corticalContour ?? (radius > 0 ? [
+      add3(cut.origin, scale3(bendDirection, -radius)),
+      add3(cut.origin, scale3(bendDirection, radius)),
+    ] : []);
+    if (rim.length) {
+      let low = rim[0], high = rim[0];
+      let lowCoord = dot3(sub3(low, cut.origin), bendDirection);
+      let highCoord = lowCoord;
+      for (const point of rim) {
+        const coord = dot3(sub3(point, cut.origin), bendDirection);
+        if (coord < lowCoord) { low = point; lowCoord = coord; }
+        if (coord > highCoord) { high = point; highCoord = coord; }
+      }
+      if (cut.wedgeMode === 'opening') hingePoint = high;
+      if (cut.wedgeMode === 'closing') hingePoint = low;
+      const hingeCoord = dot3(sub3(hingePoint, cut.origin), bendDirection);
+      const sinTilt = Math.hypot(...slope);
+      // Measure the separation along the bisector of the cut faces (the wedge chord for a pure bend).
+      const cosHalfTilt = Math.sqrt((1 + Math.abs(dot3(n, inverseNormal))) / 2);
+      wedgeGapMm = Math.max(
+        Math.abs(shift + (lowCoord - hingeCoord) * sinTilt),
+        Math.abs(shift + (highCoord - hingeCoord) * sinTilt),
+      ) / cosHalfTilt;
+    } else {
+      if (cut.wedgeMode !== 'neutral') throw new Error('A cortical hinge requires the cut contour.');
+      wedgeGapMm = null;
     }
   }
 
   const rotatedHinge = quatRotateVec3(rot, hingePoint);
   const translation = add3(sub3(hingePoint, rotatedHinge), cut.translationMm);
   const transform: Rigid3 = { rotation: rot, translation };
-  const wedgeAngleRad = Math.abs(angleDeg) * (Math.PI / 180);
-  const leverArmMm = cut.wedgeMode === 'neutral' ? boneR : 2 * boneR;
-  const wedgeGapMm = 2 * leverArmMm * Math.sin(Math.min(Math.PI, wedgeAngleRad) * 0.5);
   return { transform, hingePoint, wedgeGapMm, angleDeg: Math.abs(angleDeg) };
 }
 
@@ -204,7 +232,8 @@ export function evaluateOsteotomyPlan(cuts: readonly OsteotomyCutSpec[]): Osteot
   });
   const totalDistalTransform = fragmentTransforms[fragmentTransforms.length - 1];
   const totalHelical = helicalAxis(totalDistalTransform, cuts[cuts.length - 1].origin);
-  const totalLengthDeltaMm = cutEvals.reduce((sum, item) => sum + item.axialLengthDeltaMm, 0);
+  const distal = cuts[cuts.length - 1].origin;
+  const totalLengthDeltaMm = -dot3(sub3(applyRigid3(totalDistalTransform, distal), distal), cutPlaneBasis(cuts[0].normal).n);
   return {
     fragmentTransforms,
     cuts: cutEvals,
@@ -214,15 +243,23 @@ export function evaluateOsteotomyPlan(cuts: readonly OsteotomyCutSpec[]): Osteot
   };
 }
 
-/**
- * Classifies which osteotomy fragment owns a pre-op 3D landmark `p` using the cut planes
- * (`+normal` = proximal, `-normal` = distal) and returns the transformed post-op landmark set + measurements.
- */
+/** A subsequent cut only splits the negative half produced by its parent. */
+export function fragmentIndexForPoint(point: Vec3, cuts: readonly OsteotomyCutSpec[]): number {
+  const proximal = cuts.findIndex(cut => dot3(sub3(point, cut.origin), cut.normal) >= 0);
+  return proximal < 0 ? cuts.length : proximal;
+}
+
+const FEMORAL_LANDMARKS: ReadonlySet<Ortho3dLandmarkKey> = new Set([
+  'hipCentre', 'neckBase', 'greaterTrochanter', 'kneeCentre', 'femoralCondyleMedial',
+  'femoralCondyleLateral', 'posteriorCondyleMedial', 'posteriorCondyleLateral', 'trochlearGroove',
+]);
+
 export function projectPostOpAlignment(
   side: Ortho3dSide,
   landmarks: Ortho3dLandmarks,
   cuts: readonly OsteotomyCutSpec[],
   evaluation: OsteotomyPlanEvaluation,
+  bone: OsteotomyBone = 'femur',
 ): PostOpAlignmentComparison {
   const preOp = computeOrtho3dMeasurements(side, landmarks);
   if (cuts.length === 0) {
@@ -231,11 +268,10 @@ export function projectPostOpAlignment(
   const next: Partial<Record<keyof Ortho3dLandmarks, Vec3>> = {};
   for (const [key, value] of Object.entries(landmarks) as [keyof Ortho3dLandmarks, Vec3 | undefined][]) {
     if (!value) continue;
-    let fragIdx = 0;
-    for (let c = 0; c < cuts.length; c++) {
-      const n = unit3(cuts[c].normal) ?? [0, 0, 1];
-      if (dot3(sub3(value, cuts[c].origin), n) < 0) fragIdx = c + 1;
-    }
+    // The femur stays fixed in a tibial operation. The entire lower leg follows the distal femur.
+    const landmarkBone = FEMORAL_LANDMARKS.has(key) ? 'femur' : 'tibia';
+    const fragIdx = bone === landmarkBone ? fragmentIndexForPoint(value, cuts)
+      : bone === 'tibia' ? 0 : cuts.length;
     const xf = evaluation.fragmentTransforms[fragIdx] ?? RIGID3_IDENTITY;
     next[key] = applyRigid3(xf, value);
   }
@@ -279,6 +315,8 @@ export interface ImNailFitEvaluation {
   readonly feasible: boolean;
   readonly breachStationCount: number;
   readonly tightStationCount: number;
+  /** Unresolved fragment intervals omitted from a fit with a confirmed breach elsewhere. */
+  readonly unverifiedIntervalCount?: number;
   readonly worstStation: NailStationFit | null;
   readonly pollerScrew: PollerScrewAdvice | null;
 }
@@ -289,237 +327,48 @@ export interface ImNailFitEvaluation {
  */
 export type EndostealSdfBatchQuery = (points: readonly Vec3[]) => Promise<readonly SdfHit[]> | readonly SdfHit[];
 
-/**
- * Evaluates a straight or bowed 3D IM nail against a 1-, 2-, or 3-fragment osteotomy plan using exact
- * inverse-SE(3) BVH SDF queries on the watertight endosteal surface (zero BVH rebuilds during 60 fps moves).
- *
- * Safety invariant (0 false-safe): stations within a `2.5 mm` overlap band around each osteotomy interface
- * are evaluated against BOTH adjacent fragments and take the conservative minimum clearance so a nail can
- * never sneak undetected across a translated osteotomy step.
- */
-export async function evaluateImNailFit(options: {
-  readonly entry: Vec3;
-  readonly tip: Vec3;
-  readonly diameterMm: number;
-  readonly anteriorBowRadiusMm?: number | null;
-  readonly stationCount?: number;
-  readonly cuts: readonly OsteotomyCutSpec[];
-  readonly fragmentTransforms: readonly Rigid3[];
-  readonly queryEndosteumSdf: EndostealSdfBatchQuery;
-  readonly tightMarginMm?: number;
-}): Promise<ImNailFitEvaluation> {
-  const radiusMm = options.diameterMm * 0.5;
-  const tightMarginMm = options.tightMarginMm ?? 0.75;
-  const samples = sampleImNailAxis(
-    options.entry,
-    options.tip,
-    options.stationCount ?? 200,
-    options.anteriorBowRadiusMm ?? null,
-  );
-  if (samples.length === 0) {
-    return {
-      entry: options.entry,
-      tip: options.tip,
-      diameterMm: options.diameterMm,
-      lengthMm: 0,
-      stations: [],
-      minClearanceMm: 0,
-      maxBreachMm: 0,
-      feasible: false,
-      breachStationCount: 0,
-      tightStationCount: 0,
-      worstStation: null,
-      pollerScrew: null,
-    };
-  }
-
-  const fragCount = Math.max(1, options.fragmentTransforms.length);
-  const invTransforms = options.fragmentTransforms.map(xf => invertRigid3(xf));
-
-  // Transformed cut planes separating adjacent fragments in post-op world coordinates.
-  // Cut c separates fragment c (proximal, moved by T_c) from fragment c+1 (distal, moved by T_{c+1}).
-  // Exact 3D pre-op half-space membership per fragment:
-  // Fragment `k` physically exists at pre-op point `q = inv(T_k)(p)` iff `q` lies below/on cut `k-1` and above/on
-  // cut `k`. Testing every fragment that physically contains `p` captures both closing-wedge bone overlaps and
-  // transverse cut-plane steps with zero false-safe misses, without querying amputated "ghost" bone beyond a cut.
-  const CUT_EPS_MM = 0.15;
-  const cutNormals = options.cuts.map(c => unit3(c.normal) ?? ([0, 0, 1] as Vec3));
-  const worldPlanes = options.cuts.map((cut, c) => {
-    const xfProx = options.fragmentTransforms[c] ?? RIGID3_IDENTITY;
-    const xfDist = options.fragmentTransforms[c + 1] ?? RIGID3_IDENTITY;
-    const nUnit = cutNormals[c];
-    return {
-      proxOrigin: applyRigid3(xfProx, cut.origin),
-      proxNormal: unit3(quatRotateVec3(xfProx.rotation, nUnit)) ?? nUnit,
-      distOrigin: applyRigid3(xfDist, cut.origin),
-      distNormal: unit3(quatRotateVec3(xfDist.rotation, nUnit)) ?? nUnit,
-    };
-  });
-
-  const queryPoints: Vec3[] = [];
-  const queryMeta: { stationIdx: number; fragIdx: number }[] = [];
-  const primaryFragOf: number[] = new Array(samples.length).fill(0);
-
-  for (let i = 0; i < samples.length; i++) {
-    const p = samples[i].point;
-    let primary = 0;
-    for (let c = 0; c < worldPlanes.length; c++) {
-      const wp = worldPlanes[c];
-      const midOrigin = scale3(add3(wp.proxOrigin, wp.distOrigin), 0.5);
-      const midNormal = unit3(add3(wp.proxNormal, wp.distNormal)) ?? wp.proxNormal;
-      if (dot3(sub3(p, midOrigin), midNormal) < 0) primary = c + 1;
-    }
-    primary = Math.min(fragCount - 1, primary);
-    primaryFragOf[i] = primary;
-
-    let addedAny = false;
-    for (let k = 0; k < fragCount; k++) {
-      const q = applyRigid3(invTransforms[k], p);
-      const belowTop = k === 0 || dot3(sub3(q, options.cuts[k - 1].origin), cutNormals[k - 1]) <= CUT_EPS_MM;
-      const aboveBot = k === fragCount - 1 || dot3(sub3(q, options.cuts[k].origin), cutNormals[k]) >= -CUT_EPS_MM;
-      if (belowTop && aboveBot) {
-        queryPoints.push(q);
-        queryMeta.push({ stationIdx: i, fragIdx: k });
-        addedAny = true;
-      }
-    }
-    if (!addedAny) {
-      // Station sits inside an open wedge / distraction air gap between cut faces: project onto the nearest cut rim
-      // of the primary fragment so rim impingement is still detected safely without querying amputated bone.
-      let q = applyRigid3(invTransforms[primary], p);
-      if (primary > 0) {
-        const dTop = dot3(sub3(q, options.cuts[primary - 1].origin), cutNormals[primary - 1]);
-        if (dTop > 0) q = sub3(q, scale3(cutNormals[primary - 1], dTop));
-      }
-      if (primary < fragCount - 1) {
-        const dBot = dot3(sub3(q, options.cuts[primary].origin), cutNormals[primary]);
-        if (dBot < 0) q = sub3(q, scale3(cutNormals[primary], dBot));
-      }
-      queryPoints.push(q);
-      queryMeta.push({ stationIdx: i, fragIdx: primary });
-    }
-  }
-
-  const hits = await options.queryEndosteumSdf(queryPoints);
-  if (hits.length !== queryPoints.length) {
-    throw new Error(`Endosteal SDF query count mismatch: expected ${queryPoints.length}, got ${hits.length}`);
-  }
-
-  // Collapse per-station hits conservatively (minimum clearance across all active fragments).
-  const bestHitByStation: ({ clearance: number; hit: SdfHit; fragIdx: number } | undefined)[] = new Array(samples.length);
-  for (let q = 0; q < hits.length; q++) {
-    const { stationIdx, fragIdx } = queryMeta[q];
-    const hit = hits[q];
-    // Inside endosteal shell: signedDistance < 0 -> canal radius to nearest wall is -signedDistance.
-    const clearance = -hit.signedDistance - radiusMm;
-    const prev = bestHitByStation[stationIdx];
-    if (!prev || clearance < prev.clearance) {
-      bestHitByStation[stationIdx] = { clearance, hit, fragIdx };
-    }
-  }
-
-  const stations: NailStationFit[] = [];
-  let minClearanceMm = Infinity;
-  let maxBreachMm = 0;
-  let breachStationCount = 0;
-  let tightStationCount = 0;
-  let worstStation: NailStationFit | null = null;
-
-  for (let i = 0; i < samples.length; i++) {
-    const rec = bestHitByStation[i];
-    const sample = samples[i];
-    const fragIdx = rec?.fragIdx ?? primaryFragOf[i];
-    const xf = options.fragmentTransforms[fragIdx] ?? RIGID3_IDENTITY;
-    const clearanceMm = rec ? rec.clearance : -radiusMm;
-    const breachMm = Math.max(0, -clearanceMm);
-    const closestWallPoint = rec ? applyRigid3(xf, rec.hit.closestPoint) : sample.point;
-    const wallNormal: Vec3 = rec ? (unit3(quatRotateVec3(xf.rotation, rec.hit.normal)) ?? [1, 0, 0]) : [1, 0, 0];
-    const severity: NailFitSeverity = clearanceMm < 0 ? 'breach' : clearanceMm < tightMarginMm ? 'tight' : 'safe';
-    if (severity === 'breach') breachStationCount++;
-    else if (severity === 'tight') tightStationCount++;
-
-    const st: NailStationFit = {
-      sMm: sample.sMm,
-      point: sample.point,
-      fragmentIndex: fragIdx,
-      clearanceMm,
-      breachMm,
-      closestWallPoint,
-      wallNormal,
-      severity,
-    };
-    stations.push(st);
-    if (clearanceMm < minClearanceMm) {
-      minClearanceMm = clearanceMm;
-      worstStation = st;
-    }
-    if (breachMm > maxBreachMm) maxBreachMm = breachMm;
-  }
-
-  // Poller (blocking) screw guidance: if a single-cut or tight zone approaches cortex closely, advise placing
-  // a Poller screw on the acute/concave side pushing the nail back into the wider corridor.
-  let pollerScrew: PollerScrewAdvice | null = null;
-  if (worstStation && worstStation.clearanceMm < tightMarginMm * 1.5) {
-    const sample = samples[Math.min(samples.length - 1, Math.round((worstStation.sMm / Math.max(1e-6, dist3(options.entry, options.tip))) * (samples.length - 1)))];
-    const toWall = sub3(worstStation.closestWallPoint, worstStation.point);
-    const perpWall = unit3(projectOntoPlane(toWall, sample.tangent)) ?? worstStation.wallNormal;
-    // Blocking screw goes on the side the nail is drifting TOWARD (between nail and approaching cortex) or in the wider cavity beside a bend.
-    pollerScrew = {
-      stationSMm: worstStation.sMm,
-      position: add3(worstStation.point, scale3(perpWall, radiusMm + 2.5)),
-      blockSideDir: perpWall,
-      fragmentIndex: worstStation.fragmentIndex,
-      reason: worstStation.clearanceMm < tightMarginMm ? 'narrow-clearance' : 'eccentric-canal',
-      clearanceMm: worstStation.clearanceMm,
-    };
-  }
-
-  return {
-    entry: options.entry,
-    tip: options.tip,
-    diameterMm: options.diameterMm,
-    lengthMm: dist3(options.entry, options.tip),
-    stations,
-    minClearanceMm: Number.isFinite(minClearanceMm) ? minClearanceMm : 0,
-    maxBreachMm,
-    feasible: maxBreachMm <= 0,
-    breachStationCount,
-    tightStationCount,
-    worstStation,
-    pollerScrew,
-  };
-}
-
 export type RpmDecisionRule =
   | 'no-cut-needed'
   | 'single-cut-feasible'
-  | 'bifocal-required'
-  | 'infeasible-canal-too-narrow';
+  | 'bifocal-feasible'
+  | 'no-feasible-candidate'
+  | 'verification-incomplete';
 
-export interface RpmCandidatePlan {
+interface RpmPose {
   readonly label: '0-cut' | 'single-cut' | 'bifocal';
   readonly cuts: readonly OsteotomyCutSpec[];
   readonly evaluation: OsteotomyPlanEvaluation;
   readonly nailEntry: Vec3;
   readonly nailTip: Vec3;
+  /** Peak centerline offset from the fitted straight chord after correction (mm). */
+  readonly maxCenterlineOffsetMm: number;
+}
+
+export type RpmCandidatePlan = RpmPose & ({
+  readonly verification: 'verified';
   readonly minClearanceMm: number;
   readonly maxBreachMm: number;
   readonly feasible: boolean;
-  /** Peak centerline offset from the optimal straight nail axis after correction (mm). */
-  readonly maxCenterlineOffsetMm: number;
-  /** Exact BVH SDF evaluation when an endosteal SDF oracle was supplied. */
-  readonly sdfFit?: ImNailFitEvaluation;
-}
+  readonly sdfFit: ImNailFitEvaluation;
+} | {
+  readonly verification: 'unverified';
+  readonly minClearanceMm: null;
+  readonly maxBreachMm: null;
+  readonly feasible: false;
+  readonly sdfFit?: undefined;
+});
 
 export interface RpmFeasibilityResult {
   readonly rule: RpmDecisionRule;
   readonly totalBendDeg: number;
   readonly minCanalDiameterMm: number;
+  readonly nailSpecId?: string;
+  readonly nailLengthMm?: number;
   readonly nailDiameterMm: number;
   readonly noCut: RpmCandidatePlan;
   readonly singleCut: RpmCandidatePlan;
   readonly bifocal: RpmCandidatePlan;
-  readonly recommended: RpmCandidatePlan;
+  readonly recommended: RpmCandidatePlan | null;
   readonly solveMs: number;
 }
 
@@ -572,7 +421,7 @@ function fitLineDirection(pts: readonly Vec3[]): { centroid: Vec3; dir: Vec3 } {
 }
 
 /**
- * Given a corrected centerline polyline `(points, radii)` and a nail radius, finds the optimal straight IM nail
+ * Given a corrected centerline polyline `(points, radii)` and a nail radius, searches for a straight IM nail
  * axis `(entry, tip)` that maximizes the minimum clearance `min_i (r_i - dist(p_i, line) - nailRadius)`
  * (Chebyshev minimax center of the transverse offset cloud, with exact endpoint projection).
  */
@@ -582,8 +431,7 @@ function optimizeStraightNailInCanal(
   nailRadiusMm: number,
   fixedDir?: Vec3,
 ): { entry: Vec3; tip: Vec3; minClearanceMm: number; maxBreachMm: number; maxOffsetMm: number } {
-  const fitted = fitLineDirection(points);
-  const dir = (fixedDir && unit3(fixedDir)) || fitted.dir;
+  const dir = (fixedDir && unit3(fixedDir)) || fitLineDirection(points).dir;
   const ref: Vec3 = Math.abs(dir[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
   const uAxis = unit3(cross3(dir, ref)) ?? [1, 0, 0];
   const vAxis = unit3(cross3(dir, uAxis)) ?? [0, 1, 0];
@@ -679,20 +527,25 @@ function transformStations(
   stations: readonly CanalStation[],
   cuts: readonly OsteotomyCutSpec[],
   evaluation: OsteotomyPlanEvaluation,
-): { points: Vec3[]; radii: number[] } {
+): { points: Vec3[]; radii: number[]; fragmentIndices: number[] } {
   const points: Vec3[] = [];
   const radii: number[] = [];
-  for (const st of stations) {
-    let fragIdx = 0;
-    for (let c = 0; c < cuts.length; c++) {
-      const n = unit3(cuts[c].normal) ?? [0, 0, 1];
-      if (dot3(sub3(st.point, cuts[c].origin), n) < 0) fragIdx = c + 1;
+  const fragmentIndices: number[] = [];
+  const append = (station: CanalStation, index: number) => {
+    points.push(applyRigid3(evaluation.fragmentTransforms[index], station.point));
+    radii.push(station.inscribedRadiusMm);
+    fragmentIndices.push(index);
+  };
+  for (const station of stations) {
+    const index = fragmentIndexForPoint(station.point, cuts);
+    append(station, index);
+    const cut = cuts[index];
+    // Both cut faces contain the station. A translation gives each copy a distinct post-op position.
+    if (index < cuts.length && Math.abs(dot3(sub3(station.point, cut.origin), cut.normal)) <= 1e-8) {
+      append(station, index + 1);
     }
-    const xf = evaluation.fragmentTransforms[fragIdx] ?? RIGID3_IDENTITY;
-    points.push(applyRigid3(xf, st.point));
-    radii.push(st.inscribedRadiusMm);
   }
-  return { points, radii };
+  return { points, radii, fragmentIndices };
 }
 
 /** Builds a clean alignment cut rotating `distDir` onto `proxDir` at `origin` with editable Euler angles. */
@@ -701,7 +554,7 @@ function makeAlignmentCut(
   origin: Vec3,
   proxDir: Vec3,
   distDir: Vec3,
-  boneDiameterMm: number,
+  boneDiameterMm: number | undefined,
   translationMm: Vec3 = [0, 0, 0],
 ): OsteotomyCutSpec {
   // Normal points proximally (opposite to `proxDir`, which runs proximal -> distal).
@@ -749,6 +602,11 @@ function fitCoraIntersection(
   return { origin: q2, translationMm: sub3(q1, q2) };
 }
 
+export function hasContinuousCanal(centerline: CanalCenterline): centerline is CanalCenterline & { minRadiusMm: number } {
+  return centerline.continuous && centerline.missingSliceCount === 0
+    && centerline.segments.length === 1 && centerline.minRadiusMm !== null;
+}
+
 /**
  * Isolates the tubular diaphyseal medullary canal from a full-bone centerline by trimming metaphyseal/epiphyseal
  * flares (such as femoral head spheres or distal condylar cavities where the cavity widens sharply or shifts
@@ -756,71 +614,41 @@ function fitCoraIntersection(
  */
 export function isolateDiaphysealStations(centerline: CanalCenterline): readonly CanalStation[] {
   const raw = centerline.stations;
-  if (raw.length < 10) {
-    return raw.length >= 2 && raw[0].point[2] < raw[raw.length - 1].point[2] ? [...raw].reverse() : raw;
-  }
-  // Normalize order proximal (+Z) -> distal (-Z).
-  const ordered: readonly CanalStation[] = raw[0].point[2] >= raw[raw.length - 1].point[2] ? raw : [...raw].reverse();
-  const sortedR = ordered.map(s => s.inscribedRadiusMm).sort((a, b) => a - b);
-  const rIsthmus = sortedR[Math.floor(sortedR.length * 0.35)];
-  const rMaxTube = Math.max(rIsthmus * 1.45, rIsthmus + 2.8);
+  if (raw.length < 2) return raw;
+  const ordered = raw[0].point[2] >= raw[raw.length - 1].point[2] ? raw : [...raw].reverse();
+  if (ordered.length < 10 || !hasContinuousCanal(centerline)) return ordered;
 
-  // Also reject sudden lateral neck/metaphyseal centroid jumps (> 2.5x median station step).
-  const steps: number[] = [];
-  for (let i = 1; i < ordered.length; i++) steps.push(dist3(ordered[i].point, ordered[i - 1].point));
-  steps.sort((a, b) => a - b);
-  const medStep = Math.max(1.0, steps[Math.floor(steps.length * 0.5)] ?? 2.0);
-  const maxStep = Math.max(medStep * 2.5, 6.0);
-
-  const isTubular = ordered.map((s, i) => {
-    if (s.inscribedRadiusMm > rMaxTube) return false;
-    if (i > 0 && dist3(s.point, ordered[i - 1].point) > maxStep) return false;
-    return true;
-  });
-
-  // Find longest contiguous tubular diaphyseal run.
-  let bestStart = 0;
-  let bestLen = 0;
-  let curStart = 0;
-  let curLen = 0;
-  for (let i = 0; i < isTubular.length; i++) {
-    if (isTubular[i]) {
-      if (curLen === 0) curStart = i;
-      curLen++;
-      if (curLen > bestLen) {
-        bestLen = curLen;
-        bestStart = curStart;
-      }
-    } else {
-      curLen = 0;
-    }
-  }
-  if (bestLen >= 8) {
-    // Trim 1 boundary station on each side if a flare was trimmed off, avoiding partial-flare distortion.
-    const trimLo = bestStart > 0 ? bestStart + 1 : bestStart;
-    const trimHi = bestStart + bestLen < ordered.length ? bestStart + bestLen - 1 : bestStart + bestLen;
-    if (trimHi - trimLo >= 8) {
-      const span = dist3(ordered[trimLo].point, ordered[trimHi - 1].point);
-      if (span >= 50) return ordered.slice(trimLo, trimHi);
-    }
-  }
-  return ordered;
+  const radii = ordered.map(s => s.inscribedRadiusMm).sort((a, b) => a - b);
+  const shaftRadius = radii[Math.floor(radii.length * 0.35)];
+  const flareRadius = Math.max(shaftRadius * 1.45, shaftRadius + 2.8);
+  // Only terminal flares may be removed. Every station between the two shaft ends remains in the plan.
+  let start = 0;
+  let end = ordered.length;
+  while (start < end && ordered[start].inscribedRadiusMm > flareRadius) start++;
+  while (end > start && ordered[end - 1].inscribedRadiusMm > flareRadius) end--;
+  return end - start >= 8 ? ordered.slice(start, end) : ordered;
 }
 
 /**
  * Automated Single-Cut vs. Bifocal RPM (Reverse Planning Method) feasibility solver:
- * analyzes the 3D endosteal canal centerline `r(s)` (and optionally verifies every candidate against the
- * exact Rust/WASM 3D endosteal BVH SDF), compares 0-cut, optimal 1-cut, and optimal 2-cut bifocal plans,
- * and decides whether a single osteotomy suffices or a bifocal 2-level osteotomy is required for safe IM nailing.
+ * analyzes the 3D endosteal canal centerline `r(s)` (verifying each candidate against the
+ * exact Rust/WASM 3D endosteal BVH SDF), compares no cut with single-cut and bifocal candidates,
+ * and reports the fewest cuts with a clearance-confirmed trajectory among those tested.
  */
 export async function solveSingleVsBifocalRpm(options: {
   readonly centerline: CanalCenterline;
   readonly nailDiameterMm: number;
+  readonly nailSpecId?: string;
+  readonly nailLengthMm?: number;
+  readonly endosteumMesh?: SurgicalTriMesh;
   readonly boneDiameterMm?: number;
-  readonly queryEndosteumSdf?: EndostealSdfBatchQuery;
+  readonly queryEndosteumSdf: EndostealSdfBatchQuery;
 }): Promise<RpmFeasibilityResult> {
   const t0 = performance.now();
   // Ensure stations are ordered proximal (+Z) -> distal (-Z) and isolated to the tubular diaphyseal canal.
+  if (!hasContinuousCanal(options.centerline)) {
+    throw new Error('RPM requires a continuous canal across the planned trajectory.');
+  }
   const rawStations = options.centerline.stations;
   if (rawStations.length < 6) {
     throw new Error('At least 6 canal centerline stations are required for RPM feasibility planning.');
@@ -828,11 +656,13 @@ export async function solveSingleVsBifocalRpm(options: {
   const stations = isolateDiaphysealStations(options.centerline);
   const n = stations.length;
   const pts = stations.map(s => s.point);
-  const radii = stations.map(s => s.inscribedRadiusMm);
   const nailRadiusMm = options.nailDiameterMm * 0.5;
-  const boneDiameterMm = options.boneDiameterMm ?? 22.5;
-  const minCanalRadiusMm = Math.min(...radii);
-  const minCanalDiameterMm = minCanalRadiusMm * 2;
+  const boneDiameterMm = options.boneDiameterMm;
+  const minCanalDiameterMm = 2 * options.centerline.minRadiusMm;
+  const nailSpec = options.nailSpecId ? findImNailSpec(options.nailSpecId) : null;
+  if (nailSpec && nailSpec.id !== options.nailSpecId) throw new Error('Unknown IM nail model.');
+  const bowRadiusMm = nailSpec?.anteriorBowRadiusMm ?? null;
+  if (typeof options.queryEndosteumSdf !== 'function') throw new Error('RPM requires endosteal surface verification.');
 
   // 1. Fit proximal and distal shaft directions from outer ~20% end segments.
   const endSpan = Math.max(3, Math.floor(n * 0.2));
@@ -849,72 +679,108 @@ export async function solveSingleVsBifocalRpm(options: {
     const evaluation = evaluateOsteotomyPlan(cuts);
     const transformed = transformStations(stations, cuts, evaluation);
     const opt = optimizeStraightNailInCanal(transformed.points, transformed.radii, nailRadiusMm, alignDir);
-    let minClearanceMm = opt.minClearanceMm;
-    let maxBreachMm = opt.maxBreachMm;
-    let sdfFit: ImNailFitEvaluation | undefined;
-    if (options.queryEndosteumSdf) {
-      sdfFit = await evaluateImNailFit({
-        entry: opt.entry,
-        tip: opt.tip,
+    const retrograde = nailSpec?.family === 'femoral-retrograde';
+    const entry = retrograde ? opt.tip : opt.entry;
+    const toward = retrograde ? opt.entry : opt.tip;
+    const tip = options.nailLengthMm === undefined ? toward
+      : imNailTipAtLength(entry, toward, options.nailLengthMm, bowRadiusMm);
+    if (!tip) throw new Error('Invalid length for the selected IM nail.');
+    const pose: RpmPose = { label, cuts, evaluation, nailEntry: entry, nailTip: tip, maxCenterlineOffsetMm: opt.maxOffsetMm };
+    try {
+      const fit = await evaluateImNailFit({
+        entry, tip,
+        anteriorBowRadiusMm: bowRadiusMm,
         diameterMm: options.nailDiameterMm,
-        stationCount: Math.min(200, Math.max(80, n * 2)),
+        endosteumMesh: options.endosteumMesh,
         cuts,
         fragmentTransforms: evaluation.fragmentTransforms,
         queryEndosteumSdf: options.queryEndosteumSdf,
+        tightMarginMm: nailSpec?.recommendedClearanceMm,
       });
-      // Safety-first (0 false-safe): use exact 3D BVH SDF as authoritative clearance/breach when supplied.
-      minClearanceMm = sdfFit.minClearanceMm;
-      maxBreachMm = sdfFit.maxBreachMm;
+      return { ...pose, verification: 'verified', feasible: fit.feasible, minClearanceMm: fit.minClearanceMm,
+        maxBreachMm: fit.maxBreachMm, sdfFit: fit };
+    } catch (error) {
+      if (!(error instanceof NailFitUnverifiedError)) throw error;
+      return { ...pose, verification: 'unverified', feasible: false, minClearanceMm: null, maxBreachMm: null };
     }
-    return {
-      label,
-      cuts,
-      evaluation,
-      nailEntry: opt.entry,
-      nailTip: opt.tip,
-      minClearanceMm,
-      maxBreachMm,
-      feasible: maxBreachMm <= 0,
-      maxCenterlineOffsetMm: opt.maxOffsetMm,
-      sdfFit,
-    };
   };
 
   // 2. Candidate 0: No osteotomy (straight nail as-is).
   const noCut = await evaluateCandidate('0-cut', []);
 
-  // 3. Candidate 1: Optimal single-cut osteotomy along the shaft aligning distal axis with proximal axis.
-  // Search candidate cut stations across [20%, 80%] minimizing worst-case post-op centerline deviation!
-  const loIdx = Math.max(2, Math.floor(n * 0.2));
-  const hiIdx = Math.min(n - 3, Math.ceil(n * 0.8));
-  let bestSingleIdx = Math.floor(n / 2);
-  let bestSingleClear = -Infinity;
-  const singleStep = Math.max(1, Math.floor((hiIdx - loIdx) / 24));
-  for (let idx = loIdx; idx <= hiIdx; idx += singleStep) {
-    const cut = makeAlignmentCut('cut-1', pts[idx], proxFit.dir, distFit.dir, boneDiameterMm);
-    const evalPlan = evaluateOsteotomyPlan([cut]);
-    const tr = transformStations(stations, [cut], evalPlan);
-    const opt = optimizeStraightNailInCanal(tr.points, tr.radii, nailRadiusMm, proxFit.dir);
-    if (opt.minClearanceMm > bestSingleClear) {
-      bestSingleClear = opt.minClearanceMm;
-      bestSingleIdx = idx;
-    }
-  }
-  // Fine local search around winning index.
-  for (let idx = Math.max(loIdx, bestSingleIdx - singleStep); idx <= Math.min(hiIdx, bestSingleIdx + singleStep); idx++) {
-    const cut = makeAlignmentCut('cut-1', pts[idx], proxFit.dir, distFit.dir, boneDiameterMm);
-    const evalPlan = evaluateOsteotomyPlan([cut]);
-    const tr = transformStations(stations, [cut], evalPlan);
-    const opt = optimizeStraightNailInCanal(tr.points, tr.radii, nailRadiusMm, proxFit.dir);
-    if (opt.minClearanceMm > bestSingleClear) {
-      bestSingleClear = opt.minClearanceMm;
-      bestSingleIdx = idx;
-    }
-  }
-  const bestSingleCutSpec = makeAlignmentCut('cut-1', pts[bestSingleIdx], proxFit.dir, distFit.dir, boneDiameterMm);
-  const singleCut = await evaluateCandidate('single-cut', [bestSingleCutSpec], proxFit.dir);
+  // Test pivots along the entire shaft where both pieces have enough stations to define an axis.
+  // Fit each end using only stations on its side of the candidate cut.
+  const loIdx = 2;
+  const hiIdx = n - 3;
+  type SingleCandidate = { cut: OsteotomyCutSpec; dir: Vec3; index: number; clearance: number };
+  const bestSingle: [SingleCandidate | null, SingleCandidate | null] = [null, null];
+  const tried = new Set<number>();
+  const testSingle = (idx: number) => {
+    if (tried.has(idx)) return;
+    tried.add(idx);
+    const dir = idx + 1 >= endSpan ? proxFit.dir : fitLineDirection(pts.slice(0, idx + 1)).dir;
+    const distal = n - idx >= endSpan ? distFit.dir : fitLineDirection(pts.slice(idx)).dir;
+    const cut = makeAlignmentCut('cut-1', pts[idx], dir, distal, boneDiameterMm);
+    const transformed = transformStations(stations, [cut], evaluateOsteotomyPlan([cut]));
+    const score = (candidate: OsteotomyCutSpec, points: readonly Vec3[], slot: 0 | 1) => {
+      const { minClearanceMm } = optimizeStraightNailInCanal(points, transformed.radii, nailRadiusMm, dir);
+      if (!bestSingle[slot] || minClearanceMm > bestSingle[slot].clearance) {
+        bestSingle[slot] = { cut: candidate, dir, index: idx, clearance: minClearanceMm };
+      }
+    };
+    score(cut, transformed.points, 0);
 
-  // 4. Candidate 2: Optimal bifocal 2-level osteotomy (fits 3 piecewise-linear shaft segments minimizing L-infinity error!).
+    // Align the transverse envelopes of the two fragments. This also tests translation-only
+    // osteotomies when the proximal and distal axes are parallel but laterally offset.
+    const { mlAxis, apAxis } = cutPlaneBasis(dir);
+    const extents = [
+      { minU: Infinity, maxU: -Infinity, minV: Infinity, maxV: -Infinity },
+      { minU: Infinity, maxU: -Infinity, minV: Infinity, maxV: -Infinity },
+    ];
+    for (let i = 0; i < transformed.points.length; i++) {
+      const bounds = extents[transformed.fragmentIndices[i]];
+      const u = dot3(transformed.points[i], mlAxis), v = dot3(transformed.points[i], apAxis);
+      bounds.minU = Math.min(bounds.minU, u);
+      bounds.maxU = Math.max(bounds.maxU, u);
+      bounds.minV = Math.min(bounds.minV, v);
+      bounds.maxV = Math.max(bounds.maxV, v);
+    }
+    const [fixed, moved] = extents;
+    const du = (fixed.minU + fixed.maxU - moved.minU - moved.maxU) * 0.5;
+    const dv = (fixed.minV + fixed.maxV - moved.minV - moved.maxV) * 0.5;
+    const shift = Math.hypot(du, dv);
+    if (Number.isFinite(shift) && shift > 1e-4) {
+      const translationMm = add3(scale3(mlAxis, du), scale3(apAxis, dv));
+      const points = transformed.points.map((p, i) => transformed.fragmentIndices[i] === 1 ? add3(p, translationMm) : p);
+      score({ ...cut, translationMm }, points, 1);
+    }
+  };
+
+  const step = Math.max(1, Math.ceil((hiIdx - loIdx) / 32));
+  for (let idx = loIdx; idx <= hiIdx; idx += step) testSingle(idx);
+  testSingle(hiIdx);
+  for (const winner of [...bestSingle]) {
+    if (winner) {
+      for (let idx = Math.max(loIdx, winner.index - step); idx <= Math.min(hiIdx, winner.index + step); idx++) testSingle(idx);
+    }
+  }
+  const centered = bestSingle[0];
+  if (!centered) throw new Error('Unable to fit a single-cut candidate.');
+  let singleCut = await evaluateCandidate('single-cut', [centered.cut], centered.dir);
+  const shifted = bestSingle[1];
+  if (shifted) {
+    const translated = await evaluateCandidate('single-cut', [shifted.cut], shifted.dir);
+    // Among alternatives for a single cut, a verified fit wins. If none fits, one
+    // unresolved alternative prevents claiming that both alternatives breached.
+    if ((translated.feasible && !singleCut.feasible)
+      || (!singleCut.feasible && translated.verification === 'unverified')
+      || (singleCut.verification === 'verified' && translated.verification === 'verified'
+        && translated.minClearanceMm > singleCut.minClearanceMm)) {
+      singleCut = translated;
+    }
+  }
+
+  // Fit three piecewise-linear shaft segments for a bifocal candidate.
   // For each pair of candidate apex indices `(i1, i2)`, compute maximum perpendicular error of all points to the
   // 3-segment polyline `pts[0]->pts[i1]->pts[i2]->pts[n-1]` (exact apex recovery in < 2 ms!).
   const minSeg = Math.max(3, Math.floor(n * 0.16));
@@ -976,79 +842,26 @@ export async function solveSingleVsBifocalRpm(options: {
   const biCut2 = makeAlignmentCut('cut-2', cora2.origin, fit1.dir, fit2.dir, boneDiameterMm, cora2.translationMm);
   const bifocal = await evaluateCandidate('bifocal', [biCut1, biCut2]);
 
-  // 5. Clinical decision rule (strictly safety-first: 0 false-safe).
+  // Prefer the feasible tested plan with the fewest cuts. No angular correction target is specified.
+  const candidates = [noCut, singleCut, bifocal];
+  const recommended = candidates.find(plan => plan.feasible) ?? null;
   let rule: RpmDecisionRule;
-  let recommended: RpmCandidatePlan;
-  if (noCut.feasible && totalBendDeg < 3.0) {
-    rule = 'no-cut-needed';
-    recommended = noCut;
-  } else if (singleCut.feasible) {
-    rule = 'single-cut-feasible';
-    recommended = singleCut;
-  } else if (bifocal.feasible) {
-    rule = 'bifocal-required';
-    recommended = bifocal;
-  } else {
-    rule = 'infeasible-canal-too-narrow';
-    recommended = bifocal.minClearanceMm >= singleCut.minClearanceMm ? bifocal : singleCut;
-  }
+  if (recommended === noCut) rule = 'no-cut-needed';
+  else if (recommended === singleCut) rule = 'single-cut-feasible';
+  else if (recommended === bifocal) rule = 'bifocal-feasible';
+  else rule = candidates.some(plan => plan.verification === 'unverified') ? 'verification-incomplete' : 'no-feasible-candidate';
 
   return {
     rule,
     totalBendDeg,
     minCanalDiameterMm,
     nailDiameterMm: options.nailDiameterMm,
+    nailSpecId: options.nailSpecId,
+    nailLengthMm: options.nailLengthMm,
     noCut,
     singleCut,
     bifocal,
     recommended,
     solveMs: performance.now() - t0,
   };
-}
-
-/**
- * Encodes one or more transformed watertight bone fragments into a single de-identified binary STL buffer
- * with the exact VEAcom sanitized 80-byte header (zero patient identifiers).
- */
-export function encodeTransformedFragmentsStl(
-  fragments: readonly { readonly mesh: SurgicalTriMesh; readonly transform: Rigid3 }[],
-): Uint8Array {
-  let totalTris = 0;
-  for (const frag of fragments) totalTris += Math.floor(frag.mesh.indices.length / 3);
-  const out = new Uint8Array(84 + totalTris * 50);
-  const headerText = 'VEAcom watertight surgical surface (de-identified)';
-  new TextEncoder().encodeInto(headerText, out.subarray(0, 80));
-  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
-  view.setUint32(80, totalTris, true);
-
-  let offset = 84;
-  for (const { mesh, transform } of fragments) {
-    const pos = mesh.positions;
-    const idx = mesh.indices;
-    const triCount = Math.floor(idx.length / 3);
-    for (let t = 0; t < triCount; t++) {
-      const ia = idx[t * 3] * 3;
-      const ib = idx[t * 3 + 1] * 3;
-      const ic = idx[t * 3 + 2] * 3;
-      const a = applyRigid3(transform, [pos[ia], pos[ia + 1], pos[ia + 2]]);
-      const b = applyRigid3(transform, [pos[ib], pos[ib + 1], pos[ib + 2]]);
-      const c = applyRigid3(transform, [pos[ic], pos[ic + 1], pos[ic + 2]]);
-      const n = unit3(cross3(sub3(b, a), sub3(c, a))) ?? [0, 0, 1];
-      view.setFloat32(offset, n[0], true);
-      view.setFloat32(offset + 4, n[1], true);
-      view.setFloat32(offset + 8, n[2], true);
-      view.setFloat32(offset + 12, a[0], true);
-      view.setFloat32(offset + 16, a[1], true);
-      view.setFloat32(offset + 20, a[2], true);
-      view.setFloat32(offset + 24, b[0], true);
-      view.setFloat32(offset + 28, b[1], true);
-      view.setFloat32(offset + 32, b[2], true);
-      view.setFloat32(offset + 36, c[0], true);
-      view.setFloat32(offset + 40, c[1], true);
-      view.setFloat32(offset + 44, c[2], true);
-      view.setUint16(offset + 48, 0, true);
-      offset += 50;
-    }
-  }
-  return out;
 }
