@@ -30,3 +30,21 @@
 .ortho3d-link:hover { color: var(--text-strong); }
 .ortho3d-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line-subtle); }
 .ortho3d-status { color: var(--text-tertiary); font-size: var(--text-xs); }
+/* Stage 2 & 3 interactive 3D osteotomy, RPM feasibility, and IM nail controls (tokens only, no side stripes). */
+.ortho3d-ost { display: flex; flex-direction: column; gap: var(--space-3); }
+.ortho3d-card { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg-raised); }
+.ortho3d-card h3 { margin: 0; color: var(--text-strong); font-size: var(--text-xs); font-weight: 600; }
+.ortho3d-sublabel { color: var(--text-secondary); font-size: var(--text-xs); }
+.ortho3d-slider { display: flex; flex-direction: column; gap: 2px; font-size: var(--text-xs); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.ortho3d-slider input[type="range"] { width: 100%; accent-color: var(--accent-solid); }
+.ortho3d-meta { display: flex; flex-direction: column; gap: 6px; font-size: var(--text-xs); color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.ortho3d-toggles { display: flex; flex-wrap: wrap; gap: 8px; }
+.ortho3d-toggles label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.ortho3d-alert { padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); font-size: var(--text-xs); line-height: 1.4; font-variant-numeric: tabular-nums; }
+.ortho3d-alert.is-safe { border-color: var(--success-line); background: var(--success-bg); color: var(--success); }
+.ortho3d-alert.is-tight { border-color: var(--warning-line); background: var(--warning-bg); color: var(--warning); }
+.ortho3d-alert.is-breach { border-color: var(--danger-line); background: var(--danger-bg); color: var(--danger); }
+.ortho3d-rpm-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.ortho3d-summary-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 4px 6px; border: 1px solid var(--line-subtle); border-radius: var(--radius-sm); background: var(--bg-panel); color: var(--text); font-size: var(--text-xs); font-variant-numeric: tabular-nums; text-align: center; }
+.ortho3d-nail-selects { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.8fr) minmax(0, 0.8fr); gap: 4px; }
+.ortho3d-nail-selects select { height: var(--control-sm); padding: 0 6px; border: 1px solid var(--line-control); border-radius: var(--radius-sm); background: var(--bg-input); color: var(--text); font-size: var(--text-xs); }

@@ -24,6 +24,7 @@ import {
 } from '../src/imaging/surgical/se3.ts';
 import { sliceCylinderWithMpr, sliceMeshWithMpr, slicePrimitivesWithMpr } from '../src/imaging/surgical/mprSlice.ts';
 import { computeOrtho3dMeasurements, fitSphere3D, ORTHO3D_LANDMARKS } from '../src/imaging/surgical/ortho3d.ts';
+import { encodeTransformedFragmentsStl, solveSingleVsBifocalRpm } from '../src/imaging/surgical/osteotomy3d.ts';
 import { Ortho3dSceneLayer } from '../src/ui/scene3d/ortho3dScene.ts';
 import { disposeObject3D, SceneLayerRegistry } from '../src/ui/scene3d/sceneLayer.ts';
 import { surgicalScene } from '../src/ui/scene3d/surgicalSceneStore.ts';
@@ -849,6 +850,18 @@ export async function runSurgical3dBenchmarks(options = {}) {
           const cl = await clResp.json();
           const sdfResp = await pipe.request('meshSdf', { handle: sd.meta.handle, points: sdfPoints });
           const sdf = await sdfResp.json();
+          const tRpm0 = performance.now();
+          const rpm = await solveSingleVsBifocalRpm({
+            centerline: cl,
+            nailDiameterMm: 10.0,
+            queryEndosteumSdf: async pts => (await (await pipe.request('meshSdf', { handle: endoSm.meta.handle, points: pts })).json()).hits,
+          });
+          const rpmMs = performance.now() - tRpm0;
+          const rpmOversized = await solveSingleVsBifocalRpm({
+            centerline: cl,
+            nailDiameterMm: 14.0,
+            queryEndosteumSdf: async pts => (await (await pipe.request('meshSdf', { handle: endoSm.meta.handle, points: pts })).json()).hits,
+          });
           const tStl0 = performance.now();
           const stlResp = await pipe.request('meshStl', { handle: sd.meta.handle });
           const stl = new Uint8Array(await stlResp.arrayBuffer());
@@ -861,8 +874,8 @@ export async function runSurgical3dBenchmarks(options = {}) {
             && final.peakResidentBytes >= baseline.residentBytes
             ? (final.peakResidentBytes - baseline.residentBytes) / (1024 * 1024) : null;
           return {
-            ext: ext.meta, endoSm: endoSm.meta, sd: sd.meta, sp: sp.meta, sp2: sp2.meta, cl, sdf, stl, stlMs,
-            peakStoreBytes, nativeRssDeltaMb, rel,
+            ext: ext.meta, endoSm: endoSm.meta, sd: sd.meta, sp: sp.meta, sp2: sp2.meta, cl, sdf, rpm, rpmMs,
+            rpmOversized, stl, stlMs, peakStoreBytes, nativeRssDeltaMb, rel,
           };
         } finally {
           pipe.close(new Error('bench complete'));
@@ -885,6 +898,13 @@ export async function runSurgical3dBenchmarks(options = {}) {
         const sp2 = parseSplitReply(wasmMod.meshSplit(JSON.stringify({ handle: sp2TargetHandle, origin: split2Origin, normal: split2Normal, includeGeometry: false })));
         const cl = JSON.parse(wasmMod.meshCenterline(JSON.stringify({ handle: endoSm.meta.handle, axisHint: [0, 0, 1], stepMm: 2.0, trimMm: 10.0 })));
         const sdf = JSON.parse(wasmMod.meshSdf(JSON.stringify({ handle: sd.meta.handle, points: sdfPoints })));
+        const tRpm0 = performance.now();
+        const rpm = await solveSingleVsBifocalRpm({
+          centerline: cl,
+          nailDiameterMm: 10.0,
+          queryEndosteumSdf: async pts => JSON.parse(wasmMod.meshSdf(JSON.stringify({ handle: endoSm.meta.handle, points: pts }))).hits,
+        });
+        const rpmMs = performance.now() - tRpm0;
         const tStl0 = performance.now();
         const stl = wasmMod.meshStl(JSON.stringify({ handle: sd.meta.handle }));
         const stlMs = performance.now() - tStl0;
@@ -892,7 +912,7 @@ export async function runSurgical3dBenchmarks(options = {}) {
         const peakStoreBytes = Math.max(ext.meta.storeBytes, endoSm.meta.storeBytes, sd.meta.storeBytes, sp.meta.storeBytes, sp2.meta.storeBytes);
         const rel = JSON.parse(wasmMod.meshRelease(JSON.stringify({ all: true })));
         return {
-          ext: ext.meta, endoSm: endoSm.meta, sd: sd.meta, sp: sp.meta, sp2: sp2.meta, cl, sdf, stl, stlMs,
+          ext: ext.meta, endoSm: endoSm.meta, sd: sd.meta, sp: sp.meta, sp2: sp2.meta, cl, sdf, rpm, rpmMs, stl, stlMs,
           peakStoreBytes, wasmHeapGrowthMb: (heapAfter - heapBefore) / (1024 * 1024), rel,
         };
       };
@@ -930,6 +950,89 @@ export async function runSurgical3dBenchmarks(options = {}) {
         kernelAccOk ? 'PASS' : 'FAIL',
         Number(maxCenterErr.toFixed(3)), budgets.accuracy.canalCenterlineMaxMm, 'mm',
         `centerline max=${maxCenterErr.toFixed(3)} mm, r(s) max=${maxRadiusErr.toFixed(3)} mm, split1/2 vol err=${(split1VolErr * 100).toFixed(4)}%/${(split2VolErr * 100).toFixed(4)}%, loops=${nat.sp.cutLoopCount}/${nat.sp2.cutLoopCount}`,
+      );
+
+      // Step 4 Bench 1: IM nail breach oracle & Single-Cut vs. Bifocal RPM accuracy (0 false-safe)
+      // Verified on BOTH (a) exact continuous analytical canal (against 3.37414 mm / +0.750 mm closed-form oracle)
+      // and (b) real 1 mm voxelized Native/WASM endosteum mesh (against mesh inscribed limit `cl.minRadiusMm - 5.0`).
+      const oracleSingle = roiPhantom.legs.R.canal.femur.nailOracle.singleCut;
+      const oracleBifocal = roiPhantom.legs.R.canal.femur.nailOracle.bifocal;
+      const femurVertsR = roiPhantom.legs.R.canal.femur.vertices;
+      const femurInnerR = roiPhantom.legs.R.canal.femur.innerRadiusMm;
+      const analyticalStations = [];
+      let sAcc = 0;
+      for (let seg = 0; seg < femurVertsR.length - 1; seg++) {
+        const a = femurVertsR[seg], b = femurVertsR[seg + 1];
+        const segLen = dist3(a, b);
+        const steps = Math.max(1, Math.round(segLen / 2.0));
+        for (let k = seg === 0 ? 0 : 1; k <= steps; k++) {
+          const u = k / steps;
+          analyticalStations.push({
+            sMm: sAcc + u * segLen,
+            point: [a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u, a[2] + (b[2] - a[2]) * u],
+            inscribedRadiusMm: femurInnerR,
+            areaMm2: Math.PI * femurInnerR * femurInnerR,
+          });
+        }
+        sAcc += segLen;
+      }
+      const analyticalRpm = await solveSingleVsBifocalRpm({
+        centerline: {
+          axis: unit3(sub3(femurVertsR[femurVertsR.length - 1], femurVertsR[0])) ?? [0, 0, -1],
+          arcLengthMm: sAcc,
+          minRadiusMm: femurInnerR,
+          meanRadiusMm: femurInnerR,
+          continuous: true,
+          missingSliceCount: 0,
+          segments: [{ startSMm: 0, endSMm: sAcc, arcLengthMm: sAcc, minRadiusMm: femurInnerR, meanRadiusMm: femurInnerR, stations: analyticalStations }],
+          stations: analyticalStations,
+        },
+        nailDiameterMm: 10.0,
+        queryEndosteumSdf: async pts => pts.map(p => {
+          const h = roiPhantom.legs.R.analyticalFemurCanalSdf(p);
+          const normal = unit3(sub3(p, h.closestCenterline)) ?? [1, 0, 0];
+          return {
+            signedDistance: h.innerSignedDistance,
+            closestPoint: add3(h.closestCenterline, scale3(normal, femurInnerR)),
+            normal,
+            triangleIndex: 0,
+          };
+        }),
+      });
+      const anaSingleErrMm = Math.abs(analyticalRpm.singleCut.maxBreachMm - oracleSingle.maxBreachMm);
+      const anaBifocalErrMm = Math.abs(analyticalRpm.bifocal.minClearanceMm - oracleBifocal.minClearanceMm);
+      const meshSingleErrMm = Math.abs(nat.rpm.singleCut.maxBreachMm - oracleSingle.maxBreachMm);
+      const meshInscribedClearMm = nat.cl.minRadiusMm - 5.0;
+      const meshBifocalErrMm = Math.abs(nat.rpm.bifocal.minClearanceMm - meshInscribedClearMm);
+      const maxNailOracleErrMm = Math.max(anaSingleErrMm, anaBifocalErrMm, meshSingleErrMm, meshBifocalErrMm);
+      let falseSafeCount = 0;
+      if (analyticalRpm.singleCut.feasible) falseSafeCount++;
+      if (nat.rpm.singleCut.feasible) falseSafeCount++;
+      if (nat.rpmOversized.singleCut.feasible) falseSafeCount++;
+      if (nat.rpmOversized.bifocal.feasible) falseSafeCount++;
+      if (nat.rpm.bifocal.minClearanceMm > oracleBifocal.minClearanceMm + 0.05) falseSafeCount++;
+      const nailOracleOk = analyticalRpm.rule === 'bifocal-required'
+        && analyticalRpm.bifocal.feasible === true
+        && nat.rpm.rule === 'bifocal-required'
+        && nat.rpm.bifocal.feasible === true
+        && nat.rpmOversized.rule === 'infeasible-canal-too-narrow'
+        && falseSafeCount <= budgets.accuracy.nailFalseSafeCount
+        && maxNailOracleErrMm <= budgets.accuracy.nailBreachOracleMm;
+      record(
+        'Bench 1', 'IM nail breach oracle & Single-Cut vs. Bifocal RPM',
+        nailOracleOk ? 'PASS' : 'FAIL',
+        Number(maxNailOracleErrMm.toFixed(3)), budgets.accuracy.nailBreachOracleMm, 'mm',
+        `analytical [single=${analyticalRpm.singleCut.maxBreachMm.toFixed(3)}/${oracleSingle.maxBreachMm.toFixed(3)}, bifocal=+${analyticalRpm.bifocal.minClearanceMm.toFixed(3)}/+${oracleBifocal.minClearanceMm.toFixed(3)} mm]; 1mm CT mesh [rule=${nat.rpm.rule}, single=${nat.rpm.singleCut.maxBreachMm.toFixed(3)}, bifocal=+${nat.rpm.bifocal.minClearanceMm.toFixed(3)} vs mesh limit +${meshInscribedClearMm.toFixed(3)} mm], falseSafe=${falseSafeCount}`,
+      );
+
+      // Step 4 Bench 2: Bifocal RPM feasibility solver latency (Native & WASM).
+      const rpmTimingOk = nat.rpmMs <= budgets.latencyMs.bifocalRpmSearch120k.native
+        && was.rpmMs <= budgets.latencyMs.bifocalRpmSearch120k.wasm;
+      record(
+        'Bench 2', 'Single-cut vs. bifocal RPM solver latency',
+        rpmTimingOk ? 'PASS' : 'FAIL',
+        Number(nat.rpmMs.toFixed(2)), budgets.latencyMs.bifocalRpmSearch120k.native, 'ms',
+        `Native ${nat.rpmMs.toFixed(2)} ms (<= ${budgets.latencyMs.bifocalRpmSearch120k.native}), WASM ${was.rpmMs.toFixed(2)} ms (<= ${budgets.latencyMs.bifocalRpmSearch120k.wasm})`,
       );
 
       // Bench 2: Native Rust vs. Browser WASM compute latency (120k smooth+decimate, BVH, plane-split, SDF, STL).
@@ -1027,6 +1130,8 @@ export async function runSurgical3dBenchmarks(options = {}) {
         Math.abs(nat.cl.arcLengthMm - was.cl.arcLengthMm),
         minRadiusDelta,
         Math.abs(nat.cl.meanRadiusMm - was.cl.meanRadiusMm),
+        Math.abs(nat.rpm.singleCut.maxBreachMm - was.rpm.singleCut.maxBreachMm),
+        Math.abs(nat.rpm.bifocal.minClearanceMm - was.rpm.bifocal.minClearanceMm),
         ...centerlineStationDeltas,
         ...sdfDeltas,
       ];
@@ -1036,6 +1141,7 @@ export async function runSurgical3dBenchmarks(options = {}) {
       const parityOk = centerlineSameShape
         && sdfSameTri
         && stlIdentical
+        && nat.rpm.rule === was.rpm.rule
         && maxParityDelta <= budgets.parity.nativeVsWasmMaxDelta
         && nat.ext.periosteum.triangleCount === was.ext.periosteum.triangleCount
         && nat.ext.endosteum.triangleCount === was.ext.endosteum.triangleCount
@@ -1051,17 +1157,25 @@ export async function runSurgical3dBenchmarks(options = {}) {
         `max delta ${maxParityDelta.toExponential(2)} across volumes, ${nat.cl.stations.length} 3D centerline stations, 200 SDF hits, 2-level splits & ${nat.sd.topology.triangleCount.toLocaleString()}-tri STL`,
       );
 
-      // Bench 6 (partial): Sanitized binary STL header privacy (0 patient identifiers).
+      // Bench 6: Sanitized binary STL header privacy (0 patient identifiers) across Rust STL and post-op fragment STL.
       const stlHeader = new TextDecoder().decode(nat.stl.subarray(0, 80));
-      const stlLeaks = /SYNTHETIC|PATIENT|LOWERLIMB|2\.25\./i.test(stlHeader) ? 1 : 0;
+      const postOpStl = encodeTransformedFragmentsStl([
+        { mesh: { positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]), indices: new Uint32Array([0, 1, 2]) }, transform: nat.rpm.bifocal.evaluation.fragmentTransforms[0] },
+      ]);
+      const postOpHeader = new TextDecoder().decode(postOpStl.subarray(0, 80));
+      const stlLeaks = (/SYNTHETIC|PATIENT|LOWERLIMB|2\.25\./i.test(stlHeader) ? 1 : 0)
+        + (/SYNTHETIC|PATIENT|LOWERLIMB|2\.25\./i.test(postOpHeader) ? 1 : 0);
       record(
         'Bench 6', 'Sanitized STL 80-byte header privacy',
-        stlLeaks === 0 && stlHeader.startsWith('VEAcom watertight surgical surface (de-identified)') ? 'PASS' : 'FAIL',
+        stlLeaks === 0 && stlHeader.startsWith('VEAcom watertight surgical surface (de-identified)')
+          && postOpHeader.startsWith('VEAcom watertight surgical surface (de-identified)') ? 'PASS' : 'FAIL',
         stlLeaks, budgets.ux.stlHeaderIdentifiersAllowed, 'leaks',
         `header="${stlHeader.trim()}", bytes=${nat.stl.byteLength.toLocaleString()} (unaided 3D lock in Step 5)`,
       );
     } else {
+      record('Bench 1', 'IM nail breach oracle & Single-Cut vs. Bifocal RPM', 'PENDING', null, budgets.accuracy.nailBreachOracleMm, 'mm', 'Build veacom-core and web/engine/pkg to run Step 4 IM nail oracle gate');
       record('Bench 2', 'Native and WASM dual-shell extraction', 'PENDING', null, budgets.latencyMs.dualShellStandard.native, 'ms', 'Build veacom-core and web/engine/pkg to run the extraction');
+      record('Bench 2', 'Single-cut vs. bifocal RPM solver latency', 'PENDING', null, budgets.latencyMs.bifocalRpmSearch120k.native, 'ms', 'Build veacom-core and web/engine/pkg to run Step 4 RPM latency gate');
       record('Bench 2', '120k-triangle QEM, BVH, split, SDF and STL', 'PENDING', null, budgets.latencyMs.planeSplitAndCap120k.native, 'ms', 'Build veacom-core and web/engine/pkg to run Step 3 Native/WASM gates');
       record('Bench 4', 'ROI native RSS, WASM heap and mesh release', 'PENDING', null, budgets.memoryMb.incrementalNativeRss, 'MiB', 'Build veacom-core and web/engine/pkg to run Step 3 memory gate');
       record('Bench 5', 'Native Rust vs Browser WASM numerical parity', 'PENDING', null, budgets.parity.nativeVsWasmMaxDelta, 'delta', 'Build veacom-core and web/engine/pkg to run Step 3 parity gate');

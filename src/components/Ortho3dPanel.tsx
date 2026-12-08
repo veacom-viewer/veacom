@@ -20,6 +20,7 @@ import {
 } from '../ui/scene3d/ortho3dDraft';
 import { ORTHO3D_LAYER_ID, Ortho3dSceneLayer } from '../ui/scene3d/ortho3dScene';
 import { surgicalSceneKey } from '../ui/scene3d/surgicalSceneStore';
+import { Ortho3dOsteotomySection } from './Ortho3dOsteotomySection';
 import type { SurgerySession } from './VolumeView';
 import './Ortho3dPanel.css';
 
@@ -88,6 +89,7 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
 }) {
   const { t } = useTranslation();
   const scopeKey = surgicalSceneKey(volume.series);
+  const [stage, setStage] = useState<'alignment' | 'osteotomy'>('alignment');
   const [side, setSide] = useState<Ortho3dSide>('R');
   const [workflow, setWorkflow] = useState<Ortho3dWorkflow>('all');
   const [drafts, setDrafts] = useState<Ortho3dDrafts>(() => createInitialOrtho3dDrafts('all'));
@@ -155,10 +157,10 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
     if (liveReadoutRef.current) liveReadoutRef.current.textContent = '';
   });
 
-  // Mount and dispose the imperative Ortho 3D SceneLayer on VolumeView's SurgerySession.
+  // Mount and dispose the imperative Ortho 3D SceneLayer on VolumeView's SurgerySession while in Alignment stage.
   useEffect(() => {
     const session = sessionRef.current;
-    if (!sceneReady || !session) return;
+    if (!sceneReady || !session || stage !== 'alignment') return;
     const orthoLayer = new Ortho3dSceneLayer({
       scopeKey,
       boneOpacity: initialBoneOpacity(),
@@ -175,16 +177,16 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
         session.removeLayer(ORTHO3D_LAYER_ID);
       }
     };
-  }, [sceneReady, scopeKey, sessionRef]);
+  }, [sceneReady, scopeKey, sessionRef, stage]);
 
   // Sync committed state into the imperative Three.js layer; depends only on state references (never newly allocated derived fits).
   useEffect(() => {
     const orthoLayer = layerRef.current;
-    if (!sceneReady || !orthoLayer) return;
+    if (!sceneReady || !orthoLayer || stage !== 'alignment') return;
     const fit = assessOrtho3dSphere(sphereSamples).fit;
     orthoLayer.sync({ side, landmarks, selectedLandmark: armed, sphereFit: fit, sphereSamples });
     sessionRef.current?.requestRender();
-  }, [sceneReady, scopeKey, side, landmarks, armed, sphereSamples, sessionRef]);
+  }, [sceneReady, scopeKey, side, landmarks, armed, sphereSamples, sessionRef, stage]);
 
   const changeBoneDimmed = (dimmed: boolean) => {
     setBoneDimmed(dimmed);
@@ -293,6 +295,20 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
       <button type="button" className="secondary-button compact" data-action="ortho3d-close" onClick={onClose}>{t('view3d.closeButton')}</button>
     </div>
 
+    <div className="ortho3d-tabs" role="group" aria-label={t('ortho3d.stage.label')}>
+      {(['alignment', 'osteotomy'] as const).map(item => (
+        <button key={item} type="button" data-action="ortho3d-stage" data-stage={item}
+          aria-pressed={stage === item} onClick={() => {
+            if (item === stage) return;
+            abortActiveDrag();
+            setStatusMessage('');
+            setStage(item);
+          }}>
+          {t(item === 'alignment' ? 'ortho3d.stage.alignment' : 'ortho3d.stage.osteotomy')}
+        </button>
+      ))}
+    </div>
+
     <div className="ortho3d-row">
       <div className="v3d-group" role="group" aria-label={t('ortho3d.side')}>
         {(['R', 'L'] as const).map(value => (
@@ -302,11 +318,27 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
           </button>
         ))}
       </div>
-      <label className="anatomy-row">
+      {stage === 'alignment' && <label className="anatomy-row">
         <span className="anatomy-name">{t('ortho3d.dimBone')}</span>
         <input data-action="ortho3d-dim-bone" type="checkbox" role="switch" checked={boneDimmed} onChange={event => changeBoneDimmed(event.target.checked)} />
-      </label>
+      </label>}
     </div>
+
+    {stage === 'osteotomy' ? <>
+      <Ortho3dOsteotomySection
+        key={`${scopeKey}:${side}`}
+        volume={volume}
+        sessionRef={sessionRef}
+        sceneReady={sceneReady}
+        side={side}
+        landmarks={landmarks}
+        boneDimmed={boneDimmed}
+        onStatus={setStatusMessage}
+      />
+      {statusMessage && <div className="ortho3d-footer">
+        <span className="ortho3d-status" role="status">{statusMessage}</span>
+      </div>}
+    </> : <>
 
     <div className="ortho3d-tabs" role="group" aria-label={t('ortho3d.workflow')}>
       {(['all', 'rotation', 'knee', 'coronal'] as const).map(tab => (
@@ -426,6 +458,7 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
       <button type="button" className="secondary-button compact" data-action="ortho3d-copy" onClick={() => void copySummary()}>{t('ortho3d.copy')}</button>
       {statusMessage && <span className="ortho3d-status" role="status">{statusMessage}</span>}
     </div>
+    </>}
   </aside>;
 }
 
