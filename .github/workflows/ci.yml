@@ -126,6 +126,7 @@ jobs:
         run: |
           cargo +1.99.1 build --release --locked --manifest-path native/Cargo.toml --bin veacom-core
           node --import ./tests/setup.ts --test tests/surgical-mesh-kernel.test.ts
+          node --import ./tests/setup.ts --test tests/surgical-rpm-engine-gates.test.ts
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm run build:browser
       - run: node web/site/prepare.mjs
