@@ -4,7 +4,7 @@
 use crate::clock::Instant;
 use crate::mesh::bvh::MeshBvh;
 use crate::mesh::centerline::{CanalCenterline, extract_canal_centerline};
-use crate::mesh::extract::{CropBox, extract_dual_shell};
+use crate::mesh::extract::{CropBox, extract_dual_shell_with_seed};
 use crate::mesh::smooth_decimate::{decimate_qem, taubin_smooth};
 use crate::mesh::split::split_mesh_by_plane;
 use crate::mesh::stl::encode_sanitized_stl;
@@ -63,6 +63,9 @@ pub struct MeshExtractOptions {
     pub threshold_hu: f32,
     #[serde(default)]
     pub crop: Option<CropDto>,
+    /// Source voxel in the six-connected component to extract, inside the inclusive crop.
+    #[serde(default)]
+    pub component_seed: Option<[usize; 3]>,
     #[serde(default)]
     pub include_cortex: bool,
     #[serde(default)]
@@ -271,8 +274,13 @@ pub fn extract_from_volume_grid(
 
     let t_ext = Instant::now();
     let crop = options.crop.map(CropBox::from);
-    let mut extracted =
-        extract_dual_shell(grid, options.threshold_hu, crop, options.include_cortex)?;
+    let mut extracted = extract_dual_shell_with_seed(
+        grid,
+        options.threshold_hu,
+        crop,
+        options.include_cortex,
+        options.component_seed,
+    )?;
     let extract_ms = elapsed_ms(t_ext);
 
     let t_smooth = Instant::now();

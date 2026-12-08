@@ -1380,7 +1380,8 @@ export default function VolumeView({ volume, crosshair, crosshairFromSurface = f
         {error && <div role="alert" className="v3d-error">{error}</div>}
       </div>
       {ortho3dOpen && <Suspense fallback={null}>
-        <Ortho3dPanel key={volume.series.id} volume={volume} sessionRef={sessionRef} sceneReady={sceneReady}
+        <Ortho3dPanel key={JSON.stringify([volume.series.id, volume.series.engineGeneration, volume.series.catalogRevision, volume.series.sourceRevision])}
+          volume={volume} sessionRef={sessionRef} sceneReady={sceneReady}
           crosshair={crosshair} crosshairSource={orthoCrosshairSource}
           onCrosshairChange={handleOrthoCrosshairChange} onClose={() => setOrtho3d(false)} />
       </Suspense>}

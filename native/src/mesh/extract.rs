@@ -8,6 +8,11 @@ use crate::mesh::{MeshError, TriMesh, VolumeGrid};
 use crate::parallel;
 use std::collections::VecDeque;
 
+mod component;
+use component::BoneComponent;
+#[cfg(test)]
+mod seed_tests;
+
 /// Number of Z slices classified in parallel per streaming strip (`(STRIP_BATCH + 2) * sx * sy` bytes peak labels).
 const STRIP_BATCH: usize = 16;
 
@@ -421,6 +426,13 @@ pub struct CropBox {
 }
 
 impl CropBox {
+    fn with_interpolation_halo(self, limit: CropBox) -> Self {
+        Self {
+            min: std::array::from_fn(|a| self.min[a].saturating_sub(1).max(limit.min[a])),
+            max: std::array::from_fn(|a| (self.max[a] + 1).min(limit.max[a])),
+        }
+    }
+
     pub fn full(dims: [usize; 3]) -> Self {
         Self {
             min: [0, 0, 0],
@@ -531,19 +543,26 @@ pub fn marching_tetrahedra_zyx(
 
 /// A cross-section of the crop can be traversed in any source-grid plane without moving the voxels.
 #[derive(Clone, Copy)]
-struct OrientedRoi {
+struct OrientedRoi<'a> {
     perm: [usize; 3],
     crop_min: [usize; 3],
     dims: [usize; 3],
+    component: Option<&'a BoneComponent>,
 }
 
-impl OrientedRoi {
-    fn new(crop: CropBox, dims: [usize; 3], sweep_axis: usize) -> Self {
+impl<'a> OrientedRoi<'a> {
+    fn new(
+        crop: CropBox,
+        dims: [usize; 3],
+        sweep_axis: usize,
+        component: Option<&'a BoneComponent>,
+    ) -> Self {
         let perm = [[1, 2, 0], [0, 2, 1], [0, 1, 2]][sweep_axis];
         Self {
             perm,
             crop_min: crop.min,
             dims: perm.map(|a| dims[a]),
+            component,
         }
     }
 
@@ -555,23 +574,25 @@ impl OrientedRoi {
         ly: usize,
         lz: usize,
     ) -> Option<f32> {
-        if self.perm == [0, 1, 2] {
-            volume.sample_valid_f32(
+        let point = if self.perm == [0, 1, 2] {
+            [
                 self.crop_min[0] + lx,
                 self.crop_min[1] + ly,
                 self.crop_min[2] + lz,
-            )
+            ]
         } else {
             let mut g = self.crop_min;
             g[self.perm[0]] += lx;
             g[self.perm[1]] += ly;
             g[self.perm[2]] += lz;
-            volume.sample_valid_f32(g[0], g[1], g[2])
-        }
+            g
+        };
+        let raw = volume.sample_valid_f32(point[0], point[1], point[2])?;
+        Some(self.component.map_or(raw, |c| c.sample(point, raw)))
     }
 }
 
-/// Keep one real neighbor on either side of the bone for isosurface interpolation.
+/// Bounds of foreground voxels across the crop.
 fn occupied_crop(volume: &VolumeGrid<'_>, crop: CropBox, level: f32) -> Option<CropBox> {
     let mut slices = vec![None; crop.max[2] - crop.min[2] + 1];
     parallel::for_each(
@@ -612,10 +633,7 @@ fn occupied_crop(volume: &VolumeGrid<'_>, crop: CropBox, level: f32) -> Option<C
         .fold(None, ActiveBox::union)?;
     let min = [bounds.min_x, bounds.min_y, crop.min[2] + first];
     let max = [bounds.max_x, bounds.max_y, crop.min[2] + last];
-    Some(CropBox {
-        min: std::array::from_fn(|a| min[a].saturating_sub(1).max(crop.min[a])),
-        max: std::array::from_fn(|a| (max[a] + 1).min(crop.max[a])),
-    })
+    Some(CropBox { min, max })
 }
 
 /// Union enclosed transverse and longitudinal sections voxel by voxel. A single sweep direction cannot cover
@@ -625,11 +643,12 @@ fn cross_section_marrow(
     crop: CropBox,
     dims: [usize; 3],
     level: f32,
+    component: Option<&BoneComponent>,
 ) -> Vec<u64> {
     let strides = [1, dims[0], dims[0] * dims[1]];
     let mut bits = vec![0u64; (strides[2] * dims[2]).div_ceil(64)];
     for axis in [0, 1] {
-        let roi = OrientedRoi::new(crop, dims, axis);
+        let roi = OrientedRoi::new(crop, dims, axis, component);
         let [sx, sy, sz] = roi.dims;
         let [di, dj, dk] = roi.perm.map(|a| strides[a]);
         let mut labels = vec![0; sx * sy];
@@ -661,7 +680,7 @@ struct SliceSummary {
 /// `2 = enclosed marrow`.
 fn classify_slice_2d(
     volume: &VolumeGrid<'_>,
-    roi: OrientedRoi,
+    roi: OrientedRoi<'_>,
     lz: usize,
     label_slice: &mut [u8],
     threshold_hu: f32,
@@ -819,6 +838,16 @@ pub fn extract_dual_shell(
     crop: Option<CropBox>,
     include_cortex: bool,
 ) -> Result<DualShellExtraction, MeshError> {
+    extract_dual_shell_with_seed(volume, threshold_hu, crop, include_cortex, None)
+}
+
+pub(super) fn extract_dual_shell_with_seed(
+    volume: &VolumeGrid<'_>,
+    threshold_hu: f32,
+    crop: Option<CropBox>,
+    include_cortex: bool,
+    component_seed: Option<[usize; 3]>,
+) -> Result<DualShellExtraction, MeshError> {
     if !threshold_hu.is_finite() {
         return Err(MeshError::Invalid("Threshold HU must be finite".into()));
     }
@@ -834,12 +863,20 @@ pub fn extract_dual_shell(
         ));
     }
 
-    let Some(crop) = occupied_crop(volume, crop, threshold_hu) else {
+    let component = component_seed
+        .map(|seed| BoneComponent::from_seed(volume, crop, crop_dims, seed, threshold_hu))
+        .transpose()?;
+    let Some(occupied) = component
+        .as_ref()
+        .map(|c| c.bounds)
+        .or_else(|| occupied_crop(volume, crop, threshold_hu))
+    else {
         validate_affine(&volume.affine)?;
         return Ok(DualShellExtraction::default());
     };
+    let crop = occupied.with_interpolation_halo(crop);
     let dims = crop.validate(volume.dims)?;
-    let roi = OrientedRoi::new(crop, dims, 2);
+    let roi = OrientedRoi::new(crop, dims, 2, component.as_ref());
     let [sx, sy, sz] = dims;
     let mut affine = volume.affine;
     for row in affine.iter_mut().take(3) {
@@ -860,7 +897,8 @@ pub fn extract_dual_shell(
         None
     };
 
-    let cross_section_bits = cross_section_marrow(volume, crop, dims, threshold_hu);
+    let cross_section_bits =
+        cross_section_marrow(volume, crop, dims, threshold_hu, component.as_ref());
     let plane = sx * sy;
     let strip_slots = STRIP_BATCH + 2;
     let mut label_strip = vec![1u8; strip_slots * plane];

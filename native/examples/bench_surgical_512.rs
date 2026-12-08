@@ -79,6 +79,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &MeshExtractOptions {
             threshold_hu: 620.0,
             crop: None,
+            component_seed: std::env::args()
+                .any(|arg| arg == "--seeded")
+                .then_some([142, 257, 630]),
             include_cortex: true,
             smooth_iterations: 0,
             smooth_lambda: 0.5,
