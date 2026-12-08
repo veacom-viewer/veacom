@@ -17,9 +17,9 @@ export interface ImNailSpec {
   readonly defaultLengthMm: number;
   /** Anterior radius of curvature in mm (null for straight nails). */
   readonly anteriorBowRadiusMm: number | null;
-  /** Axial distances from proximal entry for proximal locking screw holes (mm). */
+  /** Distances along the nail axis from its anatomical proximal end (mm). */
   readonly proximalLockOffsetsMm: readonly number[];
-  /** Axial distances from distal tip for distal locking screw holes (mm). */
+  /** Distances along the nail axis from its anatomical distal end (mm). */
   readonly distalLockOffsetsMm: readonly number[];
   /** Minimum preferred circumferential clearance before flagging tight fit (mm). */
   readonly recommendedClearanceMm: number;
@@ -98,46 +98,81 @@ export interface NailAxisSample {
   readonly tangent: Vec3;
 }
 
-/**
- * Samples `count` evenly spaced 3D stations along an IM nail from `entry` to `tip`, applying an optional circular
- * anterior bow of radius `anteriorBowRadiusMm` (sagitta offset along `anteriorDir` perpendicular to the chord).
- */
+/** Distance along the implant centreline between its two ends. */
+export function imNailLengthMm(entry: Vec3, tip: Vec3, bowRadiusMm: number | null): number {
+  const chord = norm3(sub3(tip, entry));
+  if (bowRadiusMm === null) return chord;
+  if (!(bowRadiusMm > 0 && Number.isFinite(bowRadiusMm) && chord <= 2 * bowRadiusMm)) return NaN;
+  return 2 * bowRadiusMm * Math.asin(chord / (2 * bowRadiusMm));
+}
+
+export function imNailTipAtLength(entry: Vec3, toward: Vec3, lengthMm: number, bowRadiusMm: number | null): Vec3 | null {
+  const direction = unit3(sub3(toward, entry));
+  if (!direction || !(lengthMm > 0 && Number.isFinite(lengthMm))) return null;
+  if (bowRadiusMm !== null && !(bowRadiusMm > 0 && Number.isFinite(bowRadiusMm) && lengthMm <= Math.PI * bowRadiusMm)) return null;
+  const chord = bowRadiusMm === null ? lengthMm : 2 * bowRadiusMm * Math.sin(lengthMm / (2 * bowRadiusMm));
+  return add3(entry, scale3(direction, chord));
+}
+
+export function catalogNailLength(spec: ImNailSpec, lengthMm: number): number | undefined {
+  return spec.lengthsMm.find(size => Math.abs(size - lengthMm) < 1e-6);
+}
+
+export function changeNailModelPose(current: ImNailSpec, next: ImNailSpec, entry: Vec3, tip: Vec3) {
+  const reverseEntry = (current.family === 'femoral-retrograde') !== (next.family === 'femoral-retrograde');
+  const start = reverseEntry ? tip : entry;
+  const end = reverseEntry ? entry : tip;
+  const size = catalogNailLength(current, imNailLengthMm(entry, tip, current.anteriorBowRadiusMm));
+  // Keep a selected physical length when the model's curvature changes. A free trajectory keeps its two landmarks.
+  const nextTip = size === undefined ? end : imNailTipAtLength(start, end, size, next.anteriorBowRadiusMm);
+  return nextTip ? { entry: start, tip: nextTip } : null;
+}
+
+/** Parameterizes the finite shaft by distance from its entry end. */
+export function nailAxis(entry: Vec3, tip: Vec3, radius: number | null, anterior: Vec3 = [0, -1, 0]) {
+  const chord = sub3(tip, entry);
+  const direction = unit3(chord);
+  const length = imNailLengthMm(entry, tip, radius);
+  if (!direction || !Number.isFinite(length)) return null;
+  const halfChord = norm3(chord) / 2;
+  const halfAngle = radius === null ? 0 : length / (2 * radius);
+  const bow = unit3(sub3(anterior, scale3(direction, dot3(anterior, direction))))
+    ?? unit3(cross3(direction, Math.abs(direction[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0]));
+  if (!bow) return null;
+  const sample = (sMm: number): NailAxisSample => {
+    if (radius === null) return { sMm, point: add3(entry, scale3(direction, sMm)), tangent: direction };
+    const angle = sMm / radius - halfAngle;
+    const sin = Math.sin(angle);
+    const cos = Math.cos(angle);
+    const alongChord = halfChord + radius * sin;
+    const anteriorOffset = radius * (cos - Math.cos(halfAngle));
+    return {
+      sMm,
+      point: add3(add3(entry, scale3(direction, alongChord)), scale3(bow, anteriorOffset)),
+      tangent: sub3(scale3(direction, cos), scale3(bow, sin)),
+    };
+  };
+  return { length, sample };
+}
+
 export function sampleImNailAxis(
-  entry: Vec3,
-  tip: Vec3,
-  count: number,
-  anteriorBowRadiusMm: number | null = null,
+  entry: Vec3, tip: Vec3, count: number, anteriorBowRadiusMm: number | null = null,
   anteriorDir: Vec3 = [0, -1, 0],
 ): NailAxisSample[] {
-  const chord = sub3(tip, entry);
-  const length = norm3(chord);
-  const dir = unit3(chord);
-  if (!dir || !(length > 1e-6) || count < 2) return [];
+  if (!Number.isFinite(count) || count < 2) return [];
+  const axis = nailAxis(entry, tip, anteriorBowRadiusMm, anteriorDir);
+  if (!axis) return [];
+  const size = Math.round(count);
+  return Array.from({ length: size }, (_, i) => axis.sample(axis.length * (i / (size - 1))));
+}
 
-  const n = Math.max(2, Math.round(count));
-  // Orthonormal bow direction perpendicular to the nail chord (anterior = -Y in DICOM LPS).
-  const rawBow = sub3(anteriorDir, scale3(dir, dot3(anteriorDir, dir)));
-  const bowAxis = unit3(rawBow) ?? unit3(cross3(dir, [1, 0, 0])) ?? [0, -1, 0];
-  const halfLen = length * 0.5;
-  const useBow = anteriorBowRadiusMm !== null && Number.isFinite(anteriorBowRadiusMm) && anteriorBowRadiusMm > halfLen * 1.05;
-  const R = useBow ? anteriorBowRadiusMm : 0;
-  const sagittaBase = useBow ? Math.sqrt(R * R - halfLen * halfLen) : 0;
-
-  const samples: NailAxisSample[] = [];
-  for (let i = 0; i < n; i++) {
-    const u = i / (n - 1);
-    const sMm = u * length;
-    let point = add3(entry, scale3(dir, sMm));
-    let tangent = dir;
-    if (useBow) {
-      const z = sMm - halfLen;
-      const root = Math.sqrt(Math.max(1e-6, R * R - z * z));
-      const offset = root - sagittaBase;
-      point = add3(point, scale3(bowAxis, offset));
-      const dOffsetDs = -z / root;
-      tangent = unit3(add3(dir, scale3(bowAxis, dOffsetDs))) ?? dir;
-    }
-    samples.push({ sMm, point, tangent });
-  }
-  return samples;
+export function imNailLockStations(spec: ImNailSpec, entry: Vec3, tip: Vec3): NailAxisSample[] {
+  const axis = nailAxis(entry, tip, spec.anteriorBowRadiusMm, [0, -1, 0]);
+  if (!axis) return [];
+  const retrograde = spec.family === 'femoral-retrograde';
+  const fromEntry = retrograde ? spec.distalLockOffsetsMm : spec.proximalLockOffsetsMm;
+  const fromTip = retrograde ? spec.proximalLockOffsetsMm : spec.distalLockOffsetsMm;
+  return [...fromEntry, ...fromTip.map(offset => axis.length - offset)]
+    .filter(s => s > 0 && s < axis.length)
+    .map(axis.sample);
 }
