@@ -411,6 +411,17 @@ describe('Step 4 sanitized post-op STL, smart bilateral crop, heatmap, and Osteo
     assert.ok(cropRFemur.min[2] > 180, 'Femur crop must sit superiorly');
     assert.ok(cropLTibia.max[2] < 270, 'Tibia crop must sit inferiorly');
 
+    // Unilateral single-leg CT (e.g. 288 mm FOV centered on one leg) must NOT be sliced in half along X.
+    const unilateralSeries = {
+      dimensions: [512, 512, 176] as Vec3,
+      origin: [-250, -144, -220] as Vec3,
+      spacing: [0.5625, 0.5625, 2.5] as Vec3,
+      direction: [1, 0, 0, 0, 1, 0, 0, 0, 1],
+    };
+    const cropUni = computeSmartBoneCrop(unilateralSeries, 'R', 'femur', {});
+    assert.equal(cropUni.min[0], 0);
+    assert.equal(cropUni.max[0], 511);
+
     // Breach vertex colors highlight breaching cortex in red over ivory base.
     const cube = makeTinyCubeMesh([0, 0, 0], 6);
     const colors = computeBreachVertexColors(cube, 0, RIGID3_IDENTITY, {

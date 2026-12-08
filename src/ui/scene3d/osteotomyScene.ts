@@ -108,11 +108,12 @@ export function computeSmartBoneCrop(
   const xSpan = pMaxX - pMinX;
   const zSpan = pMaxZ - pMinZ;
   let targetMinX = pMinX, targetMaxX = pMaxX;
-  if (xSpan > 220 && pMinX < -30 && pMaxX > 30) {
-    // Bilateral CT straddling patient midline x = 0: Right leg is x < 0, Left leg is x > 0.
-    const xMid = 0.5 * (pMinX + pMaxX);
-    if (side === 'R') targetMaxX = xMid + 10;
-    else targetMinX = xMid - 10;
+  if (xSpan > 340 && pMinX < -85 && pMaxX > 85) {
+    // True bilateral CT (FOV > 340 mm straddling patient midline x = 0 symmetrically):
+    // Right leg sits in x < 0, Left leg sits in x > 0. Unilateral single-leg CTs (~250-300 mm FOV) stay uncropped.
+    const xMid = Math.abs(0.5 * (pMinX + pMaxX)) < 45 ? 0 : 0.5 * (pMinX + pMaxX);
+    if (side === 'R') targetMaxX = xMid + 15;
+    else targetMinX = xMid - 15;
   }
   let targetMinZ = pMinZ, targetMaxZ = pMaxZ;
   if (zSpan > 520) {

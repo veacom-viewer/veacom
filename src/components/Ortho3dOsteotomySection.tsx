@@ -110,7 +110,7 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
   const scopeKey = surgicalSceneKey(volume.series);
 
   const [bone, setBone] = useState<OsteotomyBone>('femur');
-  const [thresholdHu, setThresholdHu] = useState(350);
+  const [thresholdHu, setThresholdHu] = useState(325);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState('');
   const [extracted, setExtracted] = useState<ExtractedBoneSession | null>(null);
@@ -184,14 +184,31 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
     }
     const ordered = orderCutsProximalFirst(nextCuts);
     const createdHandles: number[] = [];
+    const splitWithFallback = async (handle: number, origin: Vec3, normal: Vec3) => {
+      try {
+        return await splitSurgicalMesh(gen, { handle, origin, normal, buildBvh: false, includeGeometry: true });
+      } catch (firstErr) {
+        const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+        if (!/cap|ear|loop|intersect/i.test(msg)) throw firstErr;
+        // Real clinical CTs can land coplanar with a voxel slice or hit bone-kernel trabecular pinholes;
+        // nudge 0.37 mm off-grid and fall back to the watertight outer periosteum shell if needed.
+        const nudged: Vec3 = [origin[0], origin[1], origin[2] + 0.37];
+        try {
+          return await splitSurgicalMesh(gen, { handle, origin: nudged, normal, buildBvh: false, includeGeometry: true });
+        } catch {
+          if (handle !== boneSession.cortexHandle || boneSession.periosteumHandle === handle) throw firstErr;
+          return await splitSurgicalMesh(gen, {
+            handle: boneSession.periosteumHandle,
+            origin: nudged,
+            normal,
+            buildBvh: false,
+            includeGeometry: true,
+          });
+        }
+      }
+    };
     try {
-      const sp1 = await splitSurgicalMesh(gen, {
-        handle: boneSession.cortexHandle,
-        origin: ordered[0].origin,
-        normal: ordered[0].normal,
-        buildBvh: false,
-        includeGeometry: true,
-      });
+      const sp1 = await splitWithFallback(boneSession.cortexHandle, ordered[0].origin, ordered[0].normal);
       createdHandles.push(sp1.meta.positiveHandle, sp1.meta.negativeHandle);
       if (epoch !== opEpochRef.current) {
         void releaseSurgicalMeshes(gen, { handles: createdHandles }).catch(() => {});
@@ -219,13 +236,7 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
       }
 
       // 2-level bifocal split: Cut 2 divides the distal (`negative`) fragment of Cut 1 into middle + distal.
-      const sp2 = await splitSurgicalMesh(gen, {
-        handle: sp1.meta.negativeHandle,
-        origin: ordered[1].origin,
-        normal: ordered[1].normal,
-        buildBvh: false,
-        includeGeometry: true,
-      });
+      const sp2 = await splitWithFallback(sp1.meta.negativeHandle, ordered[1].origin, ordered[1].normal);
       createdHandles.push(sp2.meta.positiveHandle, sp2.meta.negativeHandle);
       if (epoch !== opEpochRef.current) {
         void releaseSurgicalMeshes(gen, { handles: createdHandles }).catch(() => {});
@@ -276,16 +287,25 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
     const gen = volume.series.engineGeneration;
     try {
       const crop = computeSmartBoneCrop(volume.series, side, bone, landmarks);
-      const ext = await extractSurgicalDualShell(volume.series, {
+      const baseOpts = {
         thresholdHu,
         crop,
         includeCortex: true,
-        smoothIterations: 4,
         smoothMaxDispMm: 0.25,
-        targetTriangles: 80_000,
+        targetTriangles: 120_000,
         buildBvh: true,
         includeGeometry: true,
-      });
+      };
+      let ext;
+      try {
+        ext = await extractSurgicalDualShell(volume.series, { ...baseOpts, smoothIterations: 4 });
+      } catch (smoothErr) {
+        // Real clinical CTs with thin osteopenic trabecular bridges can trigger the strict no-intersection
+        // smoother guard; retry once with smoothIterations=0 to return the exact watertight marching-tetrahedra bone.
+        const msg = smoothErr instanceof Error ? smoothErr.message : String(smoothErr);
+        if (!/smooth|intersect/i.test(msg)) throw smoothErr;
+        ext = await extractSurgicalDualShell(volume.series, { ...baseOpts, smoothIterations: 0 });
+      }
       const baseHandles = [
         ext.meta.periosteumHandle,
         ext.meta.endosteumHandle,
@@ -659,6 +679,10 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
 
   const zMin = extracted ? Math.round(extracted.boundsMin[2] + 10) : -200;
   const zMax = extracted ? Math.round(extracted.boundsMax[2] - 10) : 200;
+  const shaftStations = extracted?.centerline ? isolateDiaphysealStations(extracted.centerline) : [];
+  const displayMinCanalR = shaftStations.length > 0
+    ? Math.min(...shaftStations.map(s => s.inscribedRadiusMm))
+    : (extracted?.centerline?.minRadiusMm ?? null);
 
   return <div className="ortho3d-ost" data-testid="ortho3d-osteotomy">
     <section className="ortho3d-card">
@@ -678,13 +702,13 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, side, 
       </div>
       <label className="ortho3d-slider">
         <span>{t('ortho3d.ost.threshold', { hu: thresholdHu })}</span>
-        <input type="range" min={150} max={900} step={25} value={thresholdHu} disabled={busy}
+        <input type="range" min={100} max={900} step={25} value={thresholdHu} disabled={busy}
           data-action="ortho3d-ost-threshold" onChange={e => setThresholdHu(Number(e.target.value))} />
       </label>
       {extracted && <div className="ortho3d-meta">
         <span>{t('ortho3d.ost.meshStats', {
           tris: extracted.triangleCount.toLocaleString(),
-          canal: extracted.centerline?.minRadiusMm != null ? `${(extracted.centerline.minRadiusMm * 2).toFixed(1)} mm` : '-',
+          canal: displayMinCanalR != null ? `${(displayMinCanalR * 2).toFixed(1)} mm` : '-',
         })}</span>
         <div className="ortho3d-toggles">
           <label><input type="checkbox" data-action="ortho3d-ost-hide-ct" checked={hideUncutCt} onChange={e => setHideUncutCt(e.target.checked)} /> {t('ortho3d.ost.hideCt')}</label>
