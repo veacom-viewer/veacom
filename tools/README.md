@@ -258,7 +258,16 @@ itself. The check:
   340, 400, 440 and then 480 px; with the region editor open at 1280 × 686, the panel under the scene, the scene keeping
   65% of the height or more (`lib/layout-edges.cjs`). The panel here holds only the failed download, so what it
   holds with a result (A, B, the wall and the switches in view, the angle marks in the scene) is checked by hand with
-  the model.
+  the model;
+- in a window too low to show the whole list, opens the checklist with the switch on, then ticks the switch with the
+  checklist open and another row picked: each time the list goes down to the cochlea rows and the bar under it shows
+  Cochlea A;
+- opens a smoke CT (`fixtures/make-smoke-study.mjs`), whose description names no checklist: with the switch on it starts
+  on the temporal-bone list;
+- unticks the switch there, starts a Keros caliper on the sinus list and ticks the switch: the list turns to the
+  temporal bone's and the caliper ends;
+- measures Cochlea A there: the record keeps the checklist on that list. Then it chooses the sinus list and the
+  temporal-bone list in turn: the list goes down to the cochlea rows again.
 
 CI's desktop job (screens shard) and `tools/verify.sh` run it.
 

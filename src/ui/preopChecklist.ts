@@ -141,6 +141,13 @@ export function checklistKind(series: Series | undefined): ChecklistKind | null 
   return null;
 }
 
+/** The list a CT's checklist starts on: the one its descriptions name. When they name none, the sinus list, or the
+ * temporal-bone list when the cochlea rows are wanted (`cochlea`): the research feature is on, or a caliper measured
+ * one of them. They are only in that list. */
+export function startingKind(series: Series | undefined, cochlea: boolean): ChecklistKind {
+  return checklistKind(series) ?? (cochlea ? 'temporal' : 'pns');
+}
+
 // A tilted plane's name in the summary, as the interface writes it (planeLower.* in src/i18n).
 const PLANE_NAMES: Record<'tr' | 'en', Record<string, string>> = { tr: { axial: 'aksiyel', coronal: 'koronal', sagittal: 'sagittal' }, en: { axial: 'axial', coronal: 'coronal', sagittal: 'sagittal' } };
 const SIDE_NAMES: Record<Side, Words> = { right: { tr: 'Sağ', en: 'Right' }, left: { tr: 'Sol', en: 'Left' }, both: { tr: '', en: '' } };
