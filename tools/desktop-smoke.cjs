@@ -67,6 +67,24 @@ async function main() {
     await page.locator('.export-dialog').waitFor({ state: 'detached' });
     check('A whole-series video exports with the export window\'s defaults before the pane has paged', { bytes: (await fs.stat(path.join(exportFolder, movies[0]))).size });
 
+    // An installed department beta that finds a newer release says so in a notice (electron/updates.cjs); the status is
+    // sent here as that check sends it. Don't show again hides the notice for that release, and a newer one has it again.
+    const offerUpdate = version => desktop.evaluate(({ BrowserWindow }, value) => {
+      for (const window of BrowserWindow.getAllWindows()) window.webContents.send('updates:status', value);
+    }, { phase: 'available', currentVersion: '0.0.1', version, message: '', sourceBuild: false, canDownload: false, canInstall: false });
+    const updateNotice = page.locator('[data-testid="notice"][data-code="notice.updateAvailable"]');
+    await offerUpdate('99.0.0');
+    await updateNotice.getByTestId('notice-action').click();
+    await updateNotice.waitFor({ state: 'detached' });
+    await offerUpdate('99.0.0');
+    await page.waitForTimeout(500);
+    assert.equal(await updateNotice.count(), 0, 'After Don\'t show again, that release shows no notice.');
+    await offerUpdate('99.0.1');
+    await updateNotice.waitFor();
+    assert.match(await updateNotice.innerText(), /99\.0\.1/, 'A newer release has its notice again.');
+    await updateNotice.getByTestId('notice-dismiss').click();
+    check('A newer release shows its notice, and Don\'t show again hides it for that release only');
+
     // A thick slab draws the plane the CT was acquired in as a reconstruction of the same slices. The slice it opens at
     // keeps its image's number, which on the smoke CT (numbered from the feet) is 100 / 100 at the top.
     const sliceLine = async slab => {
