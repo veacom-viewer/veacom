@@ -21,6 +21,10 @@ on:
         description: Compare large-image redraw times against main on two WARP cores
         type: boolean
         default: false
+      crash_intake_pending:
+        description: Keep the release installer although the live crash intake, not yet upgraded, rejects its reports
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -256,6 +260,10 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\check-windows-package.ps1 -Action Install -Output "$env:EVIDENCE\installed"
       - name: Installed release sends lab faults with usage off
         if: ${{ !cancelled() && steps.installed.outcome == 'success' && env.BUILDER_CONFIG == 'electron-builder.release.cjs' }}
+        # Run by hand with crash_intake_pending, for a release that ships before the crash intake is upgraded
+        # (telemetry/TELEMETRY.md): the step still runs and logs what the intake answered, but a failure no longer
+        # keeps the installer back. Tag pushes have no inputs, so there it still stops the job.
+        continue-on-error: ${{ inputs.crash_intake_pending == true }}
         env:
           VEACOM_SMOKE_EXECUTABLE: ${{ steps.installed.outputs.executable }}
         run: node tools/check-crash-reporting.cjs "$env:EVIDENCE\installed\crash-receipt.json" --live
