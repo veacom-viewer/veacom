@@ -22,6 +22,7 @@ import { holdsFrame } from './ui/discPictures';
 import { carryAnnotations, holdingIn } from './ui/earlySeries';
 import { allowExternalDrop, externalDropEffect } from './ui/fileDrop';
 import { joinedWith, referenceImages } from './ui/referenceImages';
+import { hideUpdateNotice, updateNoticeHidden } from './ui/updateNotice';
 import { measuredSlice, openingSlice, pageStep, pagesBackwards, placeInSequence, shownSlice, stackSliceAt } from './imaging/paging';
 import { advanceCine, cineCycle, recordedFps } from './imaging/cine';
 import { acquiredPlane, autoWindow, fullRangeWindow, getPlaneFrame, indexToWorld, isProjection, planeAxes, reconstructedWindow, scale, sliceAtWorld, sliceCount, sourceFrameSeries, stepSlice } from './imaging/geometry';
@@ -899,8 +900,11 @@ export default function App() {
     };
   }, [hasSeries]);
   useEffect(() => window.veacom?.onUpdateStatus(status => {
-    if (status.phase === 'available') setNotice(current => current?.kind === 'error' ? current : {
-      message: t('notice.updateAvailable', { version: status.version ?? '' }), kind: 'info', key: 'notice.updateAvailable', params: { version: status.version ?? '' },
+    const version = status.version ?? '';
+    if (status.phase !== 'available' || updateNoticeHidden(version)) return;
+    setNotice(current => current?.kind === 'error' ? current : {
+      message: t('notice.updateAvailable', { version }), kind: 'info', key: 'notice.updateAvailable', params: { version },
+      action: { label: 'notice.updateHide', run: () => hideUpdateNotice(version) },
     });
   }), []);
   useEngineRecovery({ setConnectionError, setNotice, onInterrupted: () => {

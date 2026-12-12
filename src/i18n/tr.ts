@@ -161,6 +161,7 @@ export const tr: Record<keyof typeof en, string> = {
   'common.cancel': 'İptal',
 
   'notice.updateAvailable': 'VEAcom {version} yayımlandı. İncelemek için Yardım → Güncellemeler.',
+  'notice.updateHide': 'Bir daha gösterme',
   'notice.noDicomFound': 'Seçilen yerde desteklenen DICOM görüntüsü bulunamadı.',
   'notice.desktopToOpen': 'Çalışma dosyalarını seçmek için VEAcom masaüstü uygulamasını açın.',
   'notice.dropNeedsDesktop': 'Sürükleyip bırakarak içe aktarma yalnızca VEAcom masaüstü uygulamasında çalışır.',
