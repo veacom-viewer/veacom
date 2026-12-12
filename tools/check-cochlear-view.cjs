@@ -133,7 +133,7 @@ async function main() {
     await open();
     await page.getByTestId('tool-assessment').click();
     await checklist().waitFor();
-    assert.equal(await checklist().locator('.preop-kind-name').textContent(), 'Temporal bone CT · before surgery');
+    assert.equal(await checklist().locator('[data-action="checklist-kind"][aria-checked="true"]').textContent(), 'Temporal bone CT · before surgery');
     assert.equal(await cochleaRows().count(), 0);
     assert.equal(await page.locator('.cochlea-readout').count(), 0);
     await toggleMpr(page);

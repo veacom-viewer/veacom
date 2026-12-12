@@ -40,7 +40,9 @@ export interface SliceNote { seriesId: string; slice: number; shown: string; pla
   caliper?: CaliperNote }
 /** Where each finding was seen, per item and side (`both` for an item with one answer). */
 export type Notes = Partial<Record<string, Partial<Record<Side, SliceNote>>>>;
-export interface ChecklistState { kind: ChecklistKind; answers: Answers; notes: Notes }
+export interface ChecklistState { kind: ChecklistKind; answers: Answers; notes: Notes;
+  /** The reader chose the list: it then stays, whatever the descriptions of the series shown name. */
+  chosen?: boolean }
 
 /** Present, absent, not assessable: the default answers of a finding. */
 export const FINDING: Array<{ value: string } & Words> = [

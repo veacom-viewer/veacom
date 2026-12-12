@@ -58,8 +58,11 @@ scout (Image Type value 3 LOCALIZER, PS3.3 C.8.2.1.1.1: a projection, so no cali
 spacing is unknown, it is still loading, or the series cannot be shown on the caliper's plane. A measurement drawn on
 a scout or on another modality of the study (an MR) while a caliper waits stays a plain measurement, and such a pane's
 hint says why. A caliper that waits ends, and the left button gets back the tool it had, when the checklist no longer
-shows its row: the reader chose the temporal bone checklist, which a CT whose descriptions name neither checklist
-offers, or the pane went to a series of the study whose descriptions name that checklist.
+shows its row. Every CT's checklist offers both lists: it opens on the one the descriptions name (the sinus list when
+they name neither) and follows the series shown until the reader chooses the other list. A list chosen that way stays
+for the study; a press on the list already shown changes nothing. So the row goes when the reader chooses the temporal
+bone checklist or, with no list chosen, when the pane goes to a series of the study whose descriptions name that
+checklist.
 
 Show, in the bar under the checklist, sets the pane up the same way for any sinus item, on the plane it is read on:
 coronal for Keros, the lamina papyracea, the ethmoid artery, the septum, a concha bullosa and a Haller cell; coronal,
@@ -93,6 +96,7 @@ each side its answer, measurement and slice. It leaves out a row with nothing an
 noted alone included), so the checklist says how many rows that is above the item names, and pressing the count goes
 to the first of them. A row answered on one side is copied, with "–" for the other.
 
+Clear empties the list shown: what was marked, noted or measured in the other list is not on screen, and stays.
 Clear, and a slice note that replaces a side's measurement, say what they took away under the checklist, with Undo.
 Undo puts it back while the checklist is still as that change left it; any later change ends the offer, so it never
 overwrites newer work. The caliper drawings stay on the image either way. ⌘Z (Ctrl+Z) while focus is in the checklist
