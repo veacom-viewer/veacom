@@ -2,7 +2,7 @@
 
 The [first departmental beta](https://github.com/veacom-viewer/veacom-private/releases/tag/v0.1.0-beta.1) is a private prerelease tagged `v0.1.0-beta.1`. New releases use the [VEAcom releases page](https://github.com/veacom-viewer/veacom/releases). Subsequent betas use `0.1.0-beta.2`, `0.1.0-beta.3`, and so on.
 
-The first public release candidate was `0.1.0-beta.2`; the current public beta is `0.1.0-beta.5`. **Updates → Release page** opens the public releases page in the user's browser. Automatic update checks are off.
+The first public release candidate was `0.1.0-beta.2`; the current public beta is `0.1.0-beta.5`. **Updates → Release page** opens the public releases page in the user's browser. The betas cannot update themselves: they are unsigned, and the updater installs only an installer signed like the installed app. An installed beta still reads this repository's public release list once, a few seconds after it starts. When a newer release with an installer for its system is out, it says so in a notice and in **Updates**, whose **Release page** then opens that release. It downloads nothing, and when the list cannot be read it says nothing. Source builds do not read the list.
 
 ## Packaging
 

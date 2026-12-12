@@ -9,7 +9,7 @@ import { afterEach, describe, it, mock } from 'node:test';
 import { assertFields } from './support';
 
 const require = createRequire(import.meta.url);
-const { createUpdateController, selectRelease, parseVersion, compareVersions, responseFor, verifySignature, cleanupCache } = require('../electron/updates.cjs');
+const { createUpdateController, registerUpdateHandlers, selectRelease, parseVersion, compareVersions, responseFor, verifySignature, cleanupCache } = require('../electron/updates.cjs');
 const directories: string[] = [];
 const payload = Buffer.from('synthetic installer bytes; never executed');
 const digest = createHash('sha256').update(payload).digest('hex');
@@ -40,17 +40,55 @@ async function fixture(packaged = true, publicFeed = true) {
 afterEach(async () => { await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true }))); });
 
 describe('compatible VEAcom releases', () => {
-  it('does not contact an update service in the private beta', async () => {
+  it('in a department beta, says a newer release is out and offers only its release page', async () => {
     const f = await fixture(true, false);
     assertFields(f.controller.status(), { currentVersion: '0.1.0-beta.1', phase: 'manual', canDownload: false, canInstall: false });
-    assert.equal((await f.controller.check()).phase, 'manual');
-    assert.equal((await f.controller.download()).phase, 'manual');
-    assert.equal((await f.controller.install()).phase, 'manual');
-    assert.equal(f.fetchImpl.mock.callCount(), 0);
-    assert.equal(f.shell.openPath.mock.callCount(), 0);
-    assert.equal(f.shell.openExternal.mock.callCount(), 0);
     await f.controller.notes();
     assert.ok(f.shell.openExternal.mock.calls.some(call => isDeepStrictEqual(call.arguments, [releases])));
+    assertFields(await f.controller.check(), { phase: 'available', version: '0.1.0-beta.2', canDownload: false, canInstall: false,
+      message: 'VEAcom 0.1.0-beta.2 is available. Download it from the release page.' });
+    assert.equal((await f.controller.download()).phase, 'available');
+    assert.equal((await f.controller.install()).phase, 'available');
+    // One read of the release list; no installer is fetched, opened or launched.
+    assert.equal(f.fetchImpl.mock.callCount(), 1);
+    assert.ok(String(f.fetchImpl.mock.calls[0].arguments[0]).startsWith('https://api.github.com/'));
+    assert.equal(f.shell.openPath.mock.callCount(), 0);
+    await f.controller.notes();
+    assert.ok(f.shell.openExternal.mock.calls.some(call => isDeepStrictEqual(call.arguments, [`${releases}/tag/v0.1.0-beta.2`])));
+  });
+  it('in a department beta, stays as it was with nothing newer, with a list it cannot read, or from source', async () => {
+    const f = await fixture(true, false);
+    const unchanged = (status: { phase: string, version?: string, canDownload: boolean }) => {
+      assertFields(status, { phase: 'manual', canDownload: false });
+      assert.equal(status.version, undefined);
+    };
+    f.fetchImpl.mock.mockImplementationOnce(async () => new Response(JSON.stringify([release('0.1.0-beta.1')])));
+    unchanged(await f.controller.check());
+    f.fetchImpl.mock.mockImplementationOnce(async () => { throw new TypeError('fetch failed'); });
+    unchanged(await f.controller.check());
+    // A release that was offered and is gone at the next check is no longer offered.
+    assert.equal((await f.controller.check()).phase, 'available');
+    f.fetchImpl.mock.mockImplementationOnce(async () => new Response('[]'));
+    unchanged(await f.controller.check());
+    const source = await fixture(false, false);
+    assert.equal((await source.controller.check()).phase, 'manual');
+    assert.equal(source.fetchImpl.mock.callCount(), 0);
+  });
+  it('reads the release list once, a few seconds after an installed department beta starts', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const read = t.mock.method(globalThis, 'fetch', async () => new Response('[]'));
+    const directory = await mkdtemp(path.join(tmpdir(), 'veacom-updates-test-'));
+    directories.push(directory);
+    const app = { getVersion: () => '0.1.0-beta.1', isPackaged: true, getPath: () => directory, quit: mock.fn() };
+    const stop = registerUpdateHandlers({ handle: () => {}, app, getWindow: () => null, dialog: {}, shell: {} });
+    t.mock.timers.tick(3999);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(read.mock.callCount(), 0);
+    t.mock.timers.tick(1);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(read.mock.callCount(), 1);
+    assert.ok(String(read.mock.calls[0].arguments[0]).startsWith('https://api.github.com/'));
+    stop();
   });
   it('requires the exact product, architecture, checksum and repository download URL', () => {
     const otherProduct = release(); otherProduct.assets[0].name = 'OtherViewer-0.1.0-beta.2.exe';
