@@ -6,6 +6,7 @@ const os = require('node:os');
 const { ClickBudget } = require('./click-budget.cjs');
 const { ignoreOutsideInput } = require('./lib/outside-input.cjs');
 const { closeDesktop } = require('./lib/close-desktop.cjs');
+const { temporaryExportFolder } = require('./lib/export-folder.cjs');
 const { isSoftwareRenderer } = require('./software-renderer.cjs');
 const { toggleMpr } = require('./lib/mpr.cjs');
 // hardware (default): a graphics driver must draw. software: the PC has no usable driver, so drawing must
@@ -20,6 +21,7 @@ async function main() {
   const checks = [];
   const started = performance.now();
   const userData = await fs.mkdtemp(path.join(os.tmpdir(), 'veacom-smoke-'));
+  const exportFolder = await temporaryExportFolder(userData);
   const packaged = process.env.VEACOM_SMOKE_EXECUTABLE;
   const restoreArgs = process.platform === 'darwin' ? ['-ApplePersistenceIgnoreState', 'YES'] : [];
   const desktop = await electron.launch({ ...(packaged ? { executablePath: packaged } : {}), args: [...(packaged ? [] : [path.resolve(__dirname, '..')]), '--study', study, ...restoreArgs], env: { ...process.env, VEACOM_USAGE_CHECK_LOCAL: '1', VEACOM_USER_DATA: userData, VEACOM_TELEMETRY_ENVIRONMENT: 'lab' }, timeout: 90_000 });
@@ -51,6 +53,19 @@ async function main() {
       check('Hardware GPU rendering', renderer);
     }
     await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1280, 800));
+
+    // The whole series as a video, with the export window's defaults, before anything has paged: the pane still shows
+    // the slice it opened on, which is also the video's first slice (the smoke CT plays from its top slice down). The
+    // export must find that slice drawn, its overlay included, without the slice changing first.
+    await page.getByTestId('tool-export').click();
+    await page.locator('[data-action="export-kind"][data-kind="video"]').click();
+    await page.getByTestId('export-submit').click();
+    await page.waitForFunction(() => document.querySelector('[data-code="export-complete"], [data-code="export-failed"], .export-error'), undefined, { timeout: 60_000 });
+    assert.deepEqual(await page.locator('[data-code="export-failed"], .export-error').allTextContents(), [], 'The whole-series video exports.');
+    const movies = (await fs.readdir(exportFolder)).filter(name => name.endsWith('.mp4'));
+    assert.equal(movies.length, 1, 'One MP4 is written.');
+    await page.locator('.export-dialog').waitFor({ state: 'detached' });
+    check('A whole-series video exports with the export window\'s defaults before the pane has paged', { bytes: (await fs.stat(path.join(exportFolder, movies[0]))).size });
 
     // A thick slab draws the plane the CT was acquired in as a reconstruction of the same slices. The slice it opens at
     // keeps its image's number, which on the smoke CT (numbered from the feet) is 100 / 100 at the top.
