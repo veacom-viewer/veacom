@@ -119,8 +119,8 @@ async function main() {
     };
     const checklist = () => page.getByTestId('preop-checklist');
     const cochleaRows = () => checklist().locator('[data-item="cochlea-a"], [data-item="cochlea-b"]');
-    /** The list shown: named beside the title for a CT whose descriptions name it, else by the marked list button. */
-    const listName = () => checklist().locator('.preop-kind-name, [data-action="checklist-kind"][aria-checked="true"]').textContent();
+    /** The list shown: the marked one of the two list buttons. */
+    const listName = () => checklist().locator('[data-action="checklist-kind"][aria-checked="true"]').textContent();
     const slabItems = async () => {
       await page.getByTestId('tool-slab').click();
       const items = await page.locator('[role="menu"] [role="menuitemradio"]').allTextContents();
@@ -140,7 +140,7 @@ async function main() {
     await open();
     await page.getByTestId('tool-assessment').click();
     await checklist().waitFor();
-    assert.equal(await checklist().locator('[data-action="checklist-kind"][aria-checked="true"]').textContent(), 'Temporal bone CT · before surgery');
+    assert.equal(await listName(), 'Temporal bone CT · before surgery');
     assert.equal(await cochleaRows().count(), 0);
     assert.equal(await page.locator('.cochlea-readout').count(), 0);
     await toggleMpr(page);
