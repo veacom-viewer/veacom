@@ -8,7 +8,7 @@
 // Then: a line whose two points are moved onto each other says Unavailable in its cell and does not count as measured.
 // "Copied" holds only while Copy would give the copied text, so it goes with the language and with the switch.
 // Turning the feature off ends a caliper under way for one of its rows.
-// Last, the 3D view offers the research inner-ear model only with the switch on. The check keeps the model's download
+// Then the 3D view offers the research inner-ear model only with the switch on. The check keeps the model's download
 // from arriving, so it never fetches or runs the model: Cancel must stop the first download in the main process, and the
 // panel must then say, in English and Turkish, that the download failed and why. The CT holds one
 // temporal bone, so the ear finder, which looks for both ears on wider CTs, is never asked for. The Research
@@ -20,8 +20,13 @@
 // least size. The model's run and the real ears' anatomy are not checked here. The panel holds only the failed download, so
 // what it holds with a result (A, B, the wall and the switches in view, the five angle marks in the scene) is checked by
 // hand with the model (docs/cochlear-view.md).
+// Last, with the feature on again, the checklist opens at the cochlea rows, the last of its list, also in a view too low
+// to show the whole list, and the bar under the list shows Cochlea A. A CT whose descriptions name no checklist (the
+// smoke CT of tools/fixtures/make-smoke-study.mjs) starts on the temporal-bone list; ticking the switch turns it there
+// and ends a caliper under way for a sinus row.
 // usage: node tools/check-cochlear-view.cjs TEMPORAL_STUDY [OUTPUT_DIR]
 const { _electron: electron } = require('playwright');
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const assert = require('node:assert/strict');
@@ -114,6 +119,8 @@ async function main() {
     };
     const checklist = () => page.getByTestId('preop-checklist');
     const cochleaRows = () => checklist().locator('[data-item="cochlea-a"], [data-item="cochlea-b"]');
+    /** The list shown: the marked one of the two list buttons. */
+    const listName = () => checklist().locator('[data-action="checklist-kind"][aria-checked="true"]').textContent();
     const slabItems = async () => {
       await page.getByTestId('tool-slab').click();
       const items = await page.locator('[role="menu"] [role="menuitemradio"]').allTextContents();
@@ -133,7 +140,7 @@ async function main() {
     await open();
     await page.getByTestId('tool-assessment').click();
     await checklist().waitFor();
-    assert.equal(await checklist().locator('[data-action="checklist-kind"][aria-checked="true"]').textContent(), 'Temporal bone CT · before surgery');
+    assert.equal(await listName(), 'Temporal bone CT · before surgery');
     assert.equal(await cochleaRows().count(), 0);
     assert.equal(await page.locator('.cochlea-readout').count(), 0);
     await toggleMpr(page);
@@ -637,6 +644,117 @@ async function main() {
     await page.getByTestId('volume-close').click();
     check('The 3D view offers the inner ear and the Research section the example ears only with the switch on; each says why it has nothing to show');
     check('At the six sizes a laptop window has, 1280 × 686 to 1680 × 936, in English and Turkish, nothing runs past its pane or the window, the status bar shows, the inner-ear panel sits beside the scene from 660 px and under it with the region editor open, and the scene keeps its least size');
+
+    // The cochlea rows are the last of a long list. In a view too low to show the whole list, the checklist opens at
+    // them while the feature is on, and turning the feature on brings them into view. The bar under the list shows
+    // Cochlea A then, also when the reader had picked another row before.
+    await displayPanel();
+    await researchSwitch('Cochlea measurement').check();
+    await page.getByTestId('notice-dismiss').click();
+    await page.getByTestId('tool-inspector').click();
+    await page.setViewportSize({ width: 1366, height: 768 });
+    await settled();
+    /** Whether both cochlea rows lie wholly inside the list's own view. */
+    const rowsInView = () => cochleaRows().evaluateAll(rows => rows.length === 2 && rows.every(row => {
+      const box = row.getBoundingClientRect(), view = row.closest('.preop-body').getBoundingClientRect();
+      return box.top >= view.top - 1 && box.bottom <= view.bottom + 1;
+    }));
+    const toListTop = () => checklist().locator('.preop-body').evaluate(list => { list.scrollTop = 0; });
+    if (await checklist().count()) {
+      await checklist().locator('[data-action="checklist-close"]').click();
+      await checklist().waitFor({ state: 'detached' });
+    }
+    await page.getByTestId('tool-assessment').click();
+    await checklist().waitFor();
+    await settled();
+    assert.ok(await rowsInView(), 'Opened with the feature on, the checklist shows the cochlea rows.');
+    assert.equal(await bar.getAttribute('data-detail-item'), 'cochlea-a', 'The bar under the list shows Cochlea A before a row is picked.');
+    // What the expectations below rest on: with the list at its top, this view does not show the rows.
+    await toListTop();
+    assert.ok(!await rowsInView(), 'With the list at its top, the cochlea rows are below its view at this size.');
+    await displayPanel();
+    await researchSwitch('Cochlea measurement').uncheck();
+    await cochleaRows().first().waitFor({ state: 'detached' });
+    await toListTop();
+    assert.equal(await bar.getAttribute('data-detail-item'), 'sscd', 'With the feature off, the bar shows the list\'s first row.');
+    await checklist().locator('[data-item="pscd"] [data-action="checklist-select"]').click();
+    assert.equal(await bar.getAttribute('data-detail-item'), 'pscd');
+    await researchSwitch('Cochlea measurement').check();
+    await cochleaRows().first().waitFor();
+    await settled();
+    assert.ok(await rowsInView(), 'Turned on, the list goes down to the cochlea rows.');
+    assert.equal(await bar.getAttribute('data-detail-item'), 'cochlea-a', 'The bar goes to Cochlea A from the row picked before.');
+    await page.getByTestId('notice-dismiss').click();
+    await page.getByTestId('tool-inspector').click();
+    check('In a view too low for the whole list the checklist opens at the cochlea rows with the feature on, and turning the feature on brings them into view');
+
+    // A CT whose descriptions name neither checklist (the smoke CT) starts on the temporal-bone list while the feature is
+    // on, at the cochlea rows. A cochlea caliper's record, the first thing kept for that study, leaves it on that list.
+    if ((await state()).panes.length !== 1) {
+      await toggleMpr(page);
+      await page.waitForFunction(() => window.__VEACOM_TEST__.state().panes.length === 1);
+    }
+    const unnamed = path.join(userData, 'unnamed-study');
+    execFileSync(process.execPath, [path.join(__dirname, 'fixtures', 'make-smoke-study.mjs'), unnamed]);
+    await privileged.importPaths(desktop, page, [unnamed]);
+    await page.waitForFunction(() => window.__VEACOM_TEST__.state().series.some(item => item.description === 'Synthetic CI smoke CT'), undefined, { timeout: 90_000 });
+    const smoke = (await state()).series.find(item => item.description === 'Synthetic CI smoke CT').id;
+    if ((await state()).activeSeriesId !== smoke) await page.locator(`[data-testid="series-${smoke}"]`).click();
+    await page.waitForFunction(id => window.__VEACOM_TEST__.state().activeSeriesId === id && window.__VEACOM_TEST__.state().fullVolumeLoaded, smoke, { timeout: 90_000 });
+    await settled();
+    assert.equal(await listName(), 'Temporal bone CT · before surgery', 'With the feature on, a CT that names no list starts on the temporal-bone list.');
+    await cochleaRows().first().waitFor();
+    await settled();
+    assert.ok(await rowsInView(), 'Its checklist shows the cochlea rows.');
+    assert.equal(await bar.getAttribute('data-detail-item'), 'cochlea-a');
+    // With the feature off it is on the sinus list. Turned on while a caliper waits for its points there, the switch
+    // turns the list, which takes the caliper's row away: the caliper ends and the left button has its tool back.
+    const hint = page.getByTestId('caliper-hint');
+    await displayPanel();
+    await researchSwitch('Cochlea measurement').uncheck();
+    await cochleaRows().first().waitFor({ state: 'detached' });
+    assert.equal(await listName(), 'Sinus CT · before surgery', 'With the feature off, that CT is on the sinus list.');
+    await checklist().locator('[data-item="keros"] [data-action="checklist-select"]').click();
+    await bar.locator('[data-detail-side="right"] [data-action="checklist-caliper"]').click();
+    await hint.waitFor();
+    assert.equal(await page.getByTestId('tool-quick-window').getAttribute('aria-pressed'), 'false', 'The caliper has the left button.');
+    await researchSwitch('Cochlea measurement').check();
+    await cochleaRows().first().waitFor();
+    await hint.waitFor({ state: 'detached', timeout: 5_000 });
+    assert.equal(await page.getByTestId('tool-quick-window').getAttribute('aria-pressed'), 'true', 'The left button has its window tool back.');
+    assert.equal(await listName(), 'Temporal bone CT · before surgery');
+    await settled();
+    assert.ok(await rowsInView(), 'Turned on, its checklist goes down to the cochlea rows.');
+    await page.getByTestId('notice-dismiss').click();
+    await page.getByTestId('tool-inspector').click();
+    await bar.locator('[data-detail-side="right"] [data-action="checklist-caliper"]').click();
+    await hint.waitFor();
+    const image = await cell(0).boundingBox();
+    for (const along of [-30, 30]) {
+      await page.mouse.click(image.x + image.width / 2 + along, image.y + image.height / 2);
+      await page.waitForTimeout(150);
+    }
+    await hint.waitFor({ state: 'detached' });
+    // Recorded: the row has its value, or the list turned away from it.
+    await page.waitForFunction(() => {
+      const value = document.querySelector('[data-testid="preop-checklist"] [data-item="cochlea-a"] [data-side="right"] .preop-measured span');
+      return !value || value.textContent !== '–';
+    });
+    assert.equal(await listName(), 'Temporal bone CT · before surgery', 'The record leaves the study on the temporal-bone list.');
+    assert.match(await cellOf('cochlea-a', 'right').textContent(), /^\d+\.\d\d mm$/, 'The measurement shows in its row.');
+    // The list goes down to the rows again when the reader turns it back to the temporal bone's, and the bar to Cochlea A.
+    const lists = checklist().locator('[data-action="checklist-kind"]');
+    await checklist().locator('[data-item="pscd"] [data-action="checklist-select"]').click();
+    await lists.filter({ hasText: 'Sinus CT' }).click();
+    await cochleaRows().first().waitFor({ state: 'detached' });
+    await toListTop();
+    await lists.filter({ hasText: 'Temporal bone CT' }).click();
+    await cochleaRows().first().waitFor();
+    await settled();
+    assert.ok(await rowsInView(), 'Turned back to the temporal-bone list, the checklist goes down to the cochlea rows.');
+    assert.equal(await bar.getAttribute('data-detail-item'), 'cochlea-a', 'Turned back, the bar goes to Cochlea A from the row picked before.');
+    check('With the feature on, a CT that names no checklist starts on the temporal-bone list, and a cochlea measurement stays in view there');
+    check('Turning the feature on ends a caliper under way for a sinus row of the list it turns; the list goes down to the cochlea rows each time it turns to the temporal bone\'s');
 
     assert.deepEqual(errors, [], 'No page errors.');
     await fs.writeFile(path.join(output, 'cochlear-view-checks.json'), JSON.stringify({ checks, errors }, null, 2));
