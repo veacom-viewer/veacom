@@ -105,8 +105,10 @@ node tools/check-click-budget.cjs ~/veacom-bench/studies/ct-small
 ```
 
 `desktop-smoke.cjs` budgets its own steps and checks the usage-timings consent (asked once on a fresh
-profile, saved, and switched off in the display panel). On a CT the assessment button opens the pre-op
-checklist, which the smoke test budgets. `check-click-budget.cjs` runs the canonical tasks on the
+profile, saved, and switched off in the display panel). Before anything pages, it exports the whole
+series as a video with the export window's defaults: the video's first slice is then the one the pane
+opened on. On a CT the assessment button opens the pre-op checklist, which the smoke test budgets.
+`check-click-budget.cjs` runs the canonical tasks on the
 synthetic CT, including a scripted "wanted view" (lung window at mid-chest) and answering the whole sinus
 checklist by mouse (a click per side) and by keys (Alt+Shift and a digit per row), and opens a generated
 synthetic MR (`make-smoke-study.mjs --modality MR`) through the real menu. On an MR the button opens
@@ -204,9 +206,13 @@ those landmarks and checks:
   also of a record whose drawing was deleted or that Undo brings back after a Clear, and removing it changes them back;
 - started off its plane, a caliper turns its pane to that plane and the bone window, says so with Undo, and Undo puts
   the pane back; Esc ends one;
-- a caliper under way ends when the checklist no longer shows its row: on a smoke CT (`fixtures/make-smoke-study.mjs`),
-  whose description names no checklist, the other list is chosen, and then a second series of that study is shown whose
-  description names the temporal bone checklist; choosing the list already shown ends nothing;
+- every CT offers both lists, and a caliper under way ends when the checklist no longer shows its row: on a smoke CT
+  (`fixtures/make-smoke-study.mjs`), whose description names no checklist, a second series of that study is shown whose
+  description names the temporal bone checklist, and then the other list is chosen; a press on the list already shown
+  changes nothing, and a list the reader chose stays, with its caliper, on the series that names the other, also after
+  Clear;
+- Clear empties the list shown and leaves the other list's answers and notes, and with nothing marked on the list
+  shown it offers no Undo;
 - "Copy for the report" in English and Turkish, with screenshots in both, and the count beside it of the rows it leaves
   out, which goes to the first of them;
 - the theatre card on one A4 page, as a PDF of the page made in place of the print dialog, and a full card (every
