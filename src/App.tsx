@@ -2075,7 +2075,7 @@ export default function App() {
     if (!partner || partner.id === other.seriesId) return;
     // Named as its card in the series list names it: by its own name, or its likely sequence where the name is a site code.
     setPaneToast({ slotId: other.id, seriesId: other.seriesId ?? '',
-      text: t(partner.studyDate < item.studyDate ? 'compare.offerPrior' : 'compare.offerLater', { series: shownGuess(partner, sequenceGuess(partner)) || seriesName(partner) }),
+      text: t(partner.studyDate < item.studyDate ? 'compare.offerPrior' : 'compare.offerLater', { series: shownGuess(partner, sequenceGuess(partner, t, seriesRef.current)) || seriesName(partner) }),
       onOpen: () => {
         setPaneToast(null);
         // The offer stood for a few seconds: the series may have been taken off the list since, and the panes changed.

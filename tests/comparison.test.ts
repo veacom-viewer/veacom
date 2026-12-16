@@ -47,6 +47,19 @@ describe('the counterpart of a series in another study', () => {
     assert.equal(counterpart(t1, earlier(t1c)), null, 'T1 with contrast is not T1');
     assert.equal(counterpart(t2, earlier({ ...t2, direction: SAGITTAL })), null);
   });
+  it('for the b = 0 part of a diffusion series is the b = 0 part, told by the other parts loaded', () => {
+    // As the reader lists a diffusion series: a part for each b-value, sharing the Series Instance UID.
+    const part = (b: number) => series({ id: `b${b}`, uid: 'diffusion', modality: 'MR', valueUnit: '', description: 'Site code 7', repetitionTime: 5000, echoTime: 90, diffusionBValue: b });
+    const b0 = part(0), b1000 = part(1000), before = [earlier(b0), earlier(b1000), earlier(t2)];
+    const session = [b0, b1000, t2, ...before];
+    assert.equal(sequenceGuess(b0)?.label, 'T2 Axial', 'by itself its timing is that of a T2 series');
+    assert.equal(sequenceGuess(b0, undefined, session)?.label, 'DWI b0');
+    assert.equal(sequenceGuess(b1000, undefined, session)?.label, 'DWI b1000');
+    assert.equal(bestCounterpart(b0, before, session)?.id, before[0].id);
+    assert.equal(bestCounterpart(b1000, before, session)?.id, before[1].id);
+    assert.equal(bestCounterpart(t2, before, session)?.id, before[2].id, 'a T2 series is not paired with the b = 0 part');
+    assert.equal(matchComparison(b0, session)!.roles.prior.id, before[0].id);
+  });
   it('for an MR whose sequence cannot be told is only a series of the same description and plane', () => {
     const unknown = series({ id: 'x', modality: 'MR', valueUnit: '', description: 'Site code 7' });
     assert.equal(sequenceGuess(unknown), null);
@@ -178,7 +191,7 @@ describe('whether a CT series was taken before or after contrast', () => {
   const ct = (id: string, extra: Partial<Series> = {}) => series({ id, description: 'Abdomen 5.0 B31f', ...extra });
   const agent = { contrastBolusAgent: 'Iohexol' };
   it('reads the series\' name, in Turkish and English, before an agent the scanner may have copied onto it', () => {
-    for (const name of ['ABDOMEN KONTRASTSIZ', 'Abdomen native', 'Thorax NC', 'BATIN IVKM\'SİZ', 'Coronary artery calcium']) {
+    for (const name of ['ABDOMEN KONTRASTSIZ', 'Abdomen native', 'Thorax NC', 'BATIN IVKM\'SİZ', 'Coronary artery calcium', 'Abdomen no contrast', 'THORAX NO-CONTRAST']) {
       assert.equal(ctContrast(ct('x', { description: name, ...agent }), []), 'pre', name);
     }
     for (const name of ['Abdomen arteriyel', 'PORTAL VENÖZ FAZ', 'Thorax +C', 'BT anjiyo', 'GEÇ FAZ']) {
@@ -205,6 +218,11 @@ describe('whether a CT series was taken before or after contrast', () => {
   it('is not told for a series with no record of contrast, and is after contrast for one taken once with an agent', () => {
     assert.equal(ctContrast(ct('x'), []), null);
     assert.equal(ctContrast(ct('x', agent), []), 'post');
+    // An agent element that says none was given is no record of contrast, on the series or for its study.
+    const none = { contrastBolusAgent: 'NONE' };
+    assert.equal(ctContrast(ct('x', none), []), null);
+    const takes = [ct('first', { acquisitionTime: '101500', ...none }), ct('second', { acquisitionTime: '101700', ...none })];
+    assert.deepEqual(takes.map(item => ctContrast(item, takes)), [null, null]);
   });
   it('puts a later take beside the earlier study\'s later take, though both studies name every take alike', () => {
     const now = [ct('n1', { acquisitionTime: '101500', ...agent }), ct('n2', { acquisitionTime: '101700', ...agent })];

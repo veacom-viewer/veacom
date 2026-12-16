@@ -14,11 +14,12 @@ export type Guess = { role: SequenceRole; plane: Plane | null; label: string };
 export { patientKey, studyKey } from '../domain/patient';
 
 /** For an MR series, the sequence its acquisition suggests (experimental) with the plane it was taken in, as
- * VEAcom Next names it: "T2 Aksiyel", "T1 Koronal C+"; diffusion without a plane. */
-export function sequenceGuess(item: Series, translate = t): Guess | null {
+ * VEAcom Next names it: "T2 Aksiyel", "T1 Koronal C+"; diffusion without a plane. `session`: every loaded series, as
+ * `inferSequence` takes it. */
+export function sequenceGuess(item: Series, translate = t, session: readonly Series[] = [item]): Guess | null {
   if (item.modality !== 'MR') return null;
   try {
-    const role = inferSequence(item, translate).role;
+    const role = inferSequence(item, translate, session).role;
     if (!role) return null;
     const plane = role === 'dwi' || role === 'adc' ? null : acquiredPlane(item);
     // A diffusion series says its b-value, as VEAcom Next names it ("DWI b1000").
