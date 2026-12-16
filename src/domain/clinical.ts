@@ -190,10 +190,20 @@ export function parseAge(value?: string | null): number | null {
   return Number(found[1]) / ({ y: 1, m: 12, ay: 12, w: 52.18, hf: 52.18, d: 365.25, gün: 365.25 }[found[2]] ?? 1);
 }
 export interface SequenceChoice { role: SequenceRole | null; bValue: number | null; basis: string; }
-const beforeContrastName = /\bpre\b|pre[- ]?(c|gd|cont)|\bnon\b|non[- ]?c|kontrastsiz|\bwo\b|w\/o|without/;
+const beforeContrastName = /\bpre\b|pre[- ]?(c|gd|gad|cont)|\bnon\b|non[- ]?c|\bno[- ]?(?:cont|gad|gd\b)|kontrastsiz|\bwo\b|w\/o|without/;
 const afterContrastName = /\+\s*c\b|\bc\s*\+|\bpost\b|post[- ]?(c|gd|gad|cont)|gado|\bgd\b|kontrastli|contrast/;
+/** Words that hold "contrast" or "post" and say nothing of a contrast agent: phase contrast is a flow technique, "post
+ * fossa" a place and "post op" a time. */
+const notAboutContrast = /phase[- ]?contrast|\bpost\.?[- ]?(?:fossa|op(?:erat\w*)?)\b/g;
+/** Whether a Contrast/Bolus Agent or Route value names something that was given: some systems record that none was
+ * as text in the same element ("NONE", "NO"). */
+const recordsContrast = (value: string | undefined) => !!value?.trim() && !/^(?:n|no|non|none|nil|n\/?a|yok|0|-+)$/i.test(value.trim());
 const localizerName = /locali[sz]er|scout|survey|scano|\bloc\b|3[- ]?plane|planlama/;
-const sequenceText = (series: Series) => [series.description, series.protocolName, series.sequenceName].filter(Boolean).join(' ').toLowerCase().replaceAll('_', ' ');
+// A Turkish capital dotted I lower-cases to "i" and a combining dot, which is dropped.
+const nameText = (...names: (string | undefined)[]) => names.filter(Boolean).join(' ').toLowerCase().replaceAll('i\u0307', 'i').replaceAll('_', ' ');
+// A Siemens product sequence name starts with "*" ("*tse2d1_13"). The star is left out: after a name that ends in "T2"
+// it would read as "T2 *".
+const sequenceText = (series: Series) => nameText(series.description, series.protocolName, series.sequenceName?.replace(/^\*/, ''));
 /** `from`: what says so. The frames' own contrast usage, the series' name, or an agent recorded on the series, which
  * some scanners copy onto every series of the examination. */
 interface ContrastEvidence { state: 'pre' | 'post' | 'uncertain' | null; basis: string; from?: 'usage' | 'name' | 'tag'; }
@@ -205,13 +215,13 @@ function contrastEvidence(series: Series, translate = t): ContrastEvidence {
   if (phase === 'PRE_CONTRAST' || administered === 'NO') return { state: 'pre', basis: translate('clinical.basis.precontrastUsage'), from: 'usage' };
   if (phase && ['POST_CONTRAST', 'IMMEDIATE', 'DYNAMIC', 'STEADY_STATE', 'DELAYED', 'ARTERIAL', 'CAPILLARY', 'VENOUS', 'PORTAL_VENOUS'].includes(phase)) return { state: 'post', basis: translate('clinical.basis.postcontrastPhase'), from: 'usage' };
   if (administered === 'YES' || detected === 'YES') return { state: 'post', basis: translate('clinical.basis.contrastRecorded'), from: 'usage' };
-  const name = sequenceText(series);
+  const name = sequenceText(series).replace(notAboutContrast, ' ');
   if (beforeContrastName.test(name)) return { state: 'pre', basis: translate('clinical.basis.precontrastName'), from: 'name' };
   if (afterContrastName.test(name)) return { state: 'post', basis: translate('clinical.basis.postcontrastName'), from: 'name' };
-  if (series.contrastBolusAgent?.trim() || series.contrastBolusRoute?.trim()) return { state: 'post', basis: translate('clinical.basis.contrastTag'), from: 'tag' };
+  if (recordsContrast(series.contrastBolusAgent) || recordsContrast(series.contrastBolusRoute)) return { state: 'post', basis: translate('clinical.basis.contrastTag'), from: 'tag' };
   return { state: null, basis: '' };
 }
-interface MrKind { role: SequenceRole | null; basis: string; assumedContrast?: boolean; }
+interface MrKind { role: SequenceRole | null; basis: string; }
 function physicsKind(series: Series, translate = t): MrKind | null {
   const tr = series.repetitionTime ?? 0, te = series.echoTime ?? 0, ti = series.inversionTime ?? 0, flip = series.flipAngle ?? 0;
   const scanning = series.scanningSequence?.toUpperCase() ?? '';
@@ -219,15 +229,25 @@ function physicsKind(series: Series, translate = t): MrKind | null {
   const threeD = series.mrAcquisitionType?.toUpperCase() === '3D';
   const gradient = scanning.includes('GR') || /^\*(?:fl|fi|ci|tfi)/.test(name);
   const inverted = scanning.includes('IR') || ti > 50;
-  const kind = (role: SequenceRole | null, assumedContrast = false): MrKind => ({ role, assumedContrast, basis: translate('clinical.basis.acquisitionParameters') });
+  const kind = (role: SequenceRole | null): MrKind => ({ role, basis: translate('clinical.basis.acquisitionParameters') });
   if (/ci3d|fiesta|b-?ffe|tfi/.test(name) || (gradient && threeD && tr > 0 && tr < 15 && te < 6 && flip >= 30)) return kind('ssfp');
-  if (inverted && ti >= 1500 && tr >= 4000) return kind('flair');
+  // Fluid-attenuated T2 has a long echo time, and 3D FLAIR inverts from about 1,300 ms. The second image of MP2RAGE
+  // and MPRAGE at 7 T invert as late with a short echo: they are not FLAIR.
+  if (inverted && ti >= 1300 && tr >= 4000 && te >= 60) return kind('flair');
   if (inverted && ti >= 80 && ti <= 300) return kind('stir');
-  if (inverted && threeD && ti > 300 && ti < 1400) return kind('t1');
+  // T1-weighted inversion recovery: 3D (MPRAGE and the like, whose inversion time reaches 1,800 ms at 7 T), and the
+  // spin echo with a short echo time that vendors call T1 FLAIR or T1 dark-fluid.
+  if (inverted && threeD && ti > 300 && (ti < 1400 || (gradient && ti < 1800))) return kind('t1');
+  if (inverted && !gradient && ti >= 500 && ti <= 1700 && tr >= 1500 && tr < 4500 && te > 0 && te < 30) return kind('t1');
   if (/swi/.test(name) || /\bSWI\b/.test(series.imageType ?? '')) return kind(null);
   if (gradient) {
     if (/tof|angio|\bmra/.test(name)) return kind(null);
-    if (threeD && tr >= 15 && tr <= 50 && te < 10 && flip >= 15 && flip <= 35) return kind('t1', true);
+    // A T1-weighted 3D gradient echo and a time-of-flight angiography share this timing: it tells neither the kind
+    // nor whether contrast was given, so the name decides or the series stays unnamed.
+    if (threeD && tr >= 15 && tr <= 50 && te < 10 && flip >= 15 && flip <= 35) return null;
+    // 2D, repeated this fast at a large flip angle: taken slice by slice for inflow (2D time of flight, venography)
+    // or as a cine, not as a T1-weighted series.
+    if (!threeD && tr > 0 && tr < 50 && flip >= 40) return kind(null);
     if (te >= 15 && (flip === 0 || flip <= 35)) return kind(null);
     if (tr > 0 && tr < 300 && te < 10) return kind('t1');
   }
@@ -236,41 +256,64 @@ function physicsKind(series: Series, translate = t): MrKind | null {
   if (tr >= 1500 && te > 0 && te < 45) return kind(null);
   return null;
 }
-function mrKind(series: Series, translate = t): MrKind {
+// Names of a diffusion series that are read from its own description only (see mrKind): DWI and DTI behind a vendor's
+// one-letter prefix or with a suffix glued on (eDWI, sDWI, DWIBS), the Turkish word, and a b-value alone ("sB1000").
+const diffusionName = /(?<![a-z])[a-z]?dwi|(?<![a-z])[a-z]?dti\b|dif+[uü]zyon|\bs?b[- ]?\d{3,4}\b/;
+// A map computed from the diffusion tensor is not a diffusion-weighted image.
+const tensorMapName = /(?:^|[\s-])(?:col)?fa\b|tensor/;
+// Names of an angiography or a venography, read from the series' own description only.
+const angiographyName = /\bmrv\b|\banjiy?o|venogra|willis|\bcow\b/;
+/** Angiography as the scanner codes it: Siemens names its inflow sequences "fl3d1r_t70", "fl2d1r_t70" and the like on
+ * every software version, older Siemens software also writes TOF into Sequence Variant, and GE sets a vascular scan
+ * option (VASCTOF_GEMS, VASCPC_GEMS, VASCANGIO_GEMS). */
+const codedAngiography = (series: Series) => /^\*?fl[23]d\d*r\d*_t\w/i.test(series.sequenceName ?? '')
+  || /(?:^|\\)TOF(?:\\|$)/i.test(series.sequenceVariant ?? '') || /VASC(?:TOF|PC|ANGIO)/i.test(series.scanOptions ?? '');
+/** Whether a series is the b = 0 part of a diffusion acquisition. The reader lists each b-value of one acquired series
+ * as a series of its own, and on many scanners nothing else on the b = 0 part says diffusion; the part with a b-value
+ * above zero that shares its Series Instance UID does. */
+const diffusionBaseline = (series: Series, session: readonly Series[]) => series.diffusionBValue === 0
+  && session.some(other => other.id !== series.id && other.uid === series.uid && other.studyUid === series.studyUid && (other.diffusionBValue ?? 0) > 0);
+function mrKind(series: Series, translate = t, session: readonly Series[] = [series]): MrKind {
   const name = sequenceText(series), imageType = (series.imageType ?? '').toUpperCase();
+  // diffusionName and angiographyName are read from the series' own description. On GE scanners Protocol Name holds
+  // the examination's protocol, the same on every series ("PROSTATE WITH DTI", "MRV IVC"): a word found there says
+  // nothing of the one series.
+  const own = nameText(series.description);
   const kind = (role: SequenceRole | null, basis: string): MrKind => ({ role, basis });
   if (series.modality.toUpperCase() !== 'MR' || localizerName.test(name) || /LOCALIZER/.test(imageType)) return kind(null, translate('clinical.basis.notDiagnostic'));
+  // A phase image has no tissue contrast to name. PHASE MAP is the standard's term for Image Type value 3 of an MR
+  // image (PS3.3 C.8.3.1.1.1); Siemens and Philips write P.
+  if (/(?:^|\\)(?:P|PHASE|PHASE MAP)(?:\\|$)/.test(imageType)) return kind(null, translate('clinical.basis.notUsed'));
   if (/\beadc\b|exponential adc|exponential diffusion/.test(name) || /(?:^|[\\ ,])(?:EADC|EXP)(?:$|[\\ ,])/.test(imageType)) return kind(null, translate('clinical.basis.exponentialAdc'));
   if (/\badc\b|apparent diffusion/.test(name) || /(?:^|[\\ ,])ADC(?:$|[\\ ,])/.test(imageType)) return kind('adc', translate('clinical.basis.adc'));
   const acquisitionContrast = series.acquisitionContrast?.toUpperCase();
-  if (/DIFFUSION|TRACE/.test(imageType) || acquisitionContrast === 'DIFFUSION' || (series.diffusionBValue ?? 0) > 0) return kind('dwi', translate('clinical.basis.diffusionMetadata'));
-  if (/\bdwi\b|diffusion|\bdiff\b|\bep2d\b|\btrace\b/.test(name)) return kind('dwi', translate('clinical.basis.nameVerify'));
+  if (/DIFFUSION|TRACE/.test(imageType) || acquisitionContrast === 'DIFFUSION' || (series.diffusionBValue ?? 0) > 0 || diffusionBaseline(series, session)) return kind('dwi', translate('clinical.basis.diffusionMetadata'));
+  if (/\bdwi\b|diffusion|\b(?:adv)?diff\b|\btrace\b/.test(name) || (diffusionName.test(own) && !tensorMapName.test(own))) return kind('dwi', translate('clinical.basis.nameVerify'));
   if (acquisitionContrast === 'MIXED') return kind(null, translate('clinical.basis.mixedAcquisition'));
-  if (/t2\s*\*|t2star|\bswi\b|\btof\b|\bmra\b|angio|\bpd\b|perfusion/.test(name)) return kind(null, translate('clinical.basis.notUsed'));
+  if (/t2\s*\*|t2star|\bswi\b|\btof\b|\bmra\b|angio|\bpd\b|perfusion/.test(name) || angiographyName.test(own) || codedAngiography(series)) return kind(null, translate('clinical.basis.notUsed'));
   const physical = physicsKind(series, translate);
   if (physical && (physical.role === null || ['ssfp', 'flair', 'stir'].includes(physical.role))) return physical;
-  if (/flair/.test(name)) return kind('flair', translate('clinical.basis.nameVerify'));
+  // "T1 FLAIR" is T1-weighted: the name does not make a series whose timing is T1 a FLAIR.
+  if (/flair/.test(name) && physical?.role !== 't1') return kind('flair', translate('clinical.basis.nameVerify'));
   if (/\bstir\b/.test(name)) return kind('stir', translate('clinical.basis.nameVerify'));
   if (/ciss|fiesta|b-?ffe/.test(name)) return kind('ssfp', translate('clinical.basis.nameVerify'));
   const acquisitionRoles: Record<string, SequenceRole | null> = { T1: 't1', T2: 't2', FLUID_ATTENUATED: 'flair', STIR: 'stir', T2_STAR: null, TOF: null, PROTON_DENSITY: null, FLOW_ENCODED: null, PERFUSION: null, TAGGING: null };
-  if (acquisitionContrast && Object.hasOwn(acquisitionRoles, acquisitionContrast)) return {
-    role: acquisitionRoles[acquisitionContrast], basis: translate('clinical.basis.acquisitionContrast'),
-    assumedContrast: acquisitionContrast === 'T1' && physical?.role === 't1' && physical.assumedContrast,
-  };
+  if (acquisitionContrast && Object.hasOwn(acquisitionRoles, acquisitionContrast)) return kind(acquisitionRoles[acquisitionContrast], translate('clinical.basis.acquisitionContrast'));
   if (physical) return physical;
   if (/t1|mprage|mp-rage|bravo/.test(name)) return kind('t1', translate('clinical.basis.nameVerify'));
   if (/t2/.test(name)) return kind('t2', translate('clinical.basis.nameVerify'));
   return kind(null, translate('clinical.basis.unknown'));
 }
-export function inferSequence(series: Series, translate = t): SequenceChoice {
+/** The sequence a series' record suggests. `session`: every loaded series; the b = 0 part of a diffusion acquisition is told
+ * by the other parts of its series in it. */
+export function inferSequence(series: Series, translate = t, session: readonly Series[] = [series]): SequenceChoice {
   const namedB = sequenceText(series).match(/\bb[= -]?(\d+(?:\.\d+)?)/)?.[1];
   const bValue = series.diffusionBValue ?? (namedB ? Number(namedB) : null);
-  const kind = mrKind(series, translate);
+  const kind = mrKind(series, translate, session);
   if (kind.role !== 't1') return { role: kind.role, bValue, basis: kind.basis };
   const contrast = contrastEvidence(series, translate);
   if (contrast.state === 'uncertain') return { role: null, bValue, basis: contrast.basis };
   if (contrast.state) return { role: contrast.state === 'post' ? 't1c' : 't1', bValue, basis: translate('clinical.basis.combined', { kind: kind.basis, contrast: contrast.basis }) };
-  if (kind.assumedContrast) return { role: 't1c', bValue, basis: translate('clinical.basis.assumedGre') };
   return { role: 't1', bValue, basis: translate('clinical.basis.phaseUnknown', { basis: kind.basis }) };
 }
 /** A DICOM time of day (TM) in seconds, or null when it is not one. */
@@ -289,7 +332,7 @@ function acquisitionSeconds(series: Series): number | null {
 /** Whether contrast had been given when a series was taken: before it, after it, or not told. */
 export type ContrastState = 'pre' | 'post' | null;
 // What CT series are called, in Turkish and English, beyond the words above. Read on text folded to plain letters.
-const ctBeforeName = /\bnative?\b|unenhanced|\bplain\b|\bnc\b|\bno[ -]?contrast|oncesi|km'?siz|calcium|kalsiyum/;
+const ctBeforeName = /\bnative?\b|unenhanced|\bplain\b|\bnc\b|oncesi|km'?siz|calcium|kalsiyum/;
 const ctAfterName = /arter|venoz|venous|portal|delayed|\bgec\b|\blate\b|angio|anjiyo|\bcta\b|sonrasi|km'?li/;
 const plainName = (series: Series) => [series.description, series.protocolName].filter(Boolean).join(' ').toLocaleLowerCase('tr')
   .replace(/ı/g, 'i').replace(/ş/g, 's').replace(/ğ/g, 'g').replace(/ü/g, 'u').replace(/ö/g, 'o').replace(/ç/g, 'c').replaceAll('_', ' ');
@@ -332,7 +375,7 @@ function repeatSignature(series: Series): string | null {
   return JSON.stringify([series.sequenceName ?? '', series.repetitionTime, series.echoTime, series.scanOptions ?? '', plane]);
 }
 export function inferStudySequences(seriesList: Series[], translate = t): Record<string, SequenceChoice> {
-  const choices = Object.fromEntries(seriesList.map(series => [series.id, inferSequence(series, translate)]));
+  const choices = Object.fromEntries(seriesList.map(series => [series.id, inferSequence(series, translate, seriesList)]));
   const studies = new Map<string, Series[]>();
   for (const series of seriesList) if (series.modality.toUpperCase() === 'MR') {
     const key = studyKey(series);
@@ -347,7 +390,7 @@ export function inferStudySequences(seriesList: Series[], translate = t): Record
       const when = acquisitionSeconds(series);
       if (when === null || localizerName.test(sequenceText(series)) || /LOCALIZER/.test(series.imageType ?? '')) continue;
       const same = repeatSignature(series);
-      if (mrKind(series, translate).role === 't1' && same) takings.push({ series, when, same });
+      if (mrKind(series, translate, study).role === 't1' && same) takings.push({ series, when, same });
       else others.push(when);
     }
     takings.sort((a, b) => a.when - b.when);

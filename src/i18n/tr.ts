@@ -2083,7 +2083,6 @@ export const tr: Record<keyof typeof en, string> = {
   'clinical.basis.notUsed': 'Bu sinyal karşılaştırmasında kullanılmayan sekans',
   'clinical.basis.acquisitionContrast': 'MR çekim kontrastı bilgisi',
   'clinical.basis.unknown': 'Sekans bilinmiyor — elle seç',
-  'clinical.basis.assumedGre': '3D GRE parametrelerinden kontrastlı varsayıldı — doğrula',
   'clinical.basis.phaseUnknown': '{basis}; kontrast fazı belirlenemedi — kontrastsız olduğunu doğrula',
   'clinical.basis.combined': '{kind}; {contrast}',
   'clinical.basis.assumedRepeat': 'Tekrarlanan T1 zamanlamasından kontrastlı varsayıldı — doğrula',
