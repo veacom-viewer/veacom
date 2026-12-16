@@ -1,5 +1,5 @@
 ; Explorer entries for VEAcom: written by the Windows installer and removed by its uninstaller
-; (electron-builder.release.cjs, nsis.include). They sit under Software\Classes of the install's own scope: the
+; (packaging/installer.nsh). They sit under Software\Classes of the install's own scope: the
 ; current user for a per-user install, the machine for an all-users one.
 ;
 ;   folder, drive     right-click, "Open with VEAcom"

@@ -30,6 +30,16 @@ When VEAcom is already running, the new launch hands its path to the running win
 
 `tools/check-windows-package.ps1` checks the entries after the silent install and their removal after the uninstall. `tools/check-open-with.cjs` checks that a later launch opens its study in the running window.
 
+## A VEAcom that runs during an install
+
+Before the Windows installer or uninstaller touches the install folder, it looks for a VEAcom that runs from that folder (`packaging/running-app.nsh`, which electron-builder uses in place of its own check). It asks Windows for the running processes itself and starts no other program. A VEAcom of the same name in another folder, such as another user's own install, does not count. The folder is matched under the name Windows keeps for it, so one reached through a junction or a SUBST drive is found as well.
+
+- In a window it asks first: **OK** ends VEAcom and **Cancel** stops the install. A silent run (`/S`) ends VEAcom without asking.
+- A VEAcom it may not end is found by its program file, which Windows refuses to open for writing while it runs: one that another user runs from the same folder, or the user's own when the installer runs under another account (an administrator account entered at Windows's permission prompt). The installer then asks to close it by hand and to retry. A silent install stops with exit code 2. A silent uninstall stops too and leaves the install in place. It reports 2 only when run in place (`_?=<folder>`, as an update runs it): an uninstaller otherwise hands over to a copy of itself and ends with 0.
+- An update first runs the uninstaller of the release that is installed. Releases up to 0.1.0-beta.5 carry electron-builder's own check there, which starts PowerShell, so an update from one of them still does.
+
+`tools/check-windows-package.ps1 -Action Running` and `-Action Update` run these cases on the hosted Windows job. Every run of the installer and the uninstaller is followed to the end of all it starts, and fails when one of those programs is PowerShell, cmd, tasklist, taskkill or findstr.
+
 ## If public in-app updates are enabled later
 
 `veacomPublicUpdates` in the packaged `package.json` defaults to `false`. Enable it only when this repository's release assets are available without credentials. The updater accepts only published `v<semver>` tags in this repository. The GitHub prerelease flag must agree with the version, and stable builds do not offer beta updates.
