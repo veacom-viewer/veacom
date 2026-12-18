@@ -75,6 +75,8 @@ function Get-ExplorerEntriesLeft {
 # own uninstaller, as old-uninstaller.exe, and a release from before the check in packaging/running-app.nsh starts
 # them there.
 $Unwanted = @('powershell.exe', 'cmd.exe', 'tasklist.exe', 'taskkill.exe', 'findstr.exe')
+# Every run below, for the action's result file. It is written with ToArray(): Windows PowerShell's @() throws on a
+# List[object].
 $SetupRuns = New-Object System.Collections.Generic.List[object]
 # Runs the installer or the uninstaller to the end of everything it starts, and returns what it started and showed.
 # -Answers gives the button for each message it is expected to show, and -Wizard steps through its pages
@@ -302,7 +304,7 @@ elseif ($Action -eq 'Running') {
         Assert-Ended $Removed.setup.run $Folder $Other
     }
     finally { Stop-Started $Folder }
-    Save-Json 'running.json' ([ordered]@{ passed = $true; installer = $Installer.Name; setupRuns = @($SetupRuns) })
+    Save-Json 'running.json' ([ordered]@{ passed = $true; installer = $Installer.Name; setupRuns = $SetupRuns.ToArray() })
     Write-Output "The installer and the uninstaller asked before they ended a running $Product, ended it without a window when silent, and left the one from $Package running."
 }
 elseif ($Action -eq 'Update') {
@@ -337,6 +339,6 @@ elseif ($Action -eq 'Update') {
     finally { Stop-Started $Folder }
     Save-Json 'update.json' ([ordered]@{ passed = $true; olderInstaller = (Split-Path -Leaf $Previous); olderVersion = $OlderVersion
         olderInstallerStarted = $OlderStarted; olderFilesReplaced = $Replaced.Count; installer = $Installer.Name
-        displayVersion = $Install.displayVersion; setupRuns = @($SetupRuns) })
+        displayVersion = $Install.displayVersion; setupRuns = $SetupRuns.ToArray() })
     Write-Output "Updated $Product $OlderVersion while it ran: $($Replaced.Count) files replaced. Under its own uninstaller the older release started: $($Setup.underOlderUninstaller -join ', ')."
 }
