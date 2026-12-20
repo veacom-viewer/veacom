@@ -1,0 +1,31 @@
+name: Crash intake compatibility
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - electron/crash-schema.cjs
+      - electron/crash-reports.cjs
+      - telemetry/crashes/**
+      - telemetry/gcp/08-crashes.sh
+      - .github/workflows/crash-schema.yml
+  schedule:
+    - cron: '17 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: node telemetry/crashes/check-schema.cjs

@@ -40,9 +40,19 @@ The CI check forces crashes using an isolated profile, declines usage sharing, a
 
 ### Deploying crash storage
 
-Upgrade the backend before shipping a viewer that sends new fault fields or reasons. Older intakes reject unfamiliar reports with HTTP 400. Beta.2 and beta.3 discard reports on 400. New viewers keep them for retry (the newest 64), but those reports only become visible after the intake accepts them. A release that cannot wait for the intake can be built by hand: run the Windows workflow on its tag with `keep_installer` and `crash_intake_pending`. The live delivery step still runs and logs what the intake answered, but no longer keeps the tested installer back; upgrade the intake afterwards. On an existing installation, run `telemetry/gcp/08-crashes.sh` first. It deploys the private `veacom-crash-storage` service, grants the crash intake permission to invoke it, and moves the existing public `/v1/crashes` endpoint to that service. Published viewers keep their URL and can send their original report format. The intake acknowledges a report after ClickHouse completes a synchronous insert and Pub/Sub confirms publication to the existing archive. If either export fails, the viewer retries with the same incident ID. Count distinct IDs because one destination may already have accepted the first attempt.
+Windows and macOS release packaging compares the SHA-256 digest of the exact `electron/crash-schema.cjs` file in `app.asar` with the live intake. A HEAD request to `/v1/crashes` returns the digest without writing an incident. Even a comment change in that file requires a matching deployment. Source and smoke builds work offline. Run `node telemetry/crashes/check-schema.cjs` to check a checkout before building. A matching digest checks the validator only. The installed Windows release must also deliver its lab incidents before the workflow uploads the installer.
 
-Verify a packaged lab report in ClickHouse, then run `telemetry/gcp/05-collector.sh`. This reserves the `veacom-crash` service name by dropping those spans on the public usage receiver. The installer’s usage token cannot invoke the private service. Keep the public filter in place for subsequent intake rollouts. If an older intake must be restored, restore the previous public collector configuration first.
+The Crash intake compatibility workflow runs the same read-only check daily and after changes to the intake or validator on main. A failed check calls for comparing the intended release and deployed versions before deploying anything.
+
+Keep accepting reports from published viewers. Older intakes reject unfamiliar fields or reasons with HTTP 400. Beta.2 and beta.3 discard reports on 400. Starting with beta.4, the viewer retries the newest 64 incidents while running and after relaunch if the profile is writable.
+
+For an existing installation, use the release checkout and its Node version.
+
+1. Run `telemetry/gcp/08-crashes.sh`. It deploys private storage and the public intake, checks traffic and verifies the validator. Published viewers keep their URL. The intake acknowledges a report after a synchronous ClickHouse insert and confirmation from Pub/Sub. Count distinct incident IDs because either export may complete before a retry.
+2. Run the packaged lab check above and verify its receipt in ClickHouse. If either check fails, stop and inspect the deployment before proceeding.
+3. Run `telemetry/gcp/05-collector.sh` when installing or changing the public filter. It reserves the `veacom-crash` service name by dropping those spans on the usage receiver. The installer’s usage token cannot invoke private storage. Keep the filter in place on subsequent intake upgrades.
+
+The deployment scripts pin collector configs by secret version and check that the newest ready revision serves all traffic. If an intake that relies on the public collector must be restored, first restore the previous public collector configuration and the intake’s access to the ingest token.
 
 ## Querying it (agents)
 

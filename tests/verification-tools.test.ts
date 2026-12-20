@@ -147,6 +147,35 @@ it('counts a check as started when something runs it, not when only a comment na
   assert.equal(result.status, 0, result.stderr);
 });
 
+it('pins the collector config and rejects a successful deploy still serving the old revision', { skip: process.platform === 'win32' }, () => {
+  const run = (percent: number) => spawnSync('bash', ['-c', `
+    gcloud() {
+      case "$1 $2 $3" in
+        'run services list'|'secrets describe otelcol-config'|'secrets add-iam-policy-binding otelcol-config') ;;
+        'secrets versions add') echo projects/test/secrets/otelcol-config/versions/6 ;;
+        'run deploy otel-collector') [[ "$*" == *'/etc/otelcol/config.yaml=otelcol-config:6 '* ]] ;;
+        'run services update-traffic') [[ "$*" == *'otel-collector '*'--to-latest '* ]] ;;
+        'run services describe') echo "$SERVICE" ;;
+        *) return 1 ;;
+      esac
+    }
+    source "$0"
+  `, 'telemetry/gcp/05-collector.sh'], {
+    cwd: root, encoding: 'utf8', timeout: 10000,
+    env: { PATH: process.env.PATH, SERVICE: JSON.stringify({ status: {
+      latestCreatedRevisionName: 'new', latestReadyRevisionName: 'new',
+      traffic: [{ revisionName: 'new', percent }, { revisionName: 'old', percent: 100 - percent }],
+    } }) },
+  });
+  const ready = run(100);
+  assert.equal(ready.status, 0, ready.stderr);
+  for (const percent of [0, 50]) {
+    const stale = run(percent);
+    assert.equal(stale.status, 1);
+    assert.match(stale.stderr, /not ready with all traffic/);
+  }
+});
+
 it('the local gate stops before app launch when a study has the right names but wrong bytes', { skip: process.platform === 'win32' }, async () => {
   const study = path.join(dir, 'study'), series = path.join(study, 'S01'), bin = path.join(dir, 'bin');
   await mkdir(series, { recursive: true }); await mkdir(bin);
