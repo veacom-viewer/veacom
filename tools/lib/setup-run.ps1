@@ -279,9 +279,9 @@ public sealed class SetupRun
                 if (message == NEW_PROCESS) { run.Processes.Add(Describe(id)); alive.Add(id); }
                 else if (message == EXIT_PROCESS || message == ABNORMAL_EXIT_PROCESS) alive.Remove(id);
                 else if (message == ACTIVE_PROCESS_ZERO) break;
-                continue;
             }
-            if (Marshal.GetLastWin32Error() != WAIT_TIMEOUT) throw new Win32Exception();
+            else if (Marshal.GetLastWin32Error() != WAIT_TIMEOUT) throw new Win32Exception();
+            // Also after a notification: a program that keeps starting processes still ends at its time limit.
             if (DateTime.UtcNow >= ended) break;
             if (!run.TimedOut && DateTime.UtcNow >= until)
             {

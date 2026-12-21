@@ -73,7 +73,7 @@ function Get-ExplorerEntriesLeft {
 . (Join-Path $PSScriptRoot 'lib\setup-run.ps1')
 # What neither the installer nor the uninstaller may start. An installer over an older release runs that release's
 # own uninstaller, as old-uninstaller.exe, and a release from before the check in packaging/running-app.nsh starts
-# them there.
+# PowerShell there. It turns to cmd and the others only on a PC without PowerShell, which the hosted runner is not.
 $Unwanted = @('powershell.exe', 'cmd.exe', 'tasklist.exe', 'taskkill.exe', 'findstr.exe')
 # Every run below, for the action's result file. It is written with ToArray(): Windows PowerShell's @() throws on a
 # List[object].
@@ -81,8 +81,8 @@ $SetupRuns = New-Object System.Collections.Generic.List[object]
 # Runs the installer or the uninstaller to the end of everything it starts, and returns what it started and showed.
 # -Answers gives the button for each message it is expected to show, and -Wizard steps through its pages
 # (tools/lib/setup-run.ps1). Throws when the record is not complete, when one of $Unwanted is in it (with
-# -OlderUninstaller: anywhere but under the older release's uninstaller), when it showed another number of messages
-# than -Answers has, or when its exit code is not -ExitCode.
+# -OlderUninstaller, PowerShell may run under the older release's uninstaller), when it showed another number of
+# messages than -Answers has, or when its exit code is not -ExitCode.
 function Invoke-Recorded([string]$What, [string]$Program, [string]$Arguments, [int]$ExitCode = 0, [int[]]$Answers = $null, [switch]$Wizard, [switch]$OlderUninstaller) {
     $Run = Invoke-Setup -Program $Program -Arguments $Arguments -Answers $Answers -Wizard:$Wizard
     $Record = [ordered]@{ run = $What; exitCode = $Run.ExitCode
@@ -102,7 +102,9 @@ function Invoke-Recorded([string]$What, [string]$Program, [string]$Arguments, [i
         $Older = @($Run.Processes | Where-Object { $_.Path -and (Split-Path -Leaf $_.Path) -eq 'old-uninstaller.exe' } | ForEach-Object { $_.Id })
         $Record.underOlderUninstaller = @(Get-SetupProgram $Run $Unwanted | ForEach-Object { Split-Path -Leaf $_.Path })
     }
-    $Started = @(Get-SetupProgram $Run $Unwanted $Older | ForEach-Object { Split-Path -Leaf $_.Path })
+    # Only PowerShell may run under the older uninstaller; the other programs count wherever they run.
+    $Found = @(Get-SetupProgram $Run @('powershell.exe') $Older) + @(Get-SetupProgram $Run @($Unwanted -ne 'powershell.exe'))
+    $Started = @($Found | ForEach-Object { Split-Path -Leaf $_.Path })
     if ($Started.Count) { throw "$What started $($Started -join ', ')." }
     $Expected = 0
     if ($Answers) { $Expected = $Answers.Count }
@@ -319,7 +321,10 @@ elseif ($Action -eq 'Update') {
         $Older = Invoke-Setup -Program $Previous -Arguments '/S'
         $OlderStarted = @($Older.Processes | ForEach-Object { if ($_.Path) { Split-Path -Leaf $_.Path } else { "process $($_.Id)" } })
         Write-Host "The older installer: exit code $($Older.ExitCode); programs: $($OlderStarted -join ', ')"
-        if ($Older.TimedOut -or $Older.ExitCode -ne 0) { throw "The older installer exited with $($Older.ExitCode)." }
+        # Its programs are not judged, but its record must be as complete as the new installer's.
+        $OlderProblems = @(Test-SetupRun $Older)
+        if ($OlderProblems.Count) { throw "The older installer: the record of what it started is not complete: $($OlderProblems -join '; ')." }
+        if ($Older.ExitCode -ne 0) { throw "The older installer exited with $($Older.ExitCode)." }
         # The older release looks for a running VEAcom through PowerShell at every install. A record that misses it
         # would not show what the new installer starts either.
         if ($OlderStarted -notcontains 'powershell.exe') { throw 'The record of the older installer does not show the PowerShell it starts.' }

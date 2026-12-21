@@ -182,7 +182,8 @@ FunctionEnd
       StrCpy $R1 1
       DetailPrint "$(appClosing)"
     ${EndIf}
-    ; VEAcom is still there after five rounds: it cannot be ended from here, or its file is still held.
+    ; VEAcom is still there after five rounds: it cannot be ended from here, or its file is still held. An update
+    ; asks here too, as the template's check does, so that the user sees why it stops.
     ${If} $R2 >= 5
       MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)" /SD IDCANCEL IDRETRY +2
       Quit
