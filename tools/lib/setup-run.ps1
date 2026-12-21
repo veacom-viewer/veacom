@@ -9,8 +9,9 @@
 # The run's windows are answered. Each message box the program shows is recorded and gets the next button of
 # -Answers (1 OK, 2 Cancel, 4 Retry); a box beyond the list, or one without that button, gets Cancel, else Abort,
 # No or OK, so that a question nobody expected ends the run at once. -Wizard steps through an NSIS wizard
-# by pressing its Next button on each page, after unticking the page's check boxes so the last page does not
-# start the installed program. Without -Wizard a wizard waits until the time limit ends it.
+# by pressing its Next button on each page once the wizard has built the page, after unticking the page's check
+# boxes so the last page does not start the installed program. Without -Wizard a wizard waits until the time limit
+# ends it.
 if (-not ('SetupRun' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
@@ -136,7 +137,7 @@ public sealed class SetupRun
     static extern bool PostMessageW(IntPtr window, uint message, IntPtr w, IntPtr l);
 
     const uint CREATE_SUSPENDED = 0x4, PROCESS_QUERY_LIMITED_INFORMATION = 0x1000, WAIT_TIMEOUT = 258;
-    const uint WM_GETTEXT = 0x000D, WM_COMMAND = 0x0111, BM_SETCHECK = 0x00F1, SMTO_ABORTIFHUNG = 0x2;
+    const uint WM_NULL = 0x0000, WM_GETTEXT = 0x000D, WM_COMMAND = 0x0111, BM_SETCHECK = 0x00F1, SMTO_ABORTIFHUNG = 0x2;
     const uint NEW_PROCESS = 6, EXIT_PROCESS = 7, ABNORMAL_EXIT_PROCESS = 8, ACTIVE_PROCESS_ZERO = 4;
     const int DIALOG_TEXT = 0xFFFF, PAGE_PLACE = 1018, GWL_STYLE = -16, BS_TYPEMASK = 0xF, BS_AUTOCHECKBOX = 3;
     const string DIALOG = "#32770";
@@ -211,14 +212,20 @@ public sealed class SetupRun
             }
             else if (wizard)
             {
-                // The wizard holds its current page as a dialog of its own, and shows it once all its controls
-                // exist. The button that leaves the page can be enabled before that.
+                // The wizard holds its current page as a dialog of its own.
                 IntPtr page = FindWindowExW(dialog, IntPtr.Zero, DIALOG, null);
                 if (page == IntPtr.Zero) continue;
                 present.Add(page);
+                if (handled.Contains(page) || !Leavable(dialog, page)) continue;
+                // While the wizard moves to its next page, the old page can still be on screen and the button
+                // already belongs to the new one: Modern UI's finish page names the button before it adds its
+                // "run" check box, ticked. A press then would leave that page with the box ticked. The wizard
+                // answers no message while it builds a page, so one that comes back means the page is built; the
+                // press is made only if the same page is still there then.
+                IntPtr done;
+                if (SendMessageTimeoutW(dialog, WM_NULL, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 2000, out done) == IntPtr.Zero) continue;
+                if (FindWindowExW(dialog, IntPtr.Zero, DIALOG, null) != page || !Leavable(dialog, page)) continue;
                 IntPtr next = GetDlgItem(dialog, 1);
-                if (handled.Contains(page) || !IsWindowVisible(page) || !IsWindowEnabled(dialog)) continue;
-                if (next == IntPtr.Zero || !IsWindowVisible(next) || !IsWindowEnabled(next)) continue;
                 EnumChildWindows(page, delegate(IntPtr child, IntPtr unused)
                 {
                     if (ClassName(child) == "Button" && (GetWindowLongW(child, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX)
@@ -235,6 +242,13 @@ public sealed class SetupRun
         }
         // Windows gives a closed window's handle out again: only what is still on screen stays handled.
         handled.IntersectWith(present);
+    }
+
+    // Whether a wizard page is on screen with its Next button ready to be pressed.
+    static bool Leavable(IntPtr dialog, IntPtr page)
+    {
+        IntPtr next = GetDlgItem(dialog, 1);
+        return IsWindowVisible(page) && IsWindowEnabled(dialog) && next != IntPtr.Zero && IsWindowVisible(next) && IsWindowEnabled(next);
     }
 
     public static SetupRun Start(string commandLine, int seconds, int[] answers, bool wizard)
