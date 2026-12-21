@@ -149,12 +149,19 @@ public sealed class SetupRun
         return name.ToString();
     }
 
-    static string Text(IntPtr window)
+    static string Text(IntPtr window, uint milliseconds)
     {
         StringBuilder text = new StringBuilder(2048);
         IntPtr result;
-        SendForText(window, WM_GETTEXT, (IntPtr)text.Capacity, text, SMTO_ABORTIFHUNG, 2000, out result);
+        SendForText(window, WM_GETTEXT, (IntPtr)text.Capacity, text, SMTO_ABORTIFHUNG, milliseconds, out result);
         return text.ToString();
+    }
+
+    // How long a message to one of the run's windows may wait for its answer: two seconds, and not past the run's
+    // time limit.
+    static uint Wait(DateTime until)
+    {
+        return (uint)Math.Max(1, Math.Min(2000, (until - DateTime.UtcNow).TotalMilliseconds));
     }
 
     static SetupProcess Describe(int id)
@@ -175,8 +182,9 @@ public sealed class SetupRun
         return found;
     }
 
-    // Answers the message boxes of the processes in `alive`, and presses Next on each new page of their wizard.
-    void Answer(HashSet<int> alive, Queue<int> answers, bool wizard, HashSet<IntPtr> handled)
+    // Answers the message boxes of the processes in `alive`, and presses Next on each new page of their wizard,
+    // until the run's time limit.
+    void Answer(HashSet<int> alive, Queue<int> answers, bool wizard, HashSet<IntPtr> handled, DateTime until)
     {
         List<IntPtr> dialogs = new List<IntPtr>();
         EnumWindows(delegate(IntPtr window, IntPtr unused)
@@ -189,6 +197,8 @@ public sealed class SetupRun
         HashSet<IntPtr> present = new HashSet<IntPtr>();
         foreach (IntPtr dialog in dialogs)
         {
+            // Past the time limit the run is stopped, and nothing more is answered.
+            if (DateTime.UtcNow >= until) return;
             // An NSIS wizard keeps a place for its pages (IDC_CHILDRECT); a message box has none.
             if (GetDlgItem(dialog, PAGE_PLACE) == IntPtr.Zero)
             {
@@ -197,7 +207,7 @@ public sealed class SetupRun
                 present.Add(dialog);
                 if (handled.Contains(dialog)) continue;
                 SetupMessage shown = new SetupMessage();
-                shown.Text = Text(words);
+                shown.Text = Text(words, Wait(until));
                 List<int> buttons = new List<int>();
                 for (int id = 1; id <= 7; id++) if (GetDlgItem(dialog, id) != IntPtr.Zero) buttons.Add(id);
                 shown.Buttons = buttons.ToArray();
@@ -223,7 +233,7 @@ public sealed class SetupRun
                 // answers no message while it builds a page, so one that comes back means the page is built; the
                 // press is made only if the same page is still there then.
                 IntPtr done;
-                if (SendMessageTimeoutW(dialog, WM_NULL, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 2000, out done) == IntPtr.Zero) continue;
+                if (SendMessageTimeoutW(dialog, WM_NULL, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, Wait(until), out done) == IntPtr.Zero) continue;
                 if (FindWindowExW(dialog, IntPtr.Zero, DIALOG, null) != page || !Leavable(dialog, page)) continue;
                 IntPtr next = GetDlgItem(dialog, 1);
                 EnumChildWindows(page, delegate(IntPtr child, IntPtr unused)
@@ -231,11 +241,11 @@ public sealed class SetupRun
                     if (ClassName(child) == "Button" && (GetWindowLongW(child, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX)
                     {
                         IntPtr result;
-                        SendMessageTimeoutW(child, BM_SETCHECK, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, 2000, out result);
+                        SendMessageTimeoutW(child, BM_SETCHECK, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, Wait(until), out result);
                     }
                     return true;
                 }, IntPtr.Zero);
-                Pages.Add(Text(next));
+                Pages.Add(Text(next, Wait(until)));
                 PostMessageW(dialog, WM_COMMAND, (IntPtr)1, next);
                 handled.Add(page);
             }
@@ -304,7 +314,7 @@ public sealed class SetupRun
                 ended = DateTime.UtcNow.AddSeconds(10);
                 continue;
             }
-            if (!run.TimedOut) run.Answer(alive, queue, wizard, handled);
+            if (!run.TimedOut) run.Answer(alive, queue, wizard, handled, until);
         }
 
         uint exitCode;
