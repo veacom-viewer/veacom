@@ -679,6 +679,9 @@ export default function App() {
     if (show3d) setShow3d(false);
     if (showFusion) setShowFusion(false);
   }
+  // 3D shows the active pane's volume while the toolbar and the series list wait. Closing or emptying that pane beside
+  // 3D leaves it nothing to show and no Close button, so 3D closes with the pane.
+  if (show3d && !activeVolume) setShow3d(false);
   const cineCount = activeVolume ? Math.max(1, sliceCount(activeVolume.series, activeSlot.view)) : 1;
   const fileTiming = activeVolume && usesSourceFrames(activeVolume.series, activeSlot.view) ? activeVolume.series.cine : undefined;
   if (playing && fileTiming?.slices.length === 1) setPlaying(false);
