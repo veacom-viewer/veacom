@@ -153,7 +153,8 @@ public sealed class SetupRun
     {
         StringBuilder text = new StringBuilder(2048);
         IntPtr result;
-        SendForText(window, WM_GETTEXT, (IntPtr)text.Capacity, text, SMTO_ABORTIFHUNG, milliseconds, out result);
+        // Said in the record, so that a window that was too slow does not look like one without a text.
+        if (SendForText(window, WM_GETTEXT, (IntPtr)text.Capacity, text, SMTO_ABORTIFHUNG, milliseconds, out result) == IntPtr.Zero) return "(the window did not give its text)";
         return text.ToString();
     }
 
@@ -197,7 +198,7 @@ public sealed class SetupRun
         HashSet<IntPtr> present = new HashSet<IntPtr>();
         foreach (IntPtr dialog in dialogs)
         {
-            // Past the time limit the run is stopped, and nothing more is answered.
+            // Past the time limit the run is stopped, and nothing more is answered. Each wait below can reach it.
             if (DateTime.UtcNow >= until) return;
             // An NSIS wizard keeps a place for its pages (IDC_CHILDRECT); a message box has none.
             if (GetDlgItem(dialog, PAGE_PLACE) == IntPtr.Zero)
@@ -208,6 +209,7 @@ public sealed class SetupRun
                 if (handled.Contains(dialog)) continue;
                 SetupMessage shown = new SetupMessage();
                 shown.Text = Text(words, Wait(until));
+                if (DateTime.UtcNow >= until) return;
                 List<int> buttons = new List<int>();
                 for (int id = 1; id <= 7; id++) if (GetDlgItem(dialog, id) != IntPtr.Zero) buttons.Add(id);
                 shown.Buttons = buttons.ToArray();
@@ -233,19 +235,23 @@ public sealed class SetupRun
                 // answers no message while it builds a page, so one that comes back means the page is built; the
                 // press is made only if the same page is still there then.
                 IntPtr done;
-                if (SendMessageTimeoutW(dialog, WM_NULL, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, Wait(until), out done) == IntPtr.Zero) continue;
+                if (SendMessageTimeoutW(dialog, WM_NULL, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, Wait(until), out done) == IntPtr.Zero || DateTime.UtcNow >= until) continue;
                 if (FindWindowExW(dialog, IntPtr.Zero, DIALOG, null) != page || !Leavable(dialog, page)) continue;
                 IntPtr next = GetDlgItem(dialog, 1);
+                string label = Text(next, Wait(until));
+                // A box that was not unticked in time leaves the page to the next pass.
+                bool unticked = true;
                 EnumChildWindows(page, delegate(IntPtr child, IntPtr unused)
                 {
                     if (ClassName(child) == "Button" && (GetWindowLongW(child, GWL_STYLE) & BS_TYPEMASK) == BS_AUTOCHECKBOX)
                     {
                         IntPtr result;
-                        SendMessageTimeoutW(child, BM_SETCHECK, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, Wait(until), out result);
+                        unticked = DateTime.UtcNow < until && SendMessageTimeoutW(child, BM_SETCHECK, IntPtr.Zero, IntPtr.Zero, SMTO_ABORTIFHUNG, Wait(until), out result) != IntPtr.Zero;
                     }
-                    return true;
+                    return unticked;
                 }, IntPtr.Zero);
-                Pages.Add(Text(next, Wait(until)));
+                if (!unticked || DateTime.UtcNow >= until) continue;
+                Pages.Add(label);
                 PostMessageW(dialog, WM_COMMAND, (IntPtr)1, next);
                 handled.Add(page);
             }
