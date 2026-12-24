@@ -112,15 +112,40 @@ describe('contrast phase and MR acquisition metadata', () => {
     assert.equal(inferSequence(t1({ contrastBolusAdministered: 'MIXED' })).role, null);
     assert.equal(inferSequence(t1({ acquisitionContrast: 'MIXED' })).role, null);
   });
-  it('preserves the original 3D GRE postcontrast assumption and its boundaries', () => {
+  it('does not take the timing of a 3D gradient echo for contrast: there the name decides, or the series stays unnamed', () => {
+    // The timing a T1-weighted 3D gradient echo shares with a time-of-flight angiography.
     const gre = t1({ sequenceName: 'RSSG', scanningSequence: 'GR', mrAcquisitionType: '3D', repetitionTime: 15, echoTime: 6.2, flipAngle: 20 });
-    const assumed = inferSequence(gre);
-    assert.equal(assumed.role, 't1c'); assert.ok(assumed.basis.includes('Assumed'));
+    assert.equal(inferSequence(gre).role, null);
+    assert.equal(inferSequence({ ...gre, repetitionTime: 50, echoTime: 9.9, flipAngle: 35 }).role, null);
+    assert.equal(inferSequence({ ...gre, contrastBolusPhase: 'PRE_CONTRAST' }).role, null);
+    assert.equal(inferSequence({ ...gre, description: 'COR T1 3D' }).role, 't1');
+    assert.equal(inferSequence({ ...gre, description: 'COR T1 3D', contrastBolusAgent: 'Gadobutrol' }).role, 't1c');
     assert.equal(inferSequence({ ...gre, description: 'T1 PRE', contrastBolusAgent: 'copied agent' }).role, 't1');
-    assert.equal(inferSequence({ ...gre, contrastBolusPhase: 'PRE_CONTRAST' }).role, 't1');
+    assert.equal(inferSequence({ ...gre, acquisitionContrast: 'T1' }).role, 't1');
+    // Outside that timing, and in 2D, the timing of a gradient echo names it.
     assert.equal(inferSequence({ ...gre, repetitionTime: 14.9 }).role, 't1');
     assert.equal(inferSequence({ ...gre, flipAngle: 35.1 }).role, 't1');
+    assert.equal(inferSequence({ ...gre, mrAcquisitionType: '2D' }).role, 't1');
     assert.equal(inferSequence({ ...gre, sequenceName: 'TOF' }).role, null);
+  });
+  it('names no sequence for an angiography, told by what the scanner codes or by its name', () => {
+    const coded: Partial<Series>[] = [{ sequenceName: '*fl3d1r_t70' }, { sequenceName: 'fl3d1r_ts' }, { sequenceName: '*fl2d1r_t70' },
+      { sequenceVariant: 'TOF\\SP\\OSP' }, { scanOptions: 'VASCTOF_GEMS\\SAT_GEMS' }, { scanOptions: 'VASCPC_GEMS' }];
+    for (const attributes of coded) assert.equal(inferSequence(t1({ description: 'T1 head', ...attributes })).role, null, JSON.stringify(attributes));
+    // Siemens' other gradient echoes, and options that only start like a vascular one, are not angiography.
+    for (const attributes of [{ sequenceName: '*fl3d1' }, { sequenceName: '*fl2d1r' }, { sequenceVariant: 'SP\\OSP' }, { scanOptions: 'FAST_GEMS\\FC' }])
+      assert.equal(inferSequence(t1({ description: 'T1 head', ...attributes })).role, 't1', JSON.stringify(attributes));
+    for (const description of ['MRV sag sinus', 'BEYİN MR ANJİYO', 'Kranial MR anjiografi', 'Kranial venografi', 'EPI_GRE_3D_Willis', 'AX 3D COW'])
+      assert.equal(inferSequence(t1({ description })).role, null, description);
+    assert.equal(inferSequence(t1({ description: 'T1 HEMANJIOM' })).role, 't1', 'a haemangioma is not an angiography');
+    // GE writes the examination's protocol into Protocol Name: a venography examination also holds T1 series.
+    assert.equal(inferSequence(t1({ description: 'AX T1', protocolName: 'MRV IVC/6' })).role, 't1');
+    // 2D, repeated fast at a large flip angle: time of flight or venography slice by slice, or a cine.
+    const fast = t1({ description: 'T1 head', scanningSequence: 'GR', mrAcquisitionType: '2D', repetitionTime: 27, echoTime: 7, flipAngle: 60 });
+    assert.equal(inferSequence(fast).role, null);
+    assert.equal(inferSequence({ ...fast, flipAngle: 39 }).role, 't1');
+    assert.equal(inferSequence({ ...fast, repetitionTime: 50 }).role, 't1');
+    assert.equal(inferSequence({ ...fast, mrAcquisitionType: '3D' }).role, 't1');
   });
   it('preserves physics-based FLAIR, STIR, inversion-recovery T1 and balanced SSFP', () => {
     assert.equal(inferSequence(t1({ scanningSequence: 'IR', repetitionTime: 9000, echoTime: 120, inversionTime: 2500 })).role, 'flair');
@@ -130,6 +155,39 @@ describe('contrast phase and MR acquisition metadata', () => {
     assert.equal(inferSequence(t1({ description: 'T2 FLAIR', repetitionTime: 9000, echoTime: 120 })).role, 'flair');
     assert.equal(inferSequence(t1({ acquisitionContrast: 'FLUID_ATTENUATED' })).role, 'flair');
     assert.equal(inferSequence(t1({ imageType: 'DERIVED\\PRIMARY\\ADC', diffusionBValue: 1000 })).role, 'adc');
+  });
+  it('tells FLAIR from the inversion-recovery sequences that are T1-weighted', () => {
+    const inverted = (extra: Partial<Series>) => t1({ description: 'sequence', scanningSequence: 'IR', ...extra });
+    // 3D FLAIR inverts earlier than 2D FLAIR.
+    assert.equal(inferSequence(inverted({ mrAcquisitionType: '3D', repetitionTime: 5000, echoTime: 390, inversionTime: 1800 })).role, 'flair');
+    assert.equal(inferSequence(inverted({ mrAcquisitionType: '3D', repetitionTime: 4800, echoTime: 340, inversionTime: 1300 })).role, 'flair');
+    // The second image of MP2RAGE, and MPRAGE at 7 T: gradient echoes with a long inversion time and a short echo.
+    const mp2rage = inverted({ scanningSequence: 'GR\\IR', mrAcquisitionType: '3D', repetitionTime: 5000, echoTime: 2.9, inversionTime: 2500, flipAngle: 5 });
+    assert.equal(inferSequence(mp2rage).role, null);
+    assert.equal(inferSequence({ ...mp2rage, repetitionTime: 4000, inversionTime: 1500, flipAngle: 6 }).role, 't1');
+    assert.equal(inferSequence({ ...mp2rage, repetitionTime: 4000, inversionTime: 1800 }).role, null);
+    // T1 FLAIR (T1 dark-fluid): a spin echo with a short echo, whatever its name says.
+    const t1Flair = inverted({ repetitionTime: 2000, echoTime: 9, inversionTime: 860 });
+    assert.equal(inferSequence(t1Flair).role, 't1');
+    assert.equal(inferSequence({ ...t1Flair, description: 'AX T1 FLAIR' }).role, 't1');
+    assert.equal(inferSequence({ ...t1Flair, description: 'AX T1 FLAIR +C' }).role, 't1c');
+    assert.equal(inferSequence({ ...t1Flair, repetitionTime: 4100, inversionTime: 1600 }).role, 't1');
+    // Outside the timing of T1 FLAIR a short-echo inversion recovery is not called T1.
+    for (const other of [{ repetitionTime: 5000 }, { inversionTime: 1800, repetitionTime: 4100 }, { inversionTime: 400 }, { repetitionTime: 1400 }, { echoTime: 35 }, { echoTime: undefined }])
+      assert.equal(inferSequence({ ...t1Flair, ...other }).role, null, JSON.stringify(other));
+    // Gradient echoes with an inversion are a mixed family (T1 mapping, late enhancement): the timing names none of them.
+    assert.equal(inferSequence({ ...t1Flair, scanningSequence: 'GR\\IR' }).role, null);
+    assert.equal(inferSequence({ ...t1Flair, repetitionTime: 9000, echoTime: 120, inversionTime: 2500, description: 'AX T1 FLAIR' }).role, 'flair', 'timing that is FLAIR stays FLAIR');
+    // A series named FLAIR whose record holds no timing is still FLAIR by its name.
+    assert.equal(inferSequence({ ...baseSeries, description: 'AX FLAIR' }).role, 'flair');
+  });
+  it('names no sequence for a phase image', () => {
+    const spinEcho = t1({ repetitionTime: 4000, echoTime: 100 });
+    assert.equal(inferSequence(spinEcho).role, 't2');
+    for (const imageType of ['ORIGINAL\\PRIMARY\\P\\ND', 'ORIGINAL\\PRIMARY\\PHASE MAP', 'ORIGINAL\\PRIMARY\\PHASE MAP\\P\\FFE', 'ORIGINAL\\PRIMARY\\DIFFUSION\\NONE\\PHASE'])
+      assert.equal(inferSequence({ ...spinEcho, imageType, diffusionBValue: 1000 }).role, null, imageType);
+    for (const imageType of ['ORIGINAL\\PRIMARY\\M\\ND', 'ORIGINAL\\PRIMARY\\M_FFE\\M\\FFE', 'DERIVED\\PRIMARY\\PROJECTION IMAGE\\MIP'])
+      assert.equal(inferSequence({ ...spinEcho, imageType }).role, 't2', imageType);
   });
   const repeatedStudy = (): Series[] => [
     t1({ id: 'before', uid: 'before', sequenceName: '*tse', scanOptions: 'FS', acquisitionTime: '011000' }),
@@ -363,6 +421,59 @@ describe('sequence and summary handling', () => {
     assert.equal(inferSequence({ ...baseSeries, description: 'eADC', diffusionBValue: 1000 }).role, null);
     assert.equal(inferSequence({ ...baseSeries, description: 'DWI b1000', diffusionBValue: 800 }).bValue, 800);
     assert.equal(inferSequence({ ...baseSeries, description: 'sequence 2', repetitionTime: 2500, echoTime: 80 }).role, 't2');
+  });
+  it('reads diffusion from the names sites and vendors give it, and not from "ep2d" alone', () => {
+    const named = (description: string, extra: Partial<Series> = {}) => inferSequence({ ...baseSeries, description, repetitionTime: 4000, echoTime: 90, ...extra }).role;
+    for (const description of ['eDWI 3 b-value 50,400,1400', 'sDWI B2000', 'DWIBS_SBC', 'MDDW DTI AXIAL 30 DIRECTION', 'DTI_b0_AP', 'sB1000', 'B800', 'b-500',
+      'AX DİFÜZYON', 'AKSIYEL DIFUZYON', 'ep2d-advdiff-3Scan-4bval_spair_std_CALC_BVAL', 'ep2d_diff_tra', 'DWI b1000', 'resolve_diff_tra_TRACEW'])
+      assert.equal(named(description), 'dwi', description);
+    // Siemens names every echo-planar sequence ep2d: perfusion and functional series are not diffusion.
+    for (const description of ['ep2d_perf BOLUS', 'ep2d_bold_moco', 'ep2d_fid_basic_bold']) assert.notEqual(named(description), 'dwi', description);
+    // Words that only look like one: bandwidth, a field map, a flip angle, a subtraction.
+    for (const description of ['AX T2 BW 250', 'B1 map 800', 'AX T2 FSE', 'SUB 1000']) assert.equal(named(description), 't2', description);
+    // A map computed from the tensor is not a diffusion-weighted image, whatever series it was computed from.
+    for (const description of ['DTI_FA', 'DTI ColFA', 'DTI TENSOR']) assert.notEqual(named(description), 'dwi', description);
+    assert.equal(named('DTI ADC'), 'adc');
+    // GE writes the examination's protocol into Protocol Name: its T2 series are not diffusion for a word found there.
+    assert.equal(named('AX FSE T2', { protocolName: 'BRAIN DTI/5' }), 't2');
+    assert.equal(named('AX FSE T2', { protocolName: 'BEYIN DIFUZYON/3' }), 't2');
+  });
+  it('tells the b = 0 part of a diffusion series by the other parts of its series', () => {
+    // As the reader lists one acquired series: a part for each b-value, sharing the Series Instance UID.
+    const part = (b: number, extra: Partial<Series> = {}): Series => ({ ...baseSeries, id: `part-b${b}`, uid: 'diffusion', description: 'sequence', repetitionTime: 5000, echoTime: 90, diffusionBValue: b, ...extra });
+    const b0 = part(0), b1000 = part(1000);
+    assert.equal(inferSequence(b1000).role, 'dwi');
+    assert.equal(inferSequence(b0).role, 't2', 'by itself its timing is that of a T2 series');
+    assert.deepEqual([inferSequence(b0, undefined, [b0, b1000]).role, inferSequence(b0, undefined, [b0, b1000]).bValue], ['dwi', 0]);
+    assert.equal(inferStudySequences([b0, b1000])[b0.id].role, 'dwi');
+    // Some scanners record b = 0 on series that are not diffusion: only a part above zero of the same series tells.
+    const t2 = part(0, { id: 't2', uid: 't2' });
+    assert.equal(inferSequence(t2, undefined, [t2, b0, b1000]).role, 't2');
+    assert.equal(inferSequence(b0, undefined, [b0, part(0, { id: 'again' })]).role, 't2');
+    assert.equal(inferSequence(b0, undefined, [b0, part(1000, { studyUid: 'another study' })]).role, 't2');
+  });
+  it('does not read the star that starts a Siemens sequence name as the star of T2*', () => {
+    const t2 = { ...baseSeries, description: 'AX T2', protocolName: 'AX T2', sequenceName: '*tse2d1_13', repetitionTime: 4000, echoTime: 100 };
+    assert.equal(inferSequence(t2).role, 't2');
+    assert.equal(inferSequence({ ...t2, description: 'mprage_sag_iPAT2', protocolName: 'mprage_sag_iPAT2', sequenceName: '*tfl3d1_16ns', mrAcquisitionType: '3D', repetitionTime: 2300, echoTime: 3, inversionTime: 900 }).role, 't1');
+    assert.equal(inferSequence({ ...t2, description: 'AX T2*', sequenceName: '*fl2d1' }).role, null);
+    assert.equal(inferSequence({ ...t2, description: 'AX T2 * GRE', sequenceName: 'fl2d1' }).role, null);
+  });
+  it('does not take words that negate contrast, or mean something else, for contrast given', () => {
+    const t1 = (extra: Partial<Series>) => inferSequence({ ...baseSeries, description: 'AX T1', repetitionTime: 500, echoTime: 10, ...extra }).role;
+    for (const description of ['AX T1 NO CONTRAST', 'T1 no-contrast', 'T1W_TSE_AX_NO GAD', 'T1 NO GD', '3D T1 PREGAD', 'T1 pregadolinium'])
+      assert.equal(t1({ description, contrastBolusAgent: 'Gadobutrol' }), 't1', description);
+    // Phase contrast is a flow technique; "post fossa" is a place and "post op" a time.
+    for (const description of ['AX T1 POST FOSSA', 'T1 POST. FOSSA', 'AX T1 POST OP', 'T1 post-operative', 'T1 PHASE CONTRAST', 'T1 phase-contrast'])
+      assert.equal(t1({ description }), 't1', description);
+    for (const description of ['AX T1 POST FOSSA +C', 'AX T1 POST OP POST GAD', 'AX T1 POST', 'T1 POSTCONTRAST', 'T1 contrast']) assert.equal(t1({ description }), 't1c', description);
+    // An agent or route element that says none was given records no contrast.
+    for (const none of ['NONE', 'none', 'NO', 'N', 'N/A', '0', '-', ' NONE ']) {
+      assert.equal(t1({ contrastBolusAgent: none }), 't1', `agent ${none}`);
+      assert.equal(t1({ contrastBolusRoute: none }), 't1', `route ${none}`);
+    }
+    for (const agent of ['Gadovist', 'NONIONIC', 'Gd', 'YES', '1']) assert.equal(t1({ contrastBolusAgent: agent }), 't1c', agent);
+    assert.equal(t1({ contrastBolusAgent: 'NONE', contrastBolusRoute: 'IV' }), 't1c');
   });
   it('finds regions using aliases and Turkish dotted or dotless i', () => {
     // Synthetic regions: the knowledge base's own are kept outside the repository (src/domain/clinical.ts).

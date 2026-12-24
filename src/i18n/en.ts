@@ -2080,7 +2080,6 @@ export const en = {
   'clinical.basis.notUsed': 'Sequence is not used for this signal comparison',
   'clinical.basis.acquisitionContrast': 'MR acquisition-contrast metadata',
   'clinical.basis.unknown': 'Sequence unknown — choose manually',
-  'clinical.basis.assumedGre': 'Assumed postcontrast from 3D GRE parameters — verify',
   'clinical.basis.phaseUnknown': '{basis}; contrast phase not identified — verify precontrast',
   'clinical.basis.combined': '{kind}; {contrast}',
   'clinical.basis.assumedRepeat': 'Assumed postcontrast from repeated T1 timing — verify',

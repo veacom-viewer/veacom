@@ -126,6 +126,13 @@ describe('the rules arrangements replace keep their behaviour', () => {
     assert.equal(match(BUILTIN_ARRANGEMENTS, 'pick', { series: all, picked: [dwi], panes: 3 }), null);
     assert.equal(match(BUILTIN_ARRANGEMENTS, 'pick', { series: [dwi, otherStudy], picked: [dwi], panes: 2 }), null);
     assert.equal(match(BUILTIN_ARRANGEMENTS, 'pick', { series: all, picked: [ct], panes: 2 }), null);
+    // The b = 0 part of a diffusion series is diffusion too, told by the part above zero it shares its series with:
+    // it takes the ADC beside it, and the ADC takes the part with the higher b-value.
+    const parts = [0, 1000].map(b => mr(`part-b${b}`, 'dwi', { uid: 'parts', description: 'Site code 7', imageType: 'ORIGINAL\\PRIMARY\\OTHER', repetitionTime: 5000, echoTime: 90, diffusionBValue: b }));
+    assert.equal(match(BUILTIN_ARRANGEMENTS, 'pick', { series: [...parts, adc], picked: [parts[0]], panes: 2 })!.roles.adc.id, 'adc');
+    assert.equal(match(BUILTIN_ARRANGEMENTS, 'pick', { series: [...parts, adc], picked: [adc], panes: 2 })!.roles.dwi.id, 'part-b1000');
+    assert.equal(match(BUILTIN_ARRANGEMENTS, 'pick', { series: [parts[0], adc], picked: [parts[0]], panes: 2 }), null, 'alone it is not known to be diffusion');
+    assert.equal(findRole({ sequence: 'dwi' }, [parts[0], adc, parts[1]], adc)?.id, 'part-b0', 'the first of the diffusion parts listed, where no rank is asked for');
   });
   it('several series picked together: 2 → 1×2, 3 → 1×3, 4 → 2×2, 5–6 → 2×3, at most six, the first picked first', () => {
     const items = Array.from({ length: 7 }, (_, index) => series({ id: `s${index}` }));
