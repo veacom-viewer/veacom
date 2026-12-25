@@ -286,8 +286,31 @@ jobs:
           if (!(Test-Path "$env:RUNNER_TEMP\open-with-second")) { node tools/fixtures/make-nm-study.mjs "$env:RUNNER_TEMP\open-with-second" }
           node tools/check-open-with.cjs --study "$env:RUNNER_TEMP\open-with-first" --second "$env:RUNNER_TEMP\open-with-second" --output "$env:EVIDENCE\installed\open-with" --app "$env:INSTALLED_APP"
       - name: Silent uninstall
+        id: uninstalled
         if: ${{ !cancelled() && steps.installed.outcome == 'success' }}
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\check-windows-package.ps1 -Action Uninstall -Output "$env:EVIDENCE\installed"
+      # The installer and the uninstaller once more, over a VEAcom that runs: from the install folder, where they ask
+      # before they end it, and from another folder, where they leave it alone.
+      - name: Install and uninstall over a running VEAcom
+        id: running
+        if: ${{ !cancelled() && steps.uninstalled.outcome == 'success' }}
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\check-windows-package.ps1 -Action Running -Output "$env:EVIDENCE\installed-running"
+      # An update as a user of an older release gets it. The release named here is the last whose uninstaller looks
+      # for a running VEAcom through PowerShell: the installer still runs that uninstaller, and the package check
+      # allows PowerShell under it and nowhere else.
+      - name: Update over an older release while it runs
+        if: ${{ !cancelled() && steps.running.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OLDER_RELEASE: v0.1.0-beta.5
+          OLDER_INSTALLER: VEAcom-Electron-0.1.0-beta.5-win-x64-Installer.exe
+          OLDER_SHA256: dad506c698b0e6d019bacac680ae8e2703cf9dbc0493e3343faa66211a5430e9
+        run: |
+          gh release download $env:OLDER_RELEASE --repo $env:GITHUB_REPOSITORY --pattern $env:OLDER_INSTALLER --dir "$env:RUNNER_TEMP\older-release"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $older = Join-Path "$env:RUNNER_TEMP\older-release" $env:OLDER_INSTALLER
+          if ((Get-FileHash -LiteralPath $older -Algorithm SHA256).Hash -ne $env:OLDER_SHA256) { throw "$env:OLDER_INSTALLER is not the released file." }
+          powershell -NoProfile -ExecutionPolicy Bypass -File tools\check-windows-package.ps1 -Action Update -Previous $older -Output "$env:EVIDENCE\installed-update"
 
       - name: Keep the tested installer
         if: ${{ success() && env.BUILDER_CONFIG == 'electron-builder.release.cjs' && steps.crash_delivery.outcome == 'success' }}

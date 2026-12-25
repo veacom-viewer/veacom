@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
 import assert from 'node:assert/strict';
 import { it } from 'node:test';
 
+const require = createRequire(import.meta.url);
 const read = (file: string) => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
 const json = (file: string) => JSON.parse(read(file));
 const policy = (file: string) => read(file).split('\n')
@@ -17,4 +20,32 @@ it('keeps electron-builder in its own install, with the pnpm and supply-chain po
   // packaging/ is a workspace of its own and inherits none of the root's settings.
   assert.equal(policy('pnpm-workspace.yaml').length, 5);
   assert.deepEqual(policy('packaging/pnpm-workspace.yaml'), policy('pnpm-workspace.yaml'));
+});
+
+// The NSIS script the release gives electron-builder, with the scripts it includes from its own folder: each file's
+// instructions, without its comments. Any other include must be NSIS's own LogicLib, so that no script is left unread.
+const installerScripts = (file: string, found = new Map<string, string>()) => {
+  if (found.has(file)) return found;
+  const code = read(file).split(/\r?\n/).map(line => line.replace(/(^|\s);.*$/, '')).join('\n');
+  found.set(file, code);
+  for (const [, included] of code.matchAll(/^\s*!include\s+(.*\S)\s*$/gm)) {
+    const own = /^"\$\{__FILEDIR__\}\\([^"]+)"$/.exec(included);
+    if (own) installerScripts(path.posix.join(path.posix.dirname(file), own[1]), found);
+    else assert.equal(included, 'LogicLib.nsh', `${file} includes a script this test does not read`);
+  }
+  return found;
+};
+
+// electron-builder's own check for a running app starts PowerShell, or cmd with tasklist, findstr and taskkill, at
+// every install and uninstall. It uses the included script's customCheckAppRunning in its place when there is one.
+// tools/check-windows-package.ps1 records what the built installer and uninstaller start.
+it('has the Windows installer find a running VEAcom itself, without starting a program', () => {
+  const scripts = installerScripts(require('../electron-builder.release.cjs').nsis.include);
+  assert.equal([...scripts.values()].join('\n').match(/^\s*!macro\s+customCheckAppRunning\s*$/gim)?.length, 1);
+  for (const [file, code] of scripts) {
+    assert.doesNotMatch(code, /\b(?:nsExec|ExecDos|ExecCmd)::|CreateProcess|ShellExecute|WinExec|StdUtils\.Exec|^\s*(?:Exec|ExecWait|ExecShell|ExecShellWait)\b/im, `${file} starts a program`);
+    assert.doesNotMatch(code, /powershell|\bcmd\b|tasklist|taskkill|findstr/i, `${file} names a program the installer must not start`);
+    // electron-builder's own macros for a running app are the ones that start those programs.
+    assert.doesNotMatch(code, /\b(?:_?CHECK_APP_RUNNING|FIND_PROCESS|KILL_PROCESS)\b/, `${file} uses electron-builder's check for a running app`);
+  }
 });
