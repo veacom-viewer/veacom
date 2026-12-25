@@ -297,12 +297,30 @@ async function main() {
     assert(bone > 0.1, `The 3D view shows bone on ${(bone * 100).toFixed(1)} % of its pixels.`);
     check('3D surgical view opens', { boneShare: bone });
     const center = [volumeCanvas.x + volumeCanvas.width / 2, volumeCanvas.y + volumeCanvas.height / 2];
-    await budget.task('3d-pick', async () => { await page.getByTestId('volume-mode-pick').click(); await page.mouse.click(...center); },
-      { until: () => page.getByTestId('volume-linked-marker').waitFor({ state: 'visible' }) });
-    const marker = await page.getByTestId('volume-linked-marker').boundingBox();
-    assert(marker.x >= volumeCanvas.x && marker.x < volumeCanvas.x + volumeCanvas.width);
-    assert(marker.y >= volumeCanvas.y && marker.y < volumeCanvas.y + volumeCanvas.height);
-    check('3D linked point is visible');
+    // The point is linked both ways: a still click on the surface marks it and brings its slices up in the panes beside,
+    // and a point marked in a pane shows in 3D. A drag only turns the view.
+    const linkedPoint = () => page.evaluate(() => { const { crosshair, panes } = window.__VEACOM_TEST__.state(); return { crosshair, slices: panes.map(pane => pane.slice) }; });
+    const markerStands = (near, [x, y]) => page.waitForFunction(({ near, x, y }) => {
+      const box = document.querySelector('[data-testid="volume-linked-marker"]')?.getBoundingClientRect();
+      return box && Math.hypot(box.x + box.width / 2 - x, box.y + box.height / 2 - y) < 8 === near;
+    }, { near, x, y });
+    const unmarked = await linkedPoint();
+    await page.mouse.move(...center); await page.mouse.down(); await page.mouse.move(center[0] + 40, center[1], { steps: 4 }); await page.mouse.up();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.deepEqual(await linkedPoint(), unmarked, 'Turning the view marks no point.');
+    await budget.task('3d-pick', () => page.mouse.click(...center), { until: () => markerStands(true, center) });
+    assert.notDeepEqual((await linkedPoint()).slices, unmarked.slices, 'The panes go to the slices of a point marked in 3D.');
+    const beside = [center[0] - 30, center[1] + 30];
+    await page.getByTestId('volume-mode-pick').click();
+    await page.mouse.click(...beside);
+    await markerStands(true, beside);
+    await page.evaluate(() => window.__VEACOM_TEST__.setTool('crosshair'));
+    await page.waitForFunction(() => window.__VEACOM_TEST__.usage().some(event => event.attributes['veacom.tool'] === 'crosshair'));
+    // Clear of the pane's plane lines, which a press would take hold of.
+    const ctPane = await page.locator('canvas[data-renderer]').first().boundingBox();
+    await page.mouse.click(ctPane.x + ctPane.width * 0.65, ctPane.y + ctPane.height * 0.62);
+    await markerStands(false, beside);
+    check('A point marked in 3D or in a pane shows in both');
     await budget.task('burr', async () => {
       await page.getByTestId('volume-mode-burr').click();
       await page.getByTestId('volume-burr-diameter').selectOption('8');

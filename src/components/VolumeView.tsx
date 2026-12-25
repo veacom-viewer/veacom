@@ -768,23 +768,24 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         return { origin: origin.toArray(), direction: direction.toArray() };
       }
 
-      function touchSurface(event: PointerEvent, carve: boolean) {
-        if (exportRef.current && carve) return;
+      /** Marks or carves the surface under the pointer. True when there is one. */
+      function touchSurface(event: PointerEvent, carve: boolean): boolean {
+        if (exportRef.current && carve) return false;
         const ray = pointerRay(event);
         const hit = pickSurface(volume, ray.origin, ray.direction, session.threshold, session.crop, mask);
-        if (!hit) { setDepth(null); return; }
+        if (!hit) { setDepth(null); return false; }
         const original = pickSurface(volume, ray.origin, ray.direction, session.threshold, session.crop, mask, 2);
         setDepth(original ? Math.max(0, hit.distance - original.distance) : null);
-        if (!carve) { pickPoint(hit.point); return; }
+        if (!carve) { pickPoint(hit.point); return true; }
         const brushRadius = Math.max(session.diameter, minimumDiameter) / 2;
         if (strokeDepth === null) strokeDepth = hit.distance;
-        if (hit.distance > strokeDepth + brushRadius) return;
+        if (hit.distance > strokeDepth + brushRadius) return true;
         const reach = Math.min(hit.distance, strokeDepth) + brushRadius * 0.5;
         const centerPoint = ray.origin.map((n, axis) => n + ray.direction[axis] * reach) as Vec3;
         const changed = carveSphere(volume, mask, centerPoint, brushRadius, session.crop);
         if (changed.length) {
           if (strokeBytes + changed.byteLength > 32 * 1024 * 1024) {
-            restoreCarve(mask, changed); setStatus(t('view3d.strokeLimit')); return;
+            restoreCarve(mask, changed); setStatus(t('view3d.strokeLimit')); return true;
           }
           stroke?.push(changed); strokeBytes += changed.byteLength; removed += changed.length;
           uploadMask([changed]); setRemovedCount(removed);
@@ -793,6 +794,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         }
         pickPoint(centerPoint);
         requestRender(true);
+        return true;
       }
 
       let pointer: { id: number; x: number; y: number; button: number; burrX: number; burrY: number } | null = null;
@@ -836,9 +838,11 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       const pointerUp = (event: PointerEvent) => {
         if (pointer?.id !== event.pointerId) return;
         if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+        // While the view turns with the pointer, a still left click marks the point, as one in a pane does.
+        const marked = event.type === 'pointerup' && gesture?.id === 'view3d-rotate' && !gesture.moved && pointer.button === 0 && touchSurface(event, false);
         pointer = null; finishStroke(); requestRender(false);
         // Without movement a rotation or pan is just a click; a pick or a burr touch is the action itself.
-        if (gesture) gesture.handle.end(gesture.moved ? {} : { input: event.pointerType === 'touch' ? 'touch' : 'mouse', ...(gesture.id === 'view3d-rotate' || gesture.id === 'view3d-pan' ? { id: 'view3d-click' } : {}) });
+        if (gesture) gesture.handle.end(gesture.moved ? {} : { input: event.pointerType === 'touch' ? 'touch' : 'mouse', ...(marked ? { id: 'view3d-pick' } : gesture.id === 'view3d-rotate' || gesture.id === 'view3d-pan' ? { id: 'view3d-click' } : {}) });
         gesture = null;
       };
       const wheel = (event: WheelEvent) => {
