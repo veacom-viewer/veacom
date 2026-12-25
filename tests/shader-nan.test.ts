@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 // padding went dark), so the shaders test the exponent bits instead. This can only fail on Windows, so
 // guard the source here.
 describe('shader NaN tests', () => {
-  for (const file of ['../src/imaging/sliceRenderer.ts', '../src/components/VolumeView.tsx']) {
+  for (const file of ['../src/imaging/sliceRenderer.ts', '../src/imaging/volumeRayMarch.ts']) {
     it(`${file.split('/').pop()} does not use isnan or isinf`, () => {
       const source = readFileSync(new URL(file, import.meta.url), 'utf8');
       assert.doesNotMatch(source, /\bis(?:nan|inf)\s*\(/);

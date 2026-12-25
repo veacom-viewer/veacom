@@ -11,9 +11,10 @@ import {
   pickSurface, restoreCarve, annotationToVoiKey, buildVoiMaskAsync, buildVisibleRegionMaskAsync, interpolateVoiOutline,
   type CropBounds, type VoiSelection, type VoiKey,
 } from '../imaging/volume3d';
-import { buildDisplayVolume, downsampleLabelSubbox, fullToDisplayCoord, syncDisplayMaskBox } from '../imaging/volumeBricks';
+import { buildDisplayVolume, coarseGrid, downsampleLabelSubbox, fullToDisplayCoord, syncDisplayMaskBox } from '../imaging/volumeBricks';
+import { MAX_SEGMENT_COLORS, rayMarchFragment, rayMarchVertex } from '../imaging/volumeRayMarch';
 import { residencyManager } from '../domain/residencyManager';
-import { X } from './icons';
+import { LoaderCircle, X } from './icons';
 import { errorMessage, LocalizedError } from '../i18n';
 import { useTranslation } from '../i18n/react';
 import { focusOnMount } from '../ui/navigation';
@@ -40,6 +41,8 @@ interface SurgerySession {
   undo: () => void;
   restore: () => void;
   requestRender: (interactive?: boolean) => void;
+  /** Puts the linked point's marker in its place over the picture already drawn. */
+  showPoint: () => void;
   resetCamera: (position?: 'front' | 'side' | 'top') => void;
   applySelection: (mask: Uint8Array | null, crop: CropBounds) => void;
   showSegmentations: (texture: SegmentationTexture | null) => void;
@@ -59,7 +62,10 @@ interface EarLabel { key: string; x: number; y: number }
  * reason, or drawn (and shown or hidden). */
 type InnerEarState = { phase: 'idle' } | { phase: 'running'; stage: InnerEarStage; ears?: Ears } | { phase: 'choosing'; ears: Ears }
   | { phase: 'failed'; message: string; searched: boolean; ears?: Ears } | { phase: 'ready'; result: InnerEarResult; shown: boolean; ears?: Ears };
-const MAX_SEGMENT_COLORS = 64;
+/** Shares of the canvas' resolution a moving view is drawn at: the first that keeps up with the hand. At rest it is whole. */
+const MOVING_SCALES = [1, 0.7, 0.5, 0.35];
+/** The longest a moving view's frame may take, in milliseconds, before the next is drawn at a lower share. */
+const MOVING_FRAME_MS = 40;
 /** The 3D view's background, as the ray march writes it. */
 const BACKGROUND_RGB = [0.025, 0.035, 0.045] as const;
 /** How much of the bone shows behind the inner ear while its switch is on: dimmed, so the meshes in front read. */
@@ -69,251 +75,14 @@ const LABEL_CHARACTERS: Partial<Record<string, number>> = { roundWindow: 22, A: 
 /** Failures after the model ran: the cochlea may lie outside the cube it searched. */
 const SEARCH_FAILURES = new Set<string>(['innerEar.noOutline', 'innerEar.noCochlea', 'innerEar.noValues']);
 
-const vertexShader = /* glsl */ `
-  out vec2 vNdc;
-  void main() {
-    vNdc = position.xy;
-    gl_Position = vec4(position.xy, 0.0, 1.0);
-  }
-`;
-
-const fragmentShader = /* glsl */ `
-  precision highp sampler3D;
-  precision highp isampler3D;
-  precision highp usampler3D;
-  uniform sampler3D uVolume;
-  uniform sampler3D uMask;
-  uniform sampler3D uCoarseMax;
-  uniform vec3 uDimensions;
-  uniform vec3 uCoarseDimensions;
-  uniform vec3 uCropMin;
-  uniform vec3 uCropMax;
-  uniform mat4 uInverseViewProjection;
-  uniform mat4 uWorldToIndex;
-  uniform vec3 uCameraPosition;
-  uniform float uThreshold;
-  uniform float uRamp;
-  uniform float uStep;
-  uniform float uIndexStep;
-  uniform bool uLinear;
-  uniform bool uHasPadding;
-  uniform sampler3D uLabels;
-  uniform bool uHasLabels;
-  uniform vec3 uLabelMin;
-  uniform vec3 uLabelSize;
-  uniform vec3 uLabelColors[${MAX_SEGMENT_COLORS}];
-  in vec2 vNdc;
-  out vec4 outColor;
-
-  int labelAt(ivec3 q) {
-    ivec3 r = q - ivec3(uLabelMin);
-    if (any(lessThan(r, ivec3(0))) || any(greaterThanEqual(r, ivec3(uLabelSize)))) return 0;
-    return int(texelFetch(uLabels, r, 0).r * 255.0 + 0.5);
-  }
-  float occupied(ivec3 q) { return labelAt(q) > 0 ? 1.0 : 0.0; }
-
-  float scalarAt(ivec3 p) {
-    ivec3 q=clamp(p, ivec3(0), ivec3(uDimensions) - 1);
-    if (uHasPadding && texelFetch(uMask,q,0).r>2.5/255.0) return uintBitsToFloat(0x7fc00000u);
-    return float(texelFetch(uVolume,q,0).r);
-  }
-  // Exponent bits, not GLSL's isnan or isinf: ANGLE's Direct3D shader compiler on Windows may optimise those away.
-  bool finiteValue(float value) { return (floatBitsToUint(value) & 0x7f800000u) != 0x7f800000u; }
-  bool emptyAt(vec3 p) {
-    if (texture(uMask, (p + 0.5) / uDimensions).r > 0.0) return true;
-    return uHasPadding && !finiteValue(scalarAt(ivec3(floor(p + 0.5))));
-  }
-  float valueAt(vec3 p, out bool valid) {
-    vec3 uvw = (p + 0.5) / uDimensions;
-    float emptyValue = max(-3.402823e38, uThreshold - max(uRamp, 1.0));
-    valid = !emptyAt(p);
-    if (!valid) return emptyValue;
-    if (uLinear && !uHasPadding) {
-      float interpolated = float(texture(uVolume, uvw).r);
-      if (finiteValue(interpolated)) return interpolated;
-    }
-    ivec3 q = ivec3(floor(p));
-    vec3 f = fract(p);
-    if (uHasPadding) {
-      float total = 0.0, weight = 0.0;
-      for (int z = 0; z < 2; z++) for (int y = 0; y < 2; y++) for (int x = 0; x < 2; x++) {
-        float value = scalarAt(q + ivec3(x,y,z));
-        float w = (x == 0 ? 1.0-f.x : f.x) * (y == 0 ? 1.0-f.y : f.y) * (z == 0 ? 1.0-f.z : f.z);
-        if (finiteValue(value) && w > 0.0) { total += value * w; weight += w; }
-      }
-      return weight > 0.0 && finiteValue(total) ? total / weight : emptyValue;
-    }
-    float a = mix(scalarAt(q), scalarAt(q + ivec3(1,0,0)), f.x);
-    float b = mix(scalarAt(q + ivec3(0,1,0)), scalarAt(q + ivec3(1,1,0)), f.x);
-    float c = mix(scalarAt(q + ivec3(0,0,1)), scalarAt(q + ivec3(1,0,1)), f.x);
-    float d = mix(scalarAt(q + ivec3(0,1,1)), scalarAt(q + ivec3(1,1,1)), f.x);
-    return mix(mix(a,b,f.y), mix(c,d,f.y), f.z);
-  }
-  float valueAt(vec3 p) { bool valid; return valueAt(p, valid); }
-  bool intersectBox(vec3 origin, vec3 direction, out float entry, out float exitAt) {
-    entry = 0.0;
-    exitAt = 1e20;
-    for (int axis = 0; axis < 3; axis++) {
-      if (abs(direction[axis]) < 1e-10) {
-        if (origin[axis] < uCropMin[axis] || origin[axis] > uCropMax[axis]) return false;
-      } else {
-        float a = (uCropMin[axis] - origin[axis]) / direction[axis];
-        float b = (uCropMax[axis] - origin[axis]) / direction[axis];
-        entry = max(entry, min(a,b));
-        exitAt = min(exitAt, max(a,b));
-      }
-    }
-    return entry <= exitAt;
-  }
-  void main() {
-    vec4 farPoint = uInverseViewProjection * vec4(vNdc, 1.0, 1.0);
-    vec3 direction = normalize(farPoint.xyz / farPoint.w - uCameraPosition);
-    vec3 originIndex = (uWorldToIndex * vec4(uCameraPosition, 1.0)).xyz;
-    vec3 directionIndex = mat3(uWorldToIndex) * direction;
-    float entry, exitAt;
-    if (!intersectBox(originIndex, directionIndex, entry, exitAt)) {
-      outColor = vec4(0.025, 0.035, 0.045, 1.0);
-      return;
-    }
-    mat3 normalMatrix = transpose(mat3(uWorldToIndex));
-    float labelEntry = 1e20;
-    if (uHasLabels) {
-      vec3 lMin = uLabelMin - 1.0, lMax = uLabelMin + uLabelSize + 1.0;
-      float le = entry, lx = exitAt;
-      bool hitLabelBox = true;
-      for (int axis = 0; axis < 3; axis++) {
-        if (abs(directionIndex[axis]) < 1e-10) {
-          if (originIndex[axis] < lMin[axis] || originIndex[axis] > lMax[axis]) hitLabelBox = false;
-        } else {
-          float a = (lMin[axis] - originIndex[axis]) / directionIndex[axis];
-          float b = (lMax[axis] - originIndex[axis]) / directionIndex[axis];
-          le = max(le, min(a, b));
-          lx = min(lx, max(a, b));
-        }
-      }
-      if (hitLabelBox && le <= lx) labelEntry = le;
-    }
-    float fastestAxis = max(max(abs(directionIndex.x), abs(directionIndex.y)), abs(directionIndex.z));
-    float stepSize = max(min(uStep, uIndexStep / fastestAxis), (exitAt - entry) / 2047.0);
-    float thresholdFloor = uThreshold - 10.0;
-    vec4 accumulated = vec4(0.0);
-    for (int i = 0; i < 2048; i++) {
-      float at = entry + (float(i) + 0.5) * stepSize;
-      if (at > exitAt || accumulated.a > 0.985) break;
-      vec3 p = originIndex + at * directionIndex;
-      bool nearLabels = uHasLabels && !any(lessThan(p, uLabelMin - 1.0)) && !any(greaterThan(p, uLabelMin + uLabelSize + 1.0));
-      if (!nearLabels) {
-        ivec3 cell = clamp(ivec3(floor(p * 0.125)), ivec3(0), ivec3(uCoarseDimensions) - 1);
-        if (texelFetch(uCoarseMax, cell, 0).r <= thresholdFloor) {
-          vec3 blockMin = vec3(cell) * 8.0, blockMax = blockMin + 8.0;
-          float tExit = exitAt;
-          if (abs(directionIndex.x) > 1e-8) tExit = min(tExit, ((directionIndex.x > 0.0 ? blockMax.x : blockMin.x) - originIndex.x) / directionIndex.x);
-          if (abs(directionIndex.y) > 1e-8) tExit = min(tExit, ((directionIndex.y > 0.0 ? blockMax.y : blockMin.y) - originIndex.y) / directionIndex.y);
-          if (abs(directionIndex.z) > 1e-8) tExit = min(tExit, ((directionIndex.z > 0.0 ? blockMax.z : blockMin.z) - originIndex.z) / directionIndex.z);
-          if (labelEntry > at) tExit = min(tExit, labelEntry);
-          int nextI = int(ceil((tExit - entry) / stepSize - 0.5)) - 1;
-          if (nextI > i) i = nextI;
-          continue;
-        }
-      }
-      if (nearLabels) {
-        // A shown segmentation is drawn opaque in its colour where the ray first enters it.
-        ivec3 q = ivec3(floor(p + 0.5));
-        int label = labelAt(q);
-        if (label > 0) {
-          vec3 inward = vec3(occupied(q - ivec3(1,0,0)) - occupied(q + ivec3(1,0,0)),
-            occupied(q - ivec3(0,1,0)) - occupied(q + ivec3(0,1,0)), occupied(q - ivec3(0,0,1)) - occupied(q + ivec3(0,0,1)));
-          vec3 worldNormal = normalMatrix * inward;
-          vec3 normal = length(worldNormal) > 0.0001 ? normalize(worldNormal) : -direction;
-          vec3 color = uLabelColors[min(label, ${MAX_SEGMENT_COLORS - 1})] * (0.35 + 0.65 * abs(dot(normal, direction)));
-          accumulated.rgb += (1.0 - accumulated.a) * color;
-          accumulated.a = 1.0;
-          break;
-        }
-      }
-      bool valid;
-      float value = valueAt(p, valid);
-      if (!valid || !finiteValue(value)) continue;
-      float density = smoothstep(thresholdFloor, uThreshold + uRamp, value);
-      if (density > 0.001) {
-        float alpha = 1.0 - exp(-density * stepSize * 0.8);
-        vec3 gradient = vec3(
-          valueAt(p + vec3(1,0,0)) - valueAt(p - vec3(1,0,0)),
-          valueAt(p + vec3(0,1,0)) - valueAt(p - vec3(0,1,0)),
-          valueAt(p + vec3(0,0,1)) - valueAt(p - vec3(0,0,1))
-        );
-        vec3 worldGradient = normalMatrix * gradient;
-        bool finiteGradient = finiteValue(worldGradient.x) && finiteValue(worldGradient.y) && finiteValue(worldGradient.z);
-        vec3 normal = finiteGradient && length(worldGradient) > 0.0001 ? normalize(worldGradient) : -direction;
-        float light = 0.23 + 0.77 * abs(dot(normal, direction));
-        float level = clamp((value - uThreshold) / max(3.0 * uRamp, 1.0), 0.0, 1.0);
-        vec3 color = mix(vec3(0.66,0.50,0.35), vec3(0.98,0.95,0.85), level) * light;
-        accumulated.rgb += (1.0 - accumulated.a) * color * alpha;
-        accumulated.a += (1.0 - accumulated.a) * alpha;
-      }
-    }
-    outColor = vec4(accumulated.rgb + (1.0 - accumulated.a) * vec3(0.025,0.035,0.045), 1.0);
-  }
-`;
-
-const COARSE_BLOCK = 8;
-/** Conservative 8x8x8 block maximums dilated by one neighbor block so empty-space skipping never misses
- * any trilinear sample above threshold. */
-function buildCoarseMax(data: Volume['data'], mask: Uint8Array, dims: Vec3): { data: Float32Array; dims: Vec3 } {
-  const [nx, ny, nz] = dims;
-  const cx = Math.ceil(nx / COARSE_BLOCK), cy = Math.ceil(ny / COARSE_BLOCK), cz = Math.ceil(nz / COARSE_BLOCK);
-  const floor = -3.402823e38;
-  const raw = new Float32Array(cx * cy * cz).fill(floor);
-  let i = 0;
-  for (let z = 0; z < nz; z++) {
-    const bz = (z >> 3) * cy * cx;
-    for (let y = 0; y < ny; y++) {
-      const by = bz + (y >> 3) * cx;
-      for (let x = 0; x < nx; x++, i++) {
-        if (mask[i] === 3) continue;
-        const v = data[i];
-        if (Number.isFinite(v)) {
-          const at = by + (x >> 3);
-          if (v > raw[at]) raw[at] = v;
-        }
-      }
-    }
-  }
-  // Dilate by 1 block in each axis so trilinear interpolation near block borders stays bounded.
-  const dilated = new Float32Array(cx * cy * cz);
-  const cPlane = cx * cy;
-  for (let z = 0; z < cz; z++) {
-    const z0 = Math.max(0, z - 1), z1 = Math.min(cz - 1, z + 1);
-    for (let y = 0; y < cy; y++) {
-      const y0 = Math.max(0, y - 1), y1 = Math.min(cy - 1, y + 1);
-      for (let x = 0; x < cx; x++) {
-        const x0 = Math.max(0, x - 1), x1 = Math.min(cx - 1, x + 1);
-        let best = floor;
-        for (let zz = z0; zz <= z1; zz++) {
-          for (let yy = y0; yy <= y1; yy++) {
-            const base = zz * cPlane + yy * cx;
-            for (let xx = x0; xx <= x1; xx++) {
-              const v = raw[base + xx];
-              if (v > best) best = v;
-            }
-          }
-        }
-        dilated[z * cPlane + y * cx + x] = best;
-      }
-    }
-  }
-  return { data: dilated, dims: [cx, cy, cz] };
-}
-
-
-function scalarRange(volume: Volume, mask: Uint8Array): [number, number, boolean] {
-  let min = Infinity, max = -Infinity, hasPadding = false;
+/** The lowest and highest value of a volume, apart from its padding. */
+function scalarRange(volume: Volume, mask: Uint8Array): [number, number] | null {
+  let min = Infinity, max = -Infinity;
   for (let i = 0; i < volume.data.length; i++) {
     const value = volume.data[i];
     if (Number.isFinite(value) && mask[i] !== 3) { min = Math.min(min, value); max = Math.max(max, value); }
-    else hasPadding = true;
   }
-  return Number.isFinite(min) ? [min, Math.max(min + 1, max), hasPadding] : [0, 1, hasPadding];
+  return min <= max ? [min, max] : null;
 }
 
 function affineFor(volume: Volume, center: THREE.Vector3) {
@@ -523,7 +292,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
     let scalarTexture: THREE.Data3DTexture | null = null;
     let maskTexture: THREE.Data3DTexture | null = null;
     let maskUploadSource: THREE.Data3DTexture | null = null;
-    let material: THREE.ShaderMaterial | null = null;
+    const noMask = new THREE.Data3DTexture(new Uint8Array(1), 1, 1, 1);
+    const materials: THREE.ShaderMaterial[] = [];
     let geometry: THREE.PlaneGeometry | null = null;
     let labelTexture: THREE.Data3DTexture | null = null;
     let coarseTexture: THREE.Data3DTexture | null = null;
@@ -555,18 +325,19 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       if (!Number.isInteger(maxTexture) || maxTexture < 2) throw new Error(t('view3d.gpuLimit', { limit: maxTexture }));
       const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
       const reportedRenderer = String(debugInfo ? gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
-      setRendererName(reportedRenderer);
-      canvas.dataset.renderer = reportedRenderer;
       canvas.dataset.renderBackend = 'webgl2-volume-raymarch';
       renderer.debug.onShaderError = (context, program, vertex, fragment) => {
         const message = context.getProgramInfoLog(program) || context.getShaderInfoLog(fragment) || context.getShaderInfoLog(vertex) || t('view3d.unknownShaderError');
         setError(t('view3d.shaderError', { message }));
       };
-      const mask = createPaddingMask(volume);
+      const mask = createPaddingMask(volume), hasPadding = mask.includes(3);
       const isDouble = volume.data instanceof Float64Array;
       const isFloat = volume.data instanceof Float32Array || isDouble;
       const isSigned = volume.data instanceof Int16Array;
       const linear = isFloat && !!gl.getExtension('OES_texture_float_linear');
+      // The GPU filters whole numbers only as fractions of their type's largest, which for 16 bits takes an extension.
+      const largest = isFloat ? 1 : isSigned ? 32767 : volume.data instanceof Uint16Array ? 65535 : 255;
+      const fractions = largest === 255 || (largest > 1 && !!gl.getExtension('EXT_texture_norm16'));
       if (isDouble) {
         for (let i = 0; i < volume.data.length; i++) {
           const value = volume.data[i];
@@ -575,7 +346,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       }
       const display = buildDisplayVolume(volume, mask, maxTexture);
       const displayDims = display.dimensions;
-      const coarse = buildCoarseMax(display.data, display.mask, displayDims);
+      const coarse = coarseGrid(display.data, display.mask, displayDims, hasPadding);
       const [kx, ky, kz]: Vec3 = [
         displayDims[0] / dimensions[0],
         displayDims[1] / dimensions[1],
@@ -595,28 +366,36 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       canvas.dataset.displayLevel = display.stride.join('x');
       setDisplayLevel(display.downsampled ? display.stride.join('×') : null);
       scalarTexture = new THREE.Data3DTexture(display.data, ...displayDims);
-      scalarTexture.format = isFloat ? THREE.RedFormat : THREE.RedIntegerFormat;
+      scalarTexture.format = isFloat || fractions ? THREE.RedFormat : THREE.RedIntegerFormat;
       scalarTexture.type = isFloat ? THREE.FloatType : isSigned ? THREE.ShortType : volume.data instanceof Uint16Array ? THREE.UnsignedShortType : THREE.UnsignedByteType;
-      scalarTexture.internalFormat = isFloat ? 'R32F' : isSigned ? 'R16I' : volume.data instanceof Uint16Array ? 'R16UI' : 'R8UI';
-      scalarTexture.minFilter = linear ? THREE.LinearFilter : THREE.NearestFilter;
+      scalarTexture.internalFormat = isFloat ? 'R32F' : fractions ? null : isSigned ? 'R16I' : 'R16UI';
+      scalarTexture.normalized = fractions && largest > 255;
+      scalarTexture.minFilter = linear || fractions ? THREE.LinearFilter : THREE.NearestFilter;
       scalarTexture.magFilter = scalarTexture.minFilter;
       scalarTexture.unpackAlignment = 1;
       scalarTexture.needsUpdate = true;
-      coarseTexture = new THREE.Data3DTexture(coarse.data, ...coarse.dims);
-      coarseTexture.format = THREE.RedFormat;
+      coarseTexture = new THREE.Data3DTexture(coarse.data, ...coarse.dimensions);
+      coarseTexture.format = THREE.RGFormat;
       coarseTexture.type = THREE.FloatType;
-      coarseTexture.internalFormat = 'R32F';
+      coarseTexture.internalFormat = 'RG32F';
       coarseTexture.minFilter = THREE.NearestFilter;
       coarseTexture.magFilter = THREE.NearestFilter;
       coarseTexture.unpackAlignment = 1;
       coarseTexture.needsUpdate = true;
-      maskTexture = new THREE.Data3DTexture(display.mask, ...displayDims);
-      maskTexture.format = THREE.RedFormat;
-      maskTexture.type = THREE.UnsignedByteType;
-      maskTexture.minFilter = THREE.NearestFilter;
-      maskTexture.magFilter = THREE.NearestFilter;
-      maskTexture.unpackAlignment = 1;
-      maskTexture.needsUpdate = true;
+      noMask.format = THREE.RedFormat; noMask.unpackAlignment = 1; noMask.needsUpdate = true;
+      /** Sends the whole mask to the GPU. Until a voxel is masked nothing reads it, and it stays off the GPU. */
+      function sendMask() {
+        if (!maskTexture) {
+          maskTexture = new THREE.Data3DTexture(display.mask, ...displayDims);
+          maskTexture.format = THREE.RedFormat;
+          maskTexture.type = THREE.UnsignedByteType;
+          maskTexture.minFilter = THREE.NearestFilter;
+          maskTexture.magFilter = THREE.NearestFilter;
+          maskTexture.unpackAlignment = 1;
+          uniforms.uMask.value = maskTexture;
+        }
+        maskTexture.needsUpdate = true;
+      }
       // An unbound source lets Three upload a box from the existing display mask,
       // without copying the mask or sending the full volume after every touch.
       maskUploadSource = new THREE.Data3DTexture(display.mask, ...displayDims);
@@ -643,21 +422,24 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       let distance = radius * 3.2, azimuth = 0, elevation = 0;
       const target = new THREE.Vector3();
       const scene = new THREE.Scene();
-      const [scalarMin, scalarMax, hasPadding] = scalarRange(volume, mask);
+      const found = (display.data === volume.data ? coarse.range : scalarRange(volume, mask)) ?? [0, 1];
+      const scalarMin = found[0], scalarMax = Math.max(found[0] + 1, found[1]);
       setRange(volume.series.modality === 'CT' ? [Math.min(-1000, scalarMin), Math.max(1000, Math.min(3000, scalarMax))] : [scalarMin, scalarMax]);
       const initialThreshold = volume.series.modality === 'CT' ? Math.min(scalarMax, 300) : scalarMin + (scalarMax - scalarMin) * 0.3;
       setThreshold(initialThreshold);
       const displaySpacing = Math.min(volume.series.spacing[0] / kx, volume.series.spacing[1] / ky, volume.series.spacing[2] / kz);
       const uniforms = {
-        uVolume: { value: scalarTexture }, uMask: { value: maskTexture }, uCoarseMax: { value: coarseTexture },
+        uVolume: { value: scalarTexture }, uMask: { value: noMask }, uCoarse: { value: coarseTexture },
         uDimensions: { value: new THREE.Vector3(...displayDims) },
-        uCoarseDimensions: { value: new THREE.Vector3(...coarse.dims) },
+        uCoarseDimensions: { value: new THREE.Vector3(...coarse.dimensions) },
         uCropMin: { value: new THREE.Vector3() }, uCropMax: { value: new THREE.Vector3() },
+        // Where a sample can meet a carved or left-out voxel: nowhere to begin with.
+        uCarvedMin: { value: new THREE.Vector3(1e9, 1e9, 1e9) }, uCarvedMax: { value: new THREE.Vector3(-1e9, -1e9, -1e9) },
         uInverseViewProjection: { value: new THREE.Matrix4() },
         uWorldToIndex: { value: worldToIndex },
         uCameraPosition: { value: new THREE.Vector3() },
         uThreshold: { value: initialThreshold }, uRamp: { value: 150 },
-        uStep: { value: displaySpacing }, uIndexStep: { value: 1 }, uLinear: { value: linear }, uHasPadding: { value: hasPadding },
+        uStep: { value: displaySpacing }, uIndexStep: { value: 1 },
         uLabels: { value: null as THREE.Data3DTexture | null }, uHasLabels: { value: false },
         uLabelMin: { value: new THREE.Vector3() }, uLabelSize: { value: new THREE.Vector3(1, 1, 1) },
         uLabelColors: { value: Array.from({ length: MAX_SEGMENT_COLORS }, () => new THREE.Vector3()) },
@@ -680,11 +462,18 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         uniforms.uLabelSize.value.set(...(displayLabels?.size ?? [1, 1, 1]));
         texture?.colors.slice(0, MAX_SEGMENT_COLORS - 1).forEach((rgb, index) => uniforms.uLabelColors.value[index + 1].set(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255));
       }
-      const scalarSampler = isFloat ? 'sampler3D' : isSigned ? 'isampler3D' : 'usampler3D';
-      material = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms, vertexShader,
-        fragmentShader: fragmentShader.replace('uniform sampler3D uVolume;', `uniform ${scalarSampler} uVolume;`), depthTest: false, depthWrite: false });
+      if (hasPadding) sendMask();
+      const program = (filtered: boolean) => {
+        const material = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms, vertexShader: rayMarchVertex, depthTest: false, depthWrite: false,
+          fragmentShader: rayMarchFragment({ sampler: isFloat || fractions ? 'sampler3D' : isSigned ? 'isampler3D' : 'usampler3D', largest: fractions ? largest : 1, filtered }) });
+        materials.push(material);
+        return material;
+      };
+      // At rest the values between voxels are worked out exactly; while the view moves the GPU's filter finds them, several
+      // times quicker. Decimal values without padding are filtered at rest too.
+      const atRest = program(linear && !hasPadding), moving = (linear && hasPadding) || fractions ? program(true) : atRest;
       geometry = new THREE.PlaneGeometry(2, 2);
-      const quad = new THREE.Mesh(geometry, material);
+      const quad = new THREE.Mesh(geometry, atRest);
       quad.frustumCulled = false;
       scene.add(quad);
       // The inner ear (research): meshes in patient mm drawn after the volume with the same camera, in front of it (no depth
@@ -703,6 +492,9 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       disposeEar = () => { ear.drawing?.dispose(); ear.drawing = null; dimGeometry.dispose(); dimMaterial.dispose(); };
       const history: Stroke[] = [];
       let historyBytes = 0, removed = 0, interactive = false;
+      // The programs that are ready to draw, and the frame the GPU is drawing.
+      const compiled = new Set<THREE.ShaderMaterial>();
+      const pace = { scale: 0, sync: null as WebGLSync | null, sentAt: 0, moving: false, late: false };
       let stroke: Stroke | null = null, strokeDepth: number | null = null, strokeBytes = 0;
       const inverseViewProjection = new THREE.Matrix4();
       const worldPoint = new THREE.Vector3();
@@ -757,12 +549,31 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
 
       function render() {
         drawing.requestId = 0;
-        if (drawing.disposed || !renderer) return;
+        const material = interactive || !compiled.has(atRest) ? moving : atRest;
+        if (drawing.disposed || !renderer || !compiled.has(material)) return;
+        if (gpuBusy()) { drawing.requestId = requestAnimationFrame(render); return; }
+        quad.material = material;
         try { drawFrame(renderer); } catch (caught) { setError(errorMessage(caught)); }
+        pace.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); pace.sentAt = performance.now(); pace.moving = interactive; pace.late = false;
+        gl.flush();
+      }
+
+      /** Whether the GPU is still at the last frame. The next one waits for it: frames sent ahead of a busy GPU only come
+       * later after the hand. A moving view whose frame took too long goes on at a lower share of the resolution. */
+      function gpuBusy(): boolean {
+        if (!pace.sync) return false;
+        if (gl.getSyncParameter(pace.sync, gl.SYNC_STATUS) === gl.UNSIGNALED) { pace.late = true; return true; }
+        gl.deleteSync(pace.sync); pace.sync = null;
+        const took = performance.now() - pace.sentAt;
+        if (pace.moving && pace.late && took > MOVING_FRAME_MS) {
+          const wanted = MOVING_SCALES[pace.scale] * Math.sqrt(MOVING_FRAME_MS / took), next = MOVING_SCALES.findIndex(scale => scale <= wanted);
+          pace.scale = next < 0 ? MOVING_SCALES.length - 1 : next;
+        }
+        return false;
       }
 
       function drawFrame(renderer: THREE.WebGLRenderer) {
-        const { width, height } = host.getBoundingClientRect(), ratio = window.devicePixelRatio || 1;
+        const { width, height } = host.getBoundingClientRect(), ratio = (window.devicePixelRatio || 1) * (interactive ? MOVING_SCALES[pace.scale] : 1);
         if (width < 1 || height < 1) return;
         if (width !== renderWidth || height !== renderHeight || ratio !== renderRatio) {
           renderWidth = width; renderHeight = height; renderRatio = ratio;
@@ -802,11 +613,16 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         }
         updateMarker(width, height);
         updateEarLabels(width, height, earShown);
-        // The end of the "open 3D" task in usage timings: the first frame of the volume is on screen.
-        if (!drawing.firstFrame) { drawing.firstFrame = true; usage.milestone('view3d-ready'); }
+        if (!drawing.firstFrame) {
+          drawing.firstFrame = true; canvas.dataset.renderer = reportedRenderer; setRendererName(reportedRenderer);
+          // The end of the "open 3D" task in usage timings: the first frame of the volume is on screen.
+          usage.milestone('view3d-ready');
+        }
       }
 
       function requestRender(isInteractive = false) {
+        // Each new movement tries the next finer picture again.
+        if (isInteractive && !interactive) pace.scale = Math.max(0, pace.scale - 1);
         interactive = isInteractive;
         if (!drawing.requestId) drawing.requestId = requestAnimationFrame(render);
         clearTimeout(drawing.settledTimer);
@@ -825,6 +641,15 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         stroke = null; strokeDepth = null; strokeBytes = 0;
       }
 
+      /** Has the ray march read the mask in the box `[min, max]` of display voxels and two around it, which its samples and
+       * their shading reach. */
+      function markCarved(min: THREE.Vector3, max: THREE.Vector3) {
+        const low = uniforms.uCarvedMin.value, high = uniforms.uCarvedMax.value;
+        low.set(Math.min(low.x, min.x - 2), Math.min(low.y, min.y - 2), Math.min(low.z, min.z - 2));
+        high.set(Math.max(high.x, max.x + 2), Math.max(high.y, max.y + 2), Math.max(high.z, max.z + 2));
+      }
+      function clearCarved() { uniforms.uCarvedMin.value.setScalar(1e9); uniforms.uCarvedMax.value.setScalar(-1e9); }
+
       function uploadMask(changes: Stroke) {
         const min = new THREE.Vector3(...dimensions), max = new THREE.Vector3(-1, -1, -1);
         const row = dimensions[0], plane = row * dimensions[1];
@@ -837,12 +662,11 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         if (display.downsampled) {
           const box = syncDisplayMaskBox(mask, dimensions, display.mask, displayDims,
             [min.x, min.y, min.z], [max.x, max.y, max.z]);
-          const destMin = new THREE.Vector3(...box.min);
-          renderer!.copyTextureToTexture(maskUploadSource!, maskTexture!,
-            new THREE.Box3(destMin, new THREE.Vector3(...box.max).addScalar(1)), destMin);
-          return;
+          min.set(...box.min); max.set(...box.max);
         }
-        renderer!.copyTextureToTexture(maskUploadSource!, maskTexture!, new THREE.Box3(min, max.addScalar(1)), min);
+        markCarved(min, max);
+        if (!maskTexture) { sendMask(); return; }
+        renderer!.copyTextureToTexture(maskUploadSource!, maskTexture, new THREE.Box3(min, max.addScalar(1)), min);
       }
 
       const session: SurgerySession = {
@@ -850,6 +674,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         ramp: volume.series.modality === 'CT' ? 150 : Math.max(1, (scalarMax - scalarMin) * 0.12),
         fine: false, mode: 'orbit', diameter: 2,
         requestRender,
+        showPoint() { if (drawing.firstFrame) updateMarker(renderWidth, renderHeight); },
         undo() {
           if (exportRef.current) return;
           // Undo while the burr is held takes back the stroke so far; what the burr removes after it is a stroke of
@@ -870,7 +695,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
               [0, 0, 0], [dimensions[0] - 1, dimensions[1] - 1, dimensions[2] - 1]);
           }
           history.length = 0; historyBytes = 0; removed = 0; stroke = null; strokeDepth = null; strokeBytes = 0;
-          maskTexture!.needsUpdate = true; setUndoCount(0); setRemovedCount(0); setDepth(null); requestRender();
+          sendMask(); setUndoCount(0); setRemovedCount(0); setDepth(null); requestRender();
         },
         applySelection(selectionMask, selectedBounds) {
           for (let i = 0; i < mask.length; i++) if (mask[i] !== 3) mask[i] = selectionMask?.[i] ? 2 : 0;
@@ -880,7 +705,10 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
           }
           history.length = 0; historyBytes = 0; removed = 0; stroke = null; strokeDepth = null; strokeBytes = 0;
           session.crop = selectedBounds; setCrop(selectedBounds);
-          maskTexture!.needsUpdate = true; setUndoCount(0); setRemovedCount(0); setDepth(null); requestRender();
+          clearCarved();
+          if (selectionMask) markCarved(new THREE.Vector3(), new THREE.Vector3(...displayDims));
+          if (selectionMask || maskTexture) sendMask();
+          setUndoCount(0); setRemovedCount(0); setDepth(null); requestRender();
         },
         showSegmentations(texture) { showSegmentations(texture); requestRender(); },
         resetCamera(position = 'front') {
@@ -1039,7 +867,11 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       };
       observer = new ResizeObserver(() => requestRender());
       observer.observe(host);
-      requestRender();
+      // Some drivers take seconds over the first compile: it runs beside the page, and a program draws once it is ready.
+      for (const material of new Set([moving, atRest])) {
+        quad.material = material;
+        void renderer.compileAsync(scene, camera).then(() => { compiled.add(material); if (!drawing.disposed) requestRender(interactive); });
+      }
     }
     try { initializeScene(canvas, host); } catch (caught) { setError(errorMessage(caught)); }
     return () => {
@@ -1047,13 +879,13 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       innerEarRef.current?.abort(); innerEarRef.current = null; stopEase();
       drawing.disposed = true; sessionRef.current = null; cancelAnimationFrame(drawing.requestId); clearTimeout(drawing.settledTimer);
       observer?.disconnect(); removeEvents(); disposeEar(); unregisterResidency();
-      scalarTexture?.dispose(); coarseTexture?.dispose(); maskTexture?.dispose(); maskUploadSource?.dispose(); labelTexture?.dispose(); material?.dispose(); geometry?.dispose(); renderer?.dispose();
+      scalarTexture?.dispose(); coarseTexture?.dispose(); maskTexture?.dispose(); maskUploadSource?.dispose(); noMask.dispose(); labelTexture?.dispose(); materials.forEach(material => material.dispose()); geometry?.dispose(); renderer?.dispose();
     };
   }, [volume]);
 
   // The scene changed, so an action here is not reported as one that changed nothing (src/usage).
   useEffect(() => { usage.touch('scene'); }, [mode, threshold, diameter, fine, crop, showCrop, showSelection, removedCount, undoCount, exporting]);
-  useEffect(() => { sessionRef.current?.requestRender(); }, [crosshair]);
+  useEffect(() => { sessionRef.current?.showPoint(); }, [crosshair]);
   useEffect(() => { sessionRef.current?.showSegmentations(segmentTexture); }, [volume, segmentTexture]);
 
   function changeMode(value: InteractionMode) {
@@ -1067,7 +899,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
   function changeThreshold(value: number) {
     setThreshold(value);
     const session = sessionRef.current;
-    if (session && session.threshold !== value) { session.threshold = value; session.requestRender(); }
+    if (session && session.threshold !== value) { session.threshold = value; session.requestRender(true); }
   }
   function changeFine(value: boolean) {
     setFine(value);
@@ -1273,6 +1105,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
           {crosshair && <div>{marker.outsideCrop ? t('view3d.outsideCrop') : t('view3d.markerHint')}</div>}
         </div>
         {earLabels.map(label => <span key={label.key} className="v3d-ear-label" style={{ left: label.x, top: label.y }}>{earLabelText(label.key)}</span>)}
+        {!rendererName && !error && <div className="centered-loading" style={{ position: 'absolute', inset: 0 }}><LoaderCircle /> {t('loading.volume3d')}</div>}
         {error && <div role="alert" className="v3d-error">{error}</div>}
       </div>
       {research && innerEar.phase !== 'idle' && <aside className="anatomy-panel" data-usage-ignore aria-label={t('innerEar.panel')}>
@@ -1319,7 +1152,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         {isCropped && <span className="v3d-warning">{t('view3d.openBoundaries')}</span>}
       </div>}
       <div role="status" className="v3d-status">
-        <span data-tooltip={rendererName || undefined} tabIndex={rendererName ? 0 : undefined}>{status || (rendererName ? '' : t('view3d.initializing'))}</span>
+        <span data-tooltip={rendererName || undefined} tabIndex={rendererName ? 0 : undefined}>{status || (rendererName || error ? '' : t('view3d.initializing'))}</span>
         {displayLevel && <span data-display-level={displayLevel}>{t('view3d.displayDownsampled', { level: displayLevel })}</span>}
         {!!selectionLabel && <span>{selectionLabel}</span>}
         <span style={{ marginLeft: 'auto' }} data-testid="volume-removed" data-removed-voxels={removedCount}>{t('view3d.removed', { count: removedCount.toLocaleString() })}</span>

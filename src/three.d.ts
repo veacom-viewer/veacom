@@ -4,6 +4,7 @@
 declare module 'three' {
   export const RedFormat: number;
   export const RedIntegerFormat: number;
+  export const RGFormat: number;
   export const UnsignedByteType: number;
   export const ShortType: number;
   export const UnsignedShortType: number;
@@ -215,6 +216,7 @@ declare module 'three' {
     minFilter: number;
     magFilter: number;
     unpackAlignment: number;
+    normalized: boolean;
     set needsUpdate(value: boolean);
     dispose(): void;
   }
@@ -243,6 +245,7 @@ declare module 'three' {
     setPixelRatio(value: number): void;
     setSize(width: number, height: number, updateStyle?: boolean): void;
     render(scene: Object3D, camera: Camera): void;
+    compileAsync(scene: Object3D, camera: Camera): Promise<Object3D>;
     copyTextureToTexture(source: Texture, destination: Texture, sourceRegion?: Box3 | null, destinationPosition?: Vector3 | null): void;
     dispose(): void;
   }

@@ -278,11 +278,24 @@ async function main() {
     await budget.task('open-3d', () => page.getByTestId('tool-3d').click(), { until: async () => {
       await page.getByTestId('volume-view').waitFor();
       await page.getByTestId('volume-3d-canvas').waitFor();
-      await page.waitForFunction(() => document.querySelector('[data-testid="volume-3d-canvas"]')?.width > 10);
+      await page.waitForFunction(() => document.querySelector('[data-testid="volume-3d-canvas"]')?.dataset.renderer);
     } });
     await screenshot('after-3d.png');
-    check('3D surgical view opens');
     const volumeCanvas = await page.getByTestId('volume-3d-canvas').boundingBox();
+    // The share of the view, below its hint, that shows the phantom's bone: the surface is drawn redder than blue, and
+    // neither the background nor the marker is.
+    const boneShare = async () => {
+      const png = await page.screenshot({ clip: { x: volumeCanvas.x, y: volumeCanvas.y + volumeCanvas.height / 4, width: volumeCanvas.width, height: volumeCanvas.height * 3 / 4 } });
+      return desktop.evaluate(({ nativeImage }, png) => {
+        const pixels = nativeImage.createFromBuffer(Buffer.from(png, 'base64')).toBitmap(); // BGRA
+        let bone = 0;
+        for (let i = 0; i < pixels.length; i += 4) if (pixels[i + 2] - pixels[i] > 5) bone++;
+        return bone / (pixels.length / 4);
+      }, png.toString('base64'));
+    };
+    const bone = await boneShare();
+    assert(bone > 0.1, `The 3D view shows bone on ${(bone * 100).toFixed(1)} % of its pixels.`);
+    check('3D surgical view opens', { boneShare: bone });
     const center = [volumeCanvas.x + volumeCanvas.width / 2, volumeCanvas.y + volumeCanvas.height / 2];
     await budget.task('3d-pick', async () => { await page.getByTestId('volume-mode-pick').click(); await page.mouse.click(...center); },
       { until: () => page.getByTestId('volume-linked-marker').waitFor({ state: 'visible' }) });
