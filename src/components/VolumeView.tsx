@@ -802,7 +802,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
           const after = pickSurface(volume, ray.origin, ray.direction, session.threshold, session.crop, mask);
           setDepth(original && after ? Math.max(0, after.distance - original.distance) : null);
         }
-        pickPoint(centerPoint);
+        pickPoint(centerPoint, true);
         requestRender(true);
         return true;
       }

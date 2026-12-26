@@ -332,7 +332,8 @@ export interface VolumeViewProps {
   segmentations?: SegmentationOverlay[];
   /** The cochlea research feature is on: the view offers the research inner-ear model (docs/cochlear-view.md). */
   research?: boolean;
-  onCrosshairChange: (point: Vec3) => void;
+  /** A point marked in 3D, or, with `carving`, the burr's place. */
+  onCrosshairChange: (point: Vec3, carving?: boolean) => void;
   onClose: () => void;
 }
 /** Where the engine lays a moving series over a fixed one: `matrix` (row-major 4 × 4) takes the moving series' patient

@@ -275,11 +275,13 @@ async function main() {
       check('MPR lines drag their planes, turn square from any pane, and follow paging');
     }
 
-    await budget.task('open-3d', () => page.getByTestId('tool-3d').click(), { until: async () => {
+    const opened3d = async () => {
       await page.getByTestId('volume-view').waitFor();
       await page.getByTestId('volume-3d-canvas').waitFor();
       await page.waitForFunction(() => document.querySelector('[data-testid="volume-3d-canvas"]')?.dataset.renderer);
-    } });
+    };
+    const closed3d = () => page.getByTestId('volume-view').waitFor({ state: 'detached' });
+    await budget.task('open-3d', () => page.getByTestId('tool-3d').click(), { until: opened3d });
     await screenshot('after-3d.png');
     const volumeCanvas = await page.getByTestId('volume-3d-canvas').boundingBox();
     // The share of the view, below its hint, that shows the phantom's bone: the surface is drawn redder than blue, and
@@ -324,19 +326,21 @@ async function main() {
     assert.notDeepEqual((await linkedPoint()).slices, unmarked.slices, 'The panes go to the slices of a point marked in 3D.');
     // A click marks what the picture on screen shows there, also when a zoom before it is not drawn yet: its frame is held.
     const beside = [center[0] - 30, center[1] + 30];
-    const pointBeside = async () => { await page.mouse.click(...beside); return (await linkedPoint()).crosshair; };
+    const pointAt = async place => { await page.mouse.click(...place); return (await linkedPoint()).crosshair; };
     const zoom = (deltaY, held = false) => page.evaluate(({ deltaY, held }) => {
       const frame = window.requestAnimationFrame, waiting = [];
       if (held) window.requestAnimationFrame = run => { waiting.push(run); return -1; };
       window.__drawHeld = () => { window.requestAnimationFrame = frame; for (const run of waiting) requestAnimationFrame(run); };
       document.querySelector('[data-testid="volume-3d-canvas"]').dispatchEvent(new WheelEvent('wheel', { deltaY, cancelable: true }));
     }, { deltaY, held });
-    const seen = await pointBeside();
+    const seen = await pointAt(beside);
+    assert.notDeepEqual(await pointAt(center), seen, 'Another point is marked in between.');
+    await volumeDrawn();
     await zoom(-300, true);
-    assert.deepEqual(await pointBeside(), seen, 'A click before the zoomed view is drawn marks the point on screen.');
+    assert.deepEqual(await pointAt(beside), seen, 'A click before the zoomed view is drawn marks the point on screen.');
     await page.evaluate(() => window.__drawHeld());
     await volumeDrawn();
-    assert.notDeepEqual(await pointBeside(), seen, 'The zoomed view shows another point there.');
+    assert.notDeepEqual(await pointAt(beside), seen, 'The zoomed view shows another point there.');
     await zoom(300);
     await volumeDrawn();
     await page.getByTestId('volume-mode-pick').click();
@@ -359,7 +363,25 @@ async function main() {
     await budget.task('burr-undo', () => page.locator('[data-testid="volume-undo"][data-undo-count="1"]').click(),
       { until: () => page.waitForFunction(() => document.querySelector('[data-testid="volume-removed"]')?.dataset.removedVoxels === '0') });
     check('Burr undo restores the volume');
-    await budget.task('close-3d', () => page.getByTestId('volume-close').click(), { until: () => page.getByTestId('volume-view').waitFor({ state: 'detached' }) });
+    await budget.task('close-3d', () => page.getByTestId('volume-close').click(), { until: closed3d });
+    // Beside unlinked panes, a point marked in 3D brings its slice up in the active one alone, and the burr's place in none.
+    const link = async linked => { await page.getByTestId('tool-link').click(); await page.waitForFunction(linked => window.__VEACOM_TEST__.state().linked === linked, linked); };
+    await link(false);
+    await page.getByTestId('tool-3d').click();
+    await opened3d();
+    const unlinked = await linkedPoint();
+    await page.getByTestId('volume-mode-burr').click();
+    assert.notDeepEqual(await pointAt(beside), unlinked.crosshair, 'The linked point goes with the burr.');
+    assert.deepEqual((await linkedPoint()).slices, unlinked.slices, 'The burr leaves unlinked panes on their slices.');
+    await page.getByTestId('volume-mode-orbit').click();
+    await pointAt(beside);
+    const moved = (await linkedPoint()).slices.flatMap((slice, index) => slice === unlinked.slices[index] ? [] : [index]);
+    const active = await page.locator('.viewport-cell').evaluateAll(cells => cells.findIndex(cell => cell.classList.contains('is-active')));
+    assert.deepEqual(moved, [active], 'A point marked in 3D moves the active one of unlinked panes alone.');
+    await page.getByTestId('volume-close').click();
+    await closed3d();
+    await link(true);
+    check('Beside unlinked panes a point marked in 3D moves the active one, and the burr none');
     // On a CT the assessment button opens the pre-op checklist; the MR assessment is checked by check-click-budget.cjs.
     await budget.task('checklist-open', () => page.getByTestId('tool-assessment').click(), { until: () => page.getByTestId('preop-checklist').waitFor() });
     await screenshot('after-checklist.png');
