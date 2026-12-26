@@ -7,9 +7,10 @@ import type { Series } from '../model';
 import { ctContrast } from '../domain/clinical';
 import { acquiredPlane } from '../imaging/geometry';
 import { sequenceGuess } from '../ui/seriesNames';
+import { comparableText } from '../domain/patient';
 
 /** A description as it is compared: case, runs of spaces and underscores make no difference. */
-const words = (text: string) => text.trim().toUpperCase().replace(/[\s_]+/g, ' ');
+const words = (text: string) => comparableText(text).toUpperCase().replace(/[\s_]+/g, ' ');
 /** Slice thickness as recorded, else the distance between slices. It only ranks candidates; it is never shown. */
 const thickness = (item: Series) => item.sliceThickness ?? item.spacing[2];
 /** Two stored windows of one look: a lung reconstruction is stored with a lung window, a soft-tissue one with its own. */

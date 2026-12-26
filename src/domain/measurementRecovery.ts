@@ -42,12 +42,13 @@ function duplicateFrames(series: Series): Set<FrameMetadata> {
   return repeated;
 }
 
-/** Native patient identity includes the ID issuer or the study-scoped fallback. The database key carries no name or UID. */
+/** Native patient identity includes the ID issuer or the study-scoped fallback. The database key carries no name or UID.
+ * It is the one earlier builds made, also where they misread the patient's name. */
 export function measurementScope(series: Series): Promise<string> | undefined {
   if (!series.patientKey || !series.studyUid || !series.uid) return;
   let scope = scopes.get(series);
   if (!scope) {
-    scope = uidDigest(JSON.stringify([series.patientKey, series.studyUid, series.uid]));
+    scope = uidDigest(JSON.stringify([series.keptPatientKey ?? series.patientKey, series.studyUid, series.uid]));
     scopes.set(series, scope);
   }
   return scope;

@@ -51,6 +51,8 @@ The engine lowers its own priority as it starts, before it starts a thread (`run
 
 A series' `patientKey` is a digest that names its patient. An ID with an Issuer of Patient ID (0010,0021) or an issuer qualifier names one patient wherever it appears. An ID without one names one patient across studies together with the patient's name and birth date: the name compared without case, with `^` and runs of spaces as one separator, and with Turkish letters as their Latin base letters (Ş as S, İ and ı as I). With any of the three missing, the key is scoped to the study. Where a key joins studies this way, `studyScopedPatientKey` and, on a PET reconstruction, `studyScopedPetId` are the key and ID that earlier builds made, scoped to the study; the interface finds the PET measurements those builds kept by them.
 
+Text in ISO_IR 148 (Latin alphabet No. 5, Turkish) is read through `src/charset.rs`: the DICOM library does not know that set, and gives Ğ, İ, Ş, ğ, ı and ş as Ð, Ý, Þ, ð, ý and þ. The key takes both readings of a letter for the same one, because files of one study can hold the same name without naming the same set. Where earlier builds made another key, `keptPatientKey` is the one they made. The series' ID is still made with it. The interface keeps measurements under it and tells studies apart by it, so what those builds kept stays in its place, and two copies of a study in two sets do not mix.
+
 Errors are `{error}` with the English message, plus `note` when the message is coded. Every `warnings`
 array (import, series, export) has a `warningNotes` array of the same messages. A note is
 `{code, params?, text}`: `text` is the English, `code` is stable, and a parameter is text or another

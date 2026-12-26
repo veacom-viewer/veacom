@@ -201,6 +201,9 @@ describe('the PET follow-up screen', () => {
     const psma = prior('psma', { studyDate: '19991201', petAcquisition: { tracer: 'Ga-68 PSMA' } });
     const unknown = prior('unknown', { studyDate: '19991205', petAcquisition: undefined });
     assert.equal(match([PET_FOLLOW_UP], 'open', { series: current, session: [january, october, psma, unknown] })?.roles.prior.id, 'october');
+    // One of the two studies names a set its text is not in, so the tracer's Turkish letter is read another way.
+    const copper = (item: Series, tracer: string) => ({ ...item, petAcquisition: { tracer } });
+    assert.equal(match([PET_FOLLOW_UP], 'open', { series: [copper(ac, 'Bakır-64 DOTATATE')], session: [copper(october, 'Bakýr-64 DOTATATE')] })?.roles.prior.id, 'october');
     const anonymous = { ...ac, patientId: '', patientName: '' };
     assert.equal(match([PET_FOLLOW_UP], 'open', { series: [anonymous], session: [{ ...october, patientId: '', patientName: '' }] }), null);
   });

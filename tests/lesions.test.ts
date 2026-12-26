@@ -4,6 +4,7 @@ import { describe, it } from 'node:test';
 import type { Annotation, Series, Vec3, Volume } from '../src/model';
 import { bodyWeight, lesionValues, nameLesions, percentChange, seriesRatios, valuesIn } from '../src/imaging/lesions';
 import { bodyWeightFactor } from '../src/imaging/quantity';
+import { priorLesions } from '../src/imaging/priorLesions';
 
 const sphere = (id: string, extra: Partial<Annotation> = {}): Annotation => ({ id, type: 'sphere', points: [[40, 40, 40], [52, 40, 40]], plane: 'axial', slice: 0, mode: 'mpr', ...extra });
 const pet: Series = {
@@ -39,6 +40,13 @@ describe('lesion values', () => {
     assertClose(values.peak, 8, 5);
     assertClose(values.tlg! / values.mtv!, 8, 5);
     assert.equal(lesionValues(sphere('b'), volume)!.mtv, undefined);
+  });
+
+  it('of an open prior come with the glucose typed for it, or else the one kept', () => {
+    const kept = { date: '20000101', series: { references: {} }, glucose: 12 };
+    const glucose = (typedGlucose: number | undefined, record: typeof kept | null) => priorLesions(pet, { pet: [sphere('a', { label: 'L1' })] },
+      new Map([['pet', { ...volume, series: { ...volume.series, typedGlucose } }]]), record, 'SUVbw')!.glucose?.mmol;
+    assert.deepEqual([glucose(undefined, kept), glucose(5, kept), glucose(undefined, null)], [12, 5, undefined]);
   });
 
   it('are kept only for a PET in SUV: none for a file storing SUV that the engine refused', () => {

@@ -39,6 +39,10 @@ describe('measurement recovery', () => {
     assert.deepEqual(await recoverMeasurement(series, scope, record), ruler);
   });
 
+  it('keeps the scope of builds that misread the patient\'s Turkish letters', async () => {
+    assert.equal(await scopeOf({ ...series, patientKey: 'read-right', keptPatientKey: series.patientKey }), await scopeOf(series));
+  });
+
   it('follows the exact frame through reordering, rejects missing or duplicated images and changed geometry', async () => {
     const scope = await scopeOf(series), record = await saveMeasurement(series, scope, ruler);
     const swapped = { ...series, frameMetadata: [frames[1], frames[2], frames[0]] };

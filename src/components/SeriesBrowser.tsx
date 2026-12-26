@@ -442,7 +442,7 @@ function SeriesList({ filters, series, activeId, loadingIds, shownSegmentations,
   const studyKeys = () => studies.map(patient => patient.key);
   const menuStudy = menu?.study ?? (menu?.item ? studies.flatMap(patient => patient.studies).find(study => study.items.some(item => item.id === menu.item!.id))?.key : undefined);
   const menuPatient = menuStudy ? studyItems(menuStudy)[0] : undefined;
-  const patientStudies = menuPatient ? new Set(series.filter(item => patientKey(item) === patientKey(menuPatient)).map(item => item.studyUid || item.id)).size : 0;
+  const patientStudies = menuPatient ? new Set(series.filter(item => patientKey(item) === patientKey(menuPatient)).map(studyKey)).size : 0;
 
   return <aside className="series-browser" aria-label={t('series.browser')}>
     <div className="series-browser-scroll" ref={scroller} onContextMenu={event => openMenu(event, {})}>

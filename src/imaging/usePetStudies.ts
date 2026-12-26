@@ -3,11 +3,12 @@
 // saved only after whatever was kept for it has been put back, so the first render after an import cannot overwrite it.
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { Annotation, Series, Volume } from '../model';
-import { patientDigest, PET_STUDIES_STORAGE, priorRecord, readPetStudies, REFERENCE_ROLES, sameSeriesRecord, storedAcquisition, uidDigest, withinStudyLimit, withPetSeries,
-  withSeriesMoved, withStudyGlucose, type PetSeriesRecord, type PetStudyRecords, type StoredLesion } from '../domain/petStudies';
+import { copiesGlucose, copiesOf, isKept, patientDigest, patientNow, PET_STUDIES_STORAGE, priorRecord, readPetStudies, REFERENCE_ROLES, sameSeriesRecord, storedAcquisition, uidDigest, withinStudyLimit, withPetSeries,
+  withSeriesMoved, withStudyGlucose, type KeptPrior, type PetSeriesRecord, type PetStudyRecords, type StoredLesion } from '../domain/petStudies';
+import { misreadTurkish } from '../domain/patient';
 import { sliceAtWorld } from './geometry';
 import { isLesion, lesionValues, nameLesions, seriesRatios } from './lesions';
-import { comparisonTracer } from './petTracer';
+import { comparisonTracer, sameTracer } from './petTracer';
 import { plausibleGlucose } from './glucose';
 import { currentDeauville } from './deauvilleReading';
 import { LIVER_REFERENCE_RADIUS_MM, measurableVolume, sphereOf, spherePoints } from './voi';
@@ -16,6 +17,8 @@ type Annotations = Record<string, Annotation[]>;
 interface Keys {
   study: string; series: string; patient?: string; date: string;
   previousStudy: string; previousSeries: string; previousPatient?: string; uidOnly: string;
+  /** Where builds that misread Turkish letters made `patient` and `study`: the digests with the letters read right. */
+  joinedPatient?: string; joinedStudy?: string;
   /** Where builds before IDs without an issuer were joined across studies kept the series: under its study's own key. */
   scopedStudy?: string; scopedSeries?: string;
 }
@@ -33,15 +36,19 @@ const keptRecord = (records: PetStudyRecords, study: string, series: string): Pe
 export const reconstructedSeriesDigest = (series: Pick<Series, 'uid' | 'id'>) => uidDigest(JSON.stringify([series.uid, series.id]));
 
 export async function petStorageKeys(item: Series): Promise<Keys> {
+  // Where earlier builds misread the patient's name, what they kept stays in its place, and new measurements join it.
+  const kept = item.keptPatientKey, patientKey = kept ?? item.patientKey, read = kept ? misreadTurkish : (text: string) => text;
   const scoped = item.studyScopedPatientKey && item.studyScopedPetId ? { key: item.studyScopedPatientKey, id: item.studyScopedPetId } : undefined;
-  const [study, series, previousStudy, previousSeries, uidOnly, previousPatient, scopedStudy, scopedSeries] = await Promise.all([
-    uidDigest(JSON.stringify([item.patientKey, item.studyUid])), reconstructedSeriesDigest(item), uidDigest(item.studyUid),
+  const [study, series, previousStudy, previousSeries, uidOnly, previousPatient, scopedStudy, scopedSeries, joinedStudy] = await Promise.all([
+    uidDigest(JSON.stringify([patientKey, item.studyUid])), reconstructedSeriesDigest(item), uidDigest(item.studyUid),
     reconstructedSeriesDigest({ uid: item.uid, id: item.previousPetId ?? item.id }), uidDigest(item.uid),
-    item.patientId.trim() ? uidDigest(`${item.patientId.trim()}\u0000${item.patientName.trim().toUpperCase()}`) : undefined,
+    item.patientId.trim() ? uidDigest(`${read(item.patientId).trim()}\u0000${read(item.patientName).trim().toUpperCase()}`) : undefined,
     scoped && uidDigest(JSON.stringify([scoped.key, item.studyUid])), scoped && reconstructedSeriesDigest({ uid: item.uid, id: scoped.id }),
+    kept && uidDigest(JSON.stringify([item.patientKey, item.studyUid])),
   ]);
-  return { study, series, previousStudy, previousSeries, uidOnly, previousPatient, patient: patientDigest(item), date: item.studyDate,
-    ...(scopedStudy && scopedSeries ? { scopedStudy, scopedSeries } : {}) };
+  const joinedPatient = kept && patientDigest(item);
+  return { study, series, previousStudy, previousSeries, uidOnly, previousPatient, patient: patientDigest({ patientId: item.patientId, patientKey }), date: item.studyDate,
+    ...(joinedPatient ? { joinedPatient, joinedStudy } : {}), ...(scopedStudy && scopedSeries ? { scopedStudy, scopedSeries } : {}) };
 }
 
 /** Older builds used both reconstruction-specific and series-UID-only records. The reader confirms the destination. */
@@ -113,6 +120,21 @@ export function keptAnnotations(record: PetSeriesRecord, series: Series): Annota
       ...(lesion.priorLesionId ? { priorLesionId: lesion.priorLesionId } : {}), ...(lesion.fdgLymphoma ? { fdgLymphoma: true } : {}),
       ...(lesion.deauvilleBasis ? { deauville: lesion.deauville, deauvilleBasis: lesion.deauvilleBasis } : {}) })),
   ];
+}
+
+/** What is kept of the study a PET is compared with: the open one, or else the patient's latest one before it. For a PET
+ * with lesions, where the open study has none, those kept of its copy in another character set count (`copy`), with the
+ * series they were measured on. */
+export function comparedPrior(records: PetStudyRecords | null, keys: ReadonlyMap<string, Keys>, item: Series, live: Series | null, annotations: Annotations = {}): KeptPrior | null {
+  const key = keys.get(item.id), tracer = comparisonTracer(item.petAcquisition), marked = (pet: Series) => annotations[pet.id]?.some(isLesion);
+  if (!records || !key?.patient || !tracer) return null;
+  if (!live) return priorRecord(records, key.patient, key.date, tracer, marked(item), key.joinedPatient);
+  const prior = keys.get(live.id), study = prior && records[prior.study], record = prior && study?.series[prior.series];
+  if (!prior || patientNow(prior) !== patientNow(key)) return null;
+  const open = record && sameTracer(record.tracer, tracer) ? record : null, copies = copiesOf(records, prior, key), typed = copiesGlucose(copies);
+  const copy = !marked(item) || marked(live) || open?.lesions?.length ? null : priorRecord(copies, key.patient, key.date, tracer, true, key.joinedPatient);
+  if (copy?.series.lesions?.length) return { ...copy, glucose: study?.glucose ?? copy.glucose, copy: true };
+  return open || typed !== undefined ? { date: live.studyDate, series: open ?? { references: {} }, glucose: study?.glucose ?? typed } : null;
 }
 
 /** Keep edits made during restoration. A display name is never a lesion identifier. */
@@ -221,7 +243,7 @@ export function usePetStudies(series: readonly Series[], annotations: Annotation
       pending.set(item.id, record);
       const previous = keptRecord(records, key.study, key.series);
       const updated = previous?.limitedView ? { ...record, limitedView: true as const } : record;
-      if (sameSeriesRecord(updated, previous)) continue;
+      if (isKept(records, key, updated)) continue;
       records = withPetSeries(records, key.study, key.series, updated, Date.now(), key);
       changed = true;
     }
@@ -229,15 +251,7 @@ export function usePetStudies(series: readonly Series[], annotations: Annotation
     for (const [id, record] of pending) saved.current.set(id, record);
   }, [annotations, series, volumes, keys, save, saved]);
 
-  const keptPrior = (item: Series, live: Series | null) => {
-    const key = keys.get(item.id), tracer = comparisonTracer(item.petAcquisition);
-    if (!records || !key?.patient || !tracer) return null;
-    if (live) {
-      const prior = keys.get(live.id), study = prior && records[prior.study], record = prior && study?.series[prior.series];
-      return prior?.patient === key.patient && record?.tracer === tracer ? { date: live.studyDate, series: record, glucose: study?.glucose } : null;
-    }
-    return priorRecord(records, key.patient, key.date, tracer, annotations[item.id]?.some(isLesion));
-  };
+  const keptPrior = (item: Series, live: Series | null) => comparedPrior(records, keys, item, live, annotations);
   const legacyFor = (item: Series, records: PetStudyRecords | null) => {
     const key = keys.get(item.id);
     if (!key || !records || series.some(other => other.studyUid === item.studyUid && other.patientKey !== item.patientKey)) return;

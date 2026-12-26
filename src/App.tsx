@@ -1,4 +1,4 @@
-import { studyKey } from './domain/patient';
+import { ownCopies, sameCopy, studyKey } from './domain/patient';
 import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
@@ -53,7 +53,7 @@ import { usePetRecords, usePetStudies } from './imaging/usePetStudies';
 import { useMeasurementRecovery } from './imaging/useMeasurementRecovery';
 import { calibrationEditId, type CalibrationEdit } from './domain/measurementRecovery';
 import { WarningBox } from './components/WarningBox';
-import { compared, comparisonFlags, comparisonKey, comparisonText, keptCompared, type PetPrior } from './imaging/petComparison';
+import { compared, comparisonFlags, comparisonKey, comparisonText, priorCompared } from './imaging/petComparison';
 import { nameLesions } from './imaging/lesions';
 import { LesionTable } from './components/LesionTable';
 import { PetReportCopy } from './components/PetReportCopy';
@@ -774,9 +774,7 @@ export default function App() {
   const acquisitionPet = panelPet(activeSeries, fusionPet);
   const priorPet = acquisitionPet ? findRole({ modality: 'PT', study: 'prior', prefer: ['corrected', 'slices'] }, series, acquisitionPet) : null;
   const keptPet = acquisitionPet ? petStudies.keptPrior(acquisitionPet, priorPet) : null;
-  const petPrior: PetPrior | null = priorPet
-    ? { date: priorPet.studyDate, kept: false, acquisition: compared(priorPet.petAcquisition, petRecords.typedGlucose(priorPet)) }
-    : keptPet ? { date: keptPet.date, kept: true, acquisition: keptCompared(keptPet.series, keptPet.glucose) } : null;
+  const petPrior = priorCompared(priorPet, keptPet, priorPet ? petRecords.typedGlucose(priorPet) : undefined);
   const typedGlucose = acquisitionPet ? petRecords.typedGlucose(acquisitionPet) : undefined;
   const currentPet = compared(acquisitionPet?.petAcquisition, typedGlucose);
   const limitedView = !!acquisitionPet && petRecords.limitedView(acquisitionPet);
@@ -789,12 +787,13 @@ export default function App() {
   const mrActive = activeSeries?.modality === 'MR';
   const mrBeside = !activeSeries || activeSeries.modality !== 'MR' ? [] : slots.flatMap(slot => {
     const item = slot.id !== activeId && slot.seriesId ? seriesById.get(slot.seriesId) : undefined;
-    return item && item.modality === 'MR' && item.id !== activeSeries.id && item.studyUid === activeSeries.studyUid && !item.segmentation && shareFrame(activeSeries, item) ? [item] : [];
+    return item && item.modality === 'MR' && item.id !== activeSeries.id && sameCopy(item, activeSeries) && !item.segmentation && shareFrame(activeSeries, item) ? [item] : [];
   });
-  const mrFusable = activeSeries?.modality === 'MR' && series.some(item => item.modality === 'MR' && item.id !== activeSeries.id && item.studyUid === activeSeries.studyUid && !item.segmentation && shareFrame(activeSeries, item));
+  const mrFusable = activeSeries?.modality === 'MR' && series.some(item => item.modality === 'MR' && item.id !== activeSeries.id && sameCopy(item, activeSeries) && !item.segmentation && shareFrame(activeSeries, item));
   // The strip for an MR fusion: no PET series to choose, no blending or scanner look.
   // PETs and SPECTs the active series can be fused with: acquired with it, or the same patient's acquired apart (aligned first).
-  const overlayChoices = petSeries.filter(item => !activeSeries || item.id === fusionId || shareFrame(item, activeSeries) || (samePatient(item, activeSeries) && Boolean(frameOf(item) && frameOf(activeSeries))));
+  const fusable = activeSeries ? ownCopies(petSeries.filter(item => shareFrame(item, activeSeries) || (samePatient(item, activeSeries) && Boolean(frameOf(item) && frameOf(activeSeries)))), activeSeries) : petSeries;
+  const overlayChoices = petSeries.filter(item => item.id === fusionId || fusable.includes(item));
   const mrFusion = fusionPet ? fusionPet.modality === 'MR' : mrActive && !overlayChoices.length;
   const plainFusion = mrFusion || fusionPet?.modality === 'NM';
   const segmentationOverlays = shownSegmentations.flatMap(id => segmentationMasks.get(id) ?? []);
@@ -1983,7 +1982,7 @@ export default function App() {
     const slot = slotsRef.current.find(value => value.id === slotId);
     const all = seriesRef.current, shown = slot?.seriesId ? all.find(value => value.id === slot.seriesId) : undefined;
     const target = shown && segmentationApplies(item, shown) ? shown
-      : all.find(value => segmentationApplies(item, value));
+      : ownCopies(all.filter(value => segmentationApplies(item, value)), item).at(0);
     if (!target) say('segmentation.imagesNotOpen', 'info');
     else if (target !== shown) assignSeries(slotId, target);
     void loadMask(item).then(overlay => {
@@ -2443,7 +2442,7 @@ export default function App() {
    * first. One aligned already, else the study nearest in time; attenuation-corrected and with more slices first. */
   const overlayApart = (base: Series): Series | null => {
     const days = (item: Series) => Math.abs(Date.parse(item.studyDate.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')) - Date.parse(base.studyDate.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')));
-    const found = seriesRef.current.filter(item => fusesAsOverlay(item) && !shareFrame(item, base) && samePatient(item, base) && frameOf(item) && frameOf(base));
+    const found = ownCopies(seriesRef.current.filter(item => fusesAsOverlay(item) && !shareFrame(item, base) && samePatient(item, base) && frameOf(item) && frameOf(base)), base);
     const rank = (item: Series) => [Number(Boolean(alignedTransform(alignmentsRef.current, base, item))), -(Number.isFinite(days(item)) ? days(item) : Infinity),
       Number(!/\bNAC\b|NO-?AC/i.test(item.description)), item.dimensions[2]];
     return found.reduce<Series | null>((best, item) => {

@@ -2453,6 +2453,87 @@ mod protocol_tests {
     }
 
     #[test]
+    fn a_study_in_the_turkish_character_set_reads_its_letters_and_joins_the_patients_other_studies()
+    {
+        use dicom_core::{Tag, VR};
+        let _turn = job_tests_progress();
+        let temp = crate::test_dir::tempdir().unwrap();
+        let mut paths = Vec::new();
+        // One patient: a study in Unicode, and one in ISO_IR 148 with an image that names Latin-1 for the same bytes. The
+        // library cannot write ISO_IR 148: the Latin-1 letters at the same codes give its bytes.
+        for (value, study, set, name, description) in [
+            (
+                11,
+                "2.25.2011",
+                "ISO_IR 192",
+                "SENTETİK^ŞAĞDIÇ Işık Dağ",
+                "Göğüs",
+            ),
+            (
+                22,
+                "2.25.2022",
+                "ISO_IR 148",
+                "SENTETÝK^ÞAÐDIÇ Iþýk Dað",
+                "Göðüs",
+            ),
+            (
+                33,
+                "2.25.2022",
+                "ISO_IR 100",
+                "SENTETÝK^ÞAÐDIÇ Iþýk Dað",
+                "Göðüs",
+            ),
+            // An image of a copy of the second study, in Unicode.
+            (
+                44,
+                "2.25.2022",
+                "ISO_IR 192",
+                "SENTETİK^ŞAĞDIÇ Işık Dağ",
+                "Göğüs",
+            ),
+        ] {
+            let path = super::job_tests::slice(temp.path(), &format!("slice{value}.dcm"), value);
+            let mut obj = dicom_object::open_file(&path).unwrap();
+            obj.put_str(Tag(0x0008, 0x0005), VR::CS, set);
+            obj.put_str(Tag(0x0008, 0x0060), VR::CS, "PT");
+            obj.put_str(Tag(0x0010, 0x0010), VR::PN, name);
+            obj.put_str(Tag(0x0010, 0x0020), VR::LO, "P1");
+            obj.put_str(Tag(0x0010, 0x0030), VR::DA, "19800101");
+            obj.put_str(Tag(0x0008, 0x103e), VR::LO, description);
+            obj.put_str(Tag(0x0020, 0x000d), VR::UI, study);
+            obj.put_str(Tag(0x0020, 0x000e), VR::UI, format!("{study}.1"));
+            obj.put_str(Tag(0x0020, 0x0032), VR::DS, format!("0\\0\\{value}"));
+            obj.write_to_file(&path).unwrap();
+            paths.push(path);
+        }
+        let mut engine = Engine::start();
+        let (status, result) = engine.json(json!({"op":"import", "body":{"paths":paths}}));
+        assert_eq!(status, 200, "{result}");
+        let series = result["series"].as_array().unwrap();
+        assert_eq!(series.len(), 3, "{result}");
+        for item in series {
+            assert_eq!(item["patientName"], "SENTETİK^ŞAĞDIÇ Işık Dağ");
+            assert_eq!(item["description"], "Göğüs");
+            assert_eq!(item["patientKey"], series[0]["patientKey"], "{result}");
+        }
+        // The second study's measurements are kept under the key of builds that misread the name, those of its copy in
+        // Unicode under another: they are two series.
+        let (kept, other): (Vec<_>, Vec<_>) = series
+            .iter()
+            .partition(|item| item["keptPatientKey"].is_string());
+        let images = |series: &[&Value]| -> Vec<_> {
+            series
+                .iter()
+                .map(|item| (item["studyUid"].clone(), item["dimensions"][2].clone()))
+                .collect()
+        };
+        assert_eq!(images(&kept), [(json!("2.25.2022"), json!(2))], "{result}");
+        assert_eq!(other.len(), 2, "{result}");
+        assert!(images(&other).contains(&(json!("2.25.2022"), json!(1))));
+        assert_ne!(kept[0]["keptPatientKey"], kept[0]["patientKey"]);
+    }
+
+    #[test]
     fn a_frame_named_longer_than_a_header_holds_fails_alone() {
         use dicom_core::{Tag, VR};
         let _turn = job_tests_progress();
