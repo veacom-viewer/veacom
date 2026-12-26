@@ -333,6 +333,13 @@ async function main() {
       window.__drawHeld = () => { window.requestAnimationFrame = frame; for (const run of waiting) requestAnimationFrame(run); };
       document.querySelector('[data-testid="volume-3d-canvas"]').dispatchEvent(new WheelEvent('wheel', { deltaY, cancelable: true }));
     }, { deltaY, held });
+    // From its next frame on the GPU says that it is still at it, until __gpuDone.
+    const holdGpu = () => page.evaluate(() => {
+      const gpu = WebGL2RenderingContext.prototype, { fenceSync, getSyncParameter } = gpu;
+      window.__gpuHeld = false;
+      window.__gpuDone = () => Object.assign(gpu, { fenceSync, getSyncParameter });
+      gpu.fenceSync = function (...args) { window.__gpuHeld = true; gpu.getSyncParameter = function () { return this.UNSIGNALED; }; return fenceSync.apply(this, args); };
+    });
     const seen = await pointAt(beside);
     assert.notDeepEqual(await pointAt(center), seen, 'Another point is marked in between.');
     await volumeDrawn();
@@ -340,8 +347,15 @@ async function main() {
     assert.deepEqual(await pointAt(beside), seen, 'A click before the zoomed view is drawn marks the point on screen.');
     await page.evaluate(() => window.__drawHeld());
     await volumeDrawn();
-    assert.notDeepEqual(await pointAt(beside), seen, 'The zoomed view shows another point there.');
+    const near = await pointAt(beside);
+    assert.notDeepEqual(near, seen, 'The zoomed view shows another point there.');
+    await pointAt(center);
+    await volumeDrawn();
+    await holdGpu();
     await zoom(300);
+    await page.waitForFunction(() => window.__gpuHeld);
+    assert.deepEqual(await pointAt(beside), near, 'A click while the GPU is at the next view marks the point on screen.');
+    await page.evaluate(() => window.__gpuDone());
     await volumeDrawn();
     await page.getByTestId('volume-mode-pick').click();
     await page.mouse.click(...beside);
@@ -367,9 +381,15 @@ async function main() {
     // Beside unlinked panes, a point marked in 3D brings its slice up in the active one alone, and the burr's place in none.
     const link = async linked => { await page.getByTestId('tool-link').click(); await page.waitForFunction(linked => window.__VEACOM_TEST__.state().linked === linked, linked); };
     await link(false);
-    await page.getByTestId('tool-3d').click();
-    await opened3d();
     const unlinked = await linkedPoint();
+    await holdGpu();
+    await page.getByTestId('tool-3d').click();
+    await page.waitForFunction(() => window.__gpuHeld);
+    await page.getByTestId('volume-view').locator('.centered-loading').waitFor({ state: 'detached' });
+    await pointAt(center);
+    assert.deepEqual(await linkedPoint(), unlinked, 'A click before the first picture is on screen marks nothing.');
+    await page.evaluate(() => window.__gpuDone());
+    await opened3d();
     await page.getByTestId('volume-mode-burr').click();
     assert.notDeepEqual(await pointAt(beside), unlinked.crosshair, 'The linked point goes with the burr.');
     assert.deepEqual((await linkedPoint()).slices, unlinked.slices, 'The burr leaves unlinked panes on their slices.');

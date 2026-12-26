@@ -565,6 +565,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       }
 
       const atLastFrame = () => pace.sync !== null && gl.getSyncParameter(pace.sync, gl.SYNC_STATUS) === gl.UNSIGNALED;
+      /** Where the picture on screen was seen from. Null until the GPU is done with the first one. */
+      const onScreen = () => atLastFrame() ? seenFrom.before : seenFrom.last;
       /** Whether the GPU is still at the last frame. The next one waits for it: frames sent ahead of a busy GPU only come
        * later after the hand. A moving view whose frame took too long goes on at a lower share of the resolution. */
       function gpuBusy(): boolean {
@@ -620,11 +622,14 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         }
         updateMarker(width, height);
         updateEarLabels(width, height, earShown);
-        if (!drawing.firstFrame) {
-          drawing.firstFrame = true; canvas.dataset.renderer = reportedRenderer; setRendererName(reportedRenderer);
-          // The end of the "open 3D" task in usage timings: the first frame of the volume is on screen.
-          usage.milestone('view3d-ready');
-        }
+        if (!drawing.firstFrame) { drawing.firstFrame = true; setRendererName(reportedRenderer); requestAnimationFrame(reportReady); }
+      }
+
+      /** The end of the "open 3D" task in usage timings, and what the desktop checks wait for: the first picture is on screen. */
+      function reportReady() {
+        if (drawing.disposed) return;
+        if (!onScreen()) { requestAnimationFrame(reportReady); return; }
+        canvas.dataset.renderer = reportedRenderer; usage.milestone('view3d-ready');
       }
 
       function requestRender(isInteractive = false) {
@@ -767,10 +772,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       sessionRef.current = session;
 
       function pointerRay(event: PointerEvent) {
-        // Into the picture on screen: after a turn or a zoom the next may not be drawn yet. Before the first, as the camera stands.
-        const shown = atLastFrame() ? seenFrom.before : seenFrom.last;
-        if (!shown) updateCamera();
-        const { position, inverse } = shown ?? { position: camera.position, inverse: inverseViewProjection };
+        // Into the picture on screen: after a turn or a zoom the next may not be drawn yet.
+        const { position, inverse } = onScreen()!;
         const rect = canvas.getBoundingClientRect();
         const point = new THREE.Vector3(2 * (event.clientX - rect.left) / rect.width - 1, 1 - 2 * (event.clientY - rect.top) / rect.height, 1).applyMatrix4(inverse);
         const direction = point.sub(position).normalize();
@@ -780,7 +783,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
 
       /** Marks or carves the surface under the pointer. True when there is one. */
       function touchSurface(event: PointerEvent, carve: boolean): boolean {
-        if (exportRef.current && carve) return false;
+        // Nothing is under the pointer before the first picture is on screen.
+        if (!onScreen() || (exportRef.current && carve)) return false;
         const ray = pointerRay(event);
         const hit = pickSurface(volume, ray.origin, ray.direction, session.threshold, session.crop, mask);
         if (!hit) { setDepth(null); return false; }
@@ -1106,7 +1110,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
           the scene when narrower (styles.css, .scene-area). The panel never covers the scene and is kept out of usage data. */}
       <div className="scene-area"><div className="scene-split">
       <div ref={hostRef} className="v3d-host" style={{ background: '#06090c' }}>
-        <canvas ref={canvasRef} data-testid="volume-3d-canvas" tabIndex={0} aria-label={t('view3d.canvas')} style={{ width: '100%', height: '100%', display: 'block', touchAction: 'none', cursor: mode === 'orbit' ? 'grab' : mode === 'burr' ? BURR_CURSOR : 'crosshair' }} />
+        <canvas ref={canvasRef} data-testid="volume-3d-canvas" tabIndex={0} aria-label={t('view3d.canvas')} style={{ width: '100%', height: '100%', display: 'block', touchAction: 'none', pointerEvents: error ? 'none' : 'auto', cursor: mode === 'orbit' ? 'grab' : mode === 'burr' ? BURR_CURSOR : 'crosshair' }} />
         {marker.visible && mode !== 'burr' && <svg data-testid="volume-linked-marker" aria-label={t('view3d.marker')} width="34" height="34" style={{ position: 'absolute', left: marker.x - 17, top: marker.y - 17, pointerEvents: 'none', overflow: 'visible' }}>
           <circle cx="17" cy="17" r="8" fill="#06100c" fillOpacity="0.65" stroke="#000" strokeWidth="5" />
           <circle cx="17" cy="17" r="8" fill="none" stroke="#4dff8b" strokeWidth="2.5" />
