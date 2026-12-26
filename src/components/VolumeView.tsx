@@ -837,7 +837,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         } else if (pointer.button === 0 && session.mode === 'pick') {
           // Held down, the picked point follows the pointer, at most once a frame, as clicks would place it.
           const at = { clientX: event.clientX, clientY: event.clientY };
-          if (!pickFrame) pickFrame = requestAnimationFrame(() => { pickFrame = 0; if (pointer?.button === 0 && session.mode === 'pick') touchSurface(at as PointerEvent, false); });
+          if (!pickFrame) pickFrame = requestAnimationFrame(() => { pickFrame = 0; if (session.mode === 'pick') touchSurface(at as PointerEvent, false); });
         } else if (pointer.button === 1 || event.shiftKey) {
           updateCamera();
           const scale = 2 * distance * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.max(1, canvas.clientHeight);
@@ -854,6 +854,9 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
         // While the view turns with the pointer, a still left click marks the point, as one in a pane does.
         const marked = event.type === 'pointerup' && gesture?.id === 'view3d-rotate' && !gesture.moved && !event.shiftKey && pointer.button === 0 && touchSurface(event, false);
+        // A pick still waiting for its frame is made where the press ends. Left waiting, it could run during the next press.
+        if (pickFrame && event.type === 'pointerup') touchSurface(event, false);
+        cancelAnimationFrame(pickFrame); pickFrame = 0;
         pointer = null; finishStroke(); requestRender(false);
         // Without movement a rotation or pan is just a click; a pick or a burr touch is the action itself.
         if (gesture) gesture.handle.end(gesture.moved ? {} : { input: event.pointerType === 'touch' ? 'touch' : 'mouse', ...(marked ? { id: 'view3d-pick' } : gesture.id === 'view3d-rotate' || gesture.id === 'view3d-pan' ? { id: 'view3d-click' } : {}) });

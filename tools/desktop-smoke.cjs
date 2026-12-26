@@ -358,6 +358,20 @@ async function main() {
     await page.evaluate(() => window.__gpuDone());
     await volumeDrawn();
     await page.getByTestId('volume-mode-pick').click();
+    // A held press that ends in the frame of its last move, and one right after it: all in one task, so no frame runs in between.
+    const press = async (...steps) => {
+      await page.evaluate(async steps => {
+        const canvas = document.querySelector('[data-testid="volume-3d-canvas"]'), frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+        for (const [type, clientX, clientY] of steps) canvas.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX, clientY }));
+        await frame(); await frame();
+      }, steps);
+      return (await linkedPoint()).crosshair;
+    };
+    const dragged = [['pointerdown', ...center], ['pointermove', ...beside], ['pointerup', ...beside]];
+    const ended = await press(['pointerdown', ...beside], ['pointerup', ...beside]);
+    assert.deepEqual(await press(...dragged), ended, 'A held press marks the point it ends at.');
+    assert.notDeepEqual(await press(...dragged, ['pointerdown', ...center]), ended, 'A press right after it marks its own point.');
+    await press(['pointerup', ...center]);
     await page.mouse.click(...beside);
     await markerStands(true, beside);
     await page.evaluate(() => window.__VEACOM_TEST__.setTool('crosshair'));
