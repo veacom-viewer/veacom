@@ -19,6 +19,8 @@ interface RayMarchReads {
   /** Between voxels, read with the GPU's own filter. It is several times quicker than working the value out from the eight
    * voxels around, and rounds the place to 1/256 of a voxel. */
   filtered: boolean;
+  /** Whether the view is cut at a slice. A program of its own: the code of the cut alone slows a moving view by up to a fifth. */
+  cut: boolean;
 }
 
 /**
@@ -26,7 +28,7 @@ interface RayMarchReads {
  * whose highest value (coarseGrid in volumeBricks.ts) is below the threshold are stepped over, and the mask is read only
  * where it can matter: in blocks with padding in reach, and in the box around carved and left-out voxels.
  */
-export const rayMarchFragment = ({ sampler, largest, filtered }: RayMarchReads) => /* glsl */ `
+export const rayMarchFragment = ({ sampler, largest, filtered, cut }: RayMarchReads) => /* glsl */ `
   precision highp sampler3D;
   precision highp isampler3D;
   precision highp usampler3D;
@@ -50,7 +52,11 @@ export const rayMarchFragment = ({ sampler, largest, filtered }: RayMarchReads) 
   uniform bool uHasLabels;
   uniform vec3 uLabelMin;
   uniform vec3 uLabelSize;
-  uniform vec3 uLabelColors[${MAX_SEGMENT_COLORS}];
+  uniform vec3 uLabelColors[${MAX_SEGMENT_COLORS}];${cut ? `
+  // The view cut at a slice: what stays has a positive distance to this plane (display voxels), and the slice itself shows
+  // on the cut in greys from the first of these values to the second, where the view shows what is there.
+  uniform vec4 uCutPlane;
+  uniform vec2 uCutWindow;` : ''}
   in vec2 vNdc;
   out vec4 outColor;
 
@@ -118,7 +124,13 @@ export const rayMarchFragment = ({ sampler, largest, filtered }: RayMarchReads) 
     vec3 originIndex = (uWorldToIndex * vec4(uCameraPosition, 1.0)).xyz;
     vec3 directionIndex = mat3(uWorldToIndex) * direction;
     float entry = 0.0, exitAt = 1e20;
-    if (!intersectBox(originIndex, directionIndex, uCropMin, uCropMax, entry, exitAt)) {
+    bool inView = intersectBox(originIndex, directionIndex, uCropMin, uCropMax, entry, exitAt);${cut ? `
+    bool throughSlice = false;
+    float side = dot(uCutPlane, vec4(originIndex, 1.0)), rate = dot(uCutPlane.xyz, directionIndex);
+    if (rate > 0.0) { throughSlice = -side / rate > entry; entry = max(entry, -side / rate); }
+    else if (rate < 0.0) exitAt = min(exitAt, -side / rate);
+    inView = inView && entry <= exitAt && (rate != 0.0 || side >= 0.0);` : ''}
+    if (!inView) {
       outColor = vec4(0.025, 0.035, 0.045, 1.0);
       return;
     }
@@ -132,7 +144,17 @@ export const rayMarchFragment = ({ sampler, largest, filtered }: RayMarchReads) 
     float stepSize = max(min(uStep, uIndexStep / fastestAxis), (exitAt - entry) / 2047.0);
     float thresholdFloor = uThreshold - 10.0;
     ivec3 lastBlock = ivec3(uCoarseDimensions) - 1;
-    vec4 accumulated = vec4(0.0);
+    vec4 accumulated = vec4(0.0);${cut ? `
+    if (throughSlice) {
+      vec3 p = originIndex + entry * directionIndex;
+      bool padded = texelFetch(uCoarse, clamp(ivec3(floor(p * 0.125)), ivec3(0), lastBlock), 0).g > 0.5;
+      bool masked = padded || (all(greaterThan(p, uCarvedMin)) && all(lessThan(p, uCarvedMax)));
+      if (!(masked && hiddenAt(p, padded)) && !(uHasLabels && labelAt(ivec3(floor(p + 0.5))) > 0)) {
+        float value = padded ? valueBesidePadding(p) : valueAt(p);
+        accumulated.a = smoothstep(thresholdFloor, uThreshold + 0.25 * uRamp, value);
+        accumulated.rgb = vec3(clamp((value - uCutWindow.x) / (uCutWindow.y - uCutWindow.x), 0.0, 1.0)) * accumulated.a;
+      }
+    }` : ''}
     for (int i = 0; i < 2048; i++) {
       float at = entry + (float(i) + 0.5) * stepSize;
       if (at > exitAt || accumulated.a > 0.985) break;
