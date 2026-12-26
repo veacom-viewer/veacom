@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   buildDisplayVolume,
+  COARSE_BLOCK,
+  coarseGrid,
   displayStride,
   downsampleLabelSubbox,
   fullToDisplayCoord,
@@ -219,5 +221,75 @@ describe('volumeBricks', () => {
 
     const identity = downsampleLabelSubbox(labels, [0, 0, 0], [2, 2, 4], [2, 2, 4], [2, 2, 4]);
     assert.equal(identity.labels, labels);
+  });
+});
+
+/** The value at a place between voxels, from the eight around it, as the 3D view's ray march reads it. */
+function between(data: ArrayLike<number>, [nx, ny, nz]: Vec3, place: Vec3): number {
+  const low = place.map(Math.floor), share = place.map((value, axis) => value - low[axis]);
+  let total = 0;
+  for (let corner = 0; corner < 8; corner++) {
+    const on = [corner & 1, (corner >> 1) & 1, corner >> 2];
+    const [x, y, z] = on.map((step, axis) => Math.min([nx, ny, nz][axis] - 1, Math.max(0, low[axis] + step)));
+    total += data[(z * ny + y) * nx + x] * on.reduce((weight, step, axis) => weight * (step ? share[axis] : 1 - share[axis]), 1);
+  }
+  return total;
+}
+
+describe('coarseGrid', () => {
+  // Sides that are not whole numbers of blocks, and one that is.
+  const dimensions: Vec3 = [21, 16, 11], [nx, ny, nz] = dimensions;
+  let state = 7;
+  const random = () => { state = (state * 1103515245 + 12345) % 2147483648; return state / 2147483648; };
+  const noise = () => Int16Array.from({ length: nx * ny * nz }, () => Math.floor(random() * 4000) - 1000);
+  const blockAt = (grid: ReturnType<typeof coarseGrid>, place: Vec3) => {
+    const [x, y, z] = place.map((value, axis) => Math.min(grid.dimensions[axis] - 1, Math.floor(value / COARSE_BLOCK)));
+    return ((z * grid.dimensions[1] + y) * grid.dimensions[0] + x) * 2;
+  };
+  const somewhere = () => dimensions.map(size => random() * (size - 1)) as Vec3;
+
+  it('bounds every value between the voxels of a block, no higher than the voxels those values are read from', () => {
+    const data = noise(), grid = coarseGrid(data, new Uint8Array(data.length), dimensions, false);
+    assert.deepEqual(grid.dimensions, [3, 2, 2]);
+    for (let sample = 0; sample < 20_000; sample++) {
+      const place = somewhere();
+      assert(between(data, dimensions, place) <= grid.data[blockAt(grid, place)] + 1e-3, `${place}`);
+    }
+    // One bright voxel on the corner of eight blocks is in reach of those eight; one inside a block only of its own.
+    for (const [voxel, blocks] of [[[8, 8, 8], 8], [[9, 8, 8], 4], [[9, 9, 9], 1], [[0, 0, 0], 1]] as const) {
+      const single = new Int16Array(data.length);
+      single[(voxel[2] * ny + voxel[1]) * nx + voxel[0]] = 500;
+      const bright = coarseGrid(single, new Uint8Array(data.length), dimensions, false).data;
+      assert.equal(bright.filter((value, index) => index % 2 === 0 && value === 500).length, blocks, `${voxel}`);
+    }
+    assert.deepEqual(grid.range, [Math.min(...data), Math.max(...data)]);
+    assert(grid.data.every((value, index) => index % 2 === 0 || value === 0));
+  });
+
+  it('flags padding in reach of a sample and of the shading one voxel to each side of it, and leaves its values out', () => {
+    const data = noise(), mask = new Uint8Array(data.length);
+    for (let i = 0; i < mask.length; i++) if (random() < 0.002) { mask[i] = 3; data[i] = 30_000; }
+    const grid = coarseGrid(data, mask, dimensions, true), kept = Array.from(data).filter((_, i) => mask[i] !== 3);
+    assert(mask.includes(3));
+    assert.deepEqual(grid.range, [Math.min(...kept), Math.max(...kept)]);
+    for (let sample = 0; sample < 20_000; sample++) {
+      const place = somewhere(), at = blockAt(grid, place);
+      const [x, y, z] = place.map(Math.floor);
+      let reached = false;
+      for (let dz = -1; dz <= 2; dz++) for (let dy = -1; dy <= 2; dy++) for (let dx = -1; dx <= 2; dx++) {
+        const q = [x + dx, y + dy, z + dz];
+        if (q.every((value, axis) => value >= 0 && value < dimensions[axis]) && mask[(q[2] * ny + q[1]) * nx + q[0]] === 3) reached = true;
+      }
+      if (reached) assert.equal(grid.data[at + 1], 1, `${place}`);
+      assert(grid.data[at] < 30_000);
+    }
+  });
+
+  it('knows a volume that is all padding, and one voxel wide', () => {
+    const all = coarseGrid(new Float32Array(8).fill(NaN), new Uint8Array(8).fill(3), [2, 2, 2], true);
+    assert.equal(all.range, null);
+    assert(all.data[0] < -3e38 && all.data[1] === 1);
+    const row = coarseGrid(Uint8Array.of(1, 9, 4), new Uint8Array(3), [1, 1, 3], false);
+    assert.deepEqual([Array.from(row.data), row.dimensions, row.range], [[9, 0], [1, 1, 1], [1, 9]]);
   });
 });

@@ -278,18 +278,77 @@ async function main() {
     await budget.task('open-3d', () => page.getByTestId('tool-3d').click(), { until: async () => {
       await page.getByTestId('volume-view').waitFor();
       await page.getByTestId('volume-3d-canvas').waitFor();
-      await page.waitForFunction(() => document.querySelector('[data-testid="volume-3d-canvas"]')?.width > 10);
+      await page.waitForFunction(() => document.querySelector('[data-testid="volume-3d-canvas"]')?.dataset.renderer);
     } });
     await screenshot('after-3d.png');
-    check('3D surgical view opens');
     const volumeCanvas = await page.getByTestId('volume-3d-canvas').boundingBox();
+    // The share of the view, below its hint, that shows the phantom's bone: the surface is drawn redder than blue, and
+    // neither the background nor the marker is.
+    const boneShare = async () => {
+      const png = await page.screenshot({ clip: { x: volumeCanvas.x, y: volumeCanvas.y + volumeCanvas.height / 4, width: volumeCanvas.width, height: volumeCanvas.height * 3 / 4 } });
+      return desktop.evaluate(({ nativeImage }, png) => {
+        const pixels = nativeImage.createFromBuffer(Buffer.from(png, 'base64')).toBitmap(); // BGRA
+        let bone = 0;
+        for (let i = 0; i < pixels.length; i += 4) if (pixels[i + 2] - pixels[i] > 5) bone++;
+        return bone / (pixels.length / 4);
+      }, png.toString('base64'));
+    };
+    const bone = await boneShare();
+    assert(bone > 0.1, `The 3D view shows bone on ${(bone * 100).toFixed(1)} % of its pixels.`);
+    check('3D surgical view opens', { boneShare: bone });
     const center = [volumeCanvas.x + volumeCanvas.width / 2, volumeCanvas.y + volumeCanvas.height / 2];
-    await budget.task('3d-pick', async () => { await page.getByTestId('volume-mode-pick').click(); await page.mouse.click(...center); },
-      { until: () => page.getByTestId('volume-linked-marker').waitFor({ state: 'visible' }) });
-    const marker = await page.getByTestId('volume-linked-marker').boundingBox();
-    assert(marker.x >= volumeCanvas.x && marker.x < volumeCanvas.x + volumeCanvas.width);
-    assert(marker.y >= volumeCanvas.y && marker.y < volumeCanvas.y + volumeCanvas.height);
-    check('3D linked point is visible');
+    // The point is linked both ways: a still click on the surface marks it and brings its slices up in the panes beside,
+    // and a point marked in a pane shows in 3D. A drag only turns the view.
+    const linkedPoint = () => page.evaluate(() => { const { crosshair, panes } = window.__VEACOM_TEST__.state(); return { crosshair, slices: panes.map(pane => pane.slice) }; });
+    const markerStands = (near, [x, y]) => page.waitForFunction(({ near, x, y }) => {
+      const box = document.querySelector('[data-testid="volume-linked-marker"]')?.getBoundingClientRect();
+      return box && Math.hypot(box.x + box.width / 2 - x, box.y + box.height / 2 - y) < 8 === near;
+    }, { near, x, y });
+    // Until the last picture of the view is on screen: the GPU may be at one frame, with one more waiting for it.
+    const volumeDrawn = () => page.evaluate(async () => {
+      const gl = document.querySelector('[data-testid="volume-3d-canvas"]').getContext('webgl2'), frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      for (let i = 0; i < 2; i++) {
+        await frame(); await frame();
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+        while (gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.UNSIGNALED) await frame();
+        gl.deleteSync(sync);
+      }
+    });
+    const unmarked = await linkedPoint();
+    await page.mouse.move(...center); await page.mouse.down(); await page.mouse.move(center[0] + 40, center[1], { steps: 4 }); await page.mouse.up();
+    await page.mouse.move(...center); await page.mouse.down(); await page.keyboard.down('Shift'); await page.mouse.up(); await page.keyboard.up('Shift');
+    await volumeDrawn();
+    assert.deepEqual(await linkedPoint(), unmarked, 'Neither turning the view nor a click that ends with Shift marks a point.');
+    await budget.task('3d-pick', () => page.mouse.click(...center), { until: () => markerStands(true, center) });
+    assert.notDeepEqual((await linkedPoint()).slices, unmarked.slices, 'The panes go to the slices of a point marked in 3D.');
+    // A click marks what the picture on screen shows there, also when a zoom before it is not drawn yet: its frame is held.
+    const beside = [center[0] - 30, center[1] + 30];
+    const pointBeside = async () => { await page.mouse.click(...beside); return (await linkedPoint()).crosshair; };
+    const zoom = (deltaY, held = false) => page.evaluate(({ deltaY, held }) => {
+      const frame = window.requestAnimationFrame, waiting = [];
+      if (held) window.requestAnimationFrame = run => { waiting.push(run); return -1; };
+      window.__drawHeld = () => { window.requestAnimationFrame = frame; for (const run of waiting) requestAnimationFrame(run); };
+      document.querySelector('[data-testid="volume-3d-canvas"]').dispatchEvent(new WheelEvent('wheel', { deltaY, cancelable: true }));
+    }, { deltaY, held });
+    const seen = await pointBeside();
+    await zoom(-300, true);
+    assert.deepEqual(await pointBeside(), seen, 'A click before the zoomed view is drawn marks the point on screen.');
+    await page.evaluate(() => window.__drawHeld());
+    await volumeDrawn();
+    assert.notDeepEqual(await pointBeside(), seen, 'The zoomed view shows another point there.');
+    await zoom(300);
+    await volumeDrawn();
+    await page.getByTestId('volume-mode-pick').click();
+    await page.mouse.click(...beside);
+    await markerStands(true, beside);
+    await page.evaluate(() => window.__VEACOM_TEST__.setTool('crosshair'));
+    await page.waitForFunction(() => window.__VEACOM_TEST__.usage().some(event => event.attributes['veacom.tool'] === 'crosshair'));
+    // Clear of the pane's plane lines, which a press would take hold of.
+    const ctPane = await page.locator('canvas[data-renderer]').first().boundingBox();
+    await page.mouse.click(ctPane.x + ctPane.width * 0.65, ctPane.y + ctPane.height * 0.62);
+    await markerStands(false, beside);
+    check('A point marked in 3D or in a pane shows in both');
     await budget.task('burr', async () => {
       await page.getByTestId('volume-mode-burr').click();
       await page.getByTestId('volume-burr-diameter').selectOption('8');

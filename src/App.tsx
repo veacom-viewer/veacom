@@ -2291,16 +2291,18 @@ export default function App() {
     if (priorLesionId && items.some(item => item.id !== id && !item.role && item.priorLesionId === priorLesionId)) return;
     changeAnnotations(seriesId, items.map(item => item.id === id ? { ...item, priorLesionId } : item));
   };
-  const changeCrosshair = (point: Vec3) => {
-    const source = slotsRef.current.find(slot => slot.id === activeIdRef.current);
+  const changeCrosshair = (point: Vec3, from3d = false) => {
+    const source = slotsRef.current.find(slot => slot.id === activeIdRef.current), { linked } = settingsRef.current;
     setCrosshair(point); setCrosshairSeriesId(source?.seriesId ?? null);
-    if (!settingsRef.current.linked) return;
+    if (!linked && !from3d) return;
     setSlots(current => {
       const active = current.find(slot => slot.id === activeIdRef.current);
       const volume = active?.seriesId ? displayVolumesRef.current.get(active.seriesId) : undefined;
       if (!active || !volume) return current;
       const here = { series: volume.series, view: active.view };
       return current.map(slot => {
+        // With the panes unlinked, a point marked in 3D still brings up its slice in the active pane, whose series 3D shows.
+        if (!linked && slot.id !== active.id) return slot;
         const other = slot.seriesId ? displayVolumesRef.current.get(slot.seriesId) : undefined;
         // A whole-volume MIP holds the point at every turn: it keeps its turn.
         if (!other || isProjection(other.series, slot.view)) return slot;
@@ -3783,7 +3785,7 @@ export default function App() {
     {showUpdates && <Suspense fallback={null}><UpdateDialog onClose={() => setShowUpdates(false)} /></Suspense>}
     {showFeedback && <Suspense fallback={null}><FeedbackDialog onClose={() => setShowFeedback(false)} onSent={() => say('feedback.sent', 'info', undefined, true)} /></Suspense>}
     {showHelp && <Suspense fallback={null}><HelpDialog onClose={() => setShowHelp(false)} onCheckUpdates={bridgeCan('updates') ? () => { setShowHelp(false); setShowUpdates(true); } : undefined} /></Suspense>}
-    {show3d && activeVolume && activeVolume.sourceFrameIndex === undefined && !activeVolume.series.sourceFramesOnly && <div className="volume-overlay"><Suspense fallback={<div className="centered-loading"><LoaderCircle /> {t('loading.volume3d')}</div>}><VolumeView volume={activeVolume} annotations={activeAnnotations} initialView={activeSlot.view} viewportSize={volumeViewportSize} segmentations={segmentationOverlays} research={settings.research.includes('cochlea') && Boolean(window.veacom?.cochleaModel)} crosshair={activeCrosshair} onCrosshairChange={point => { pointFrom3d.current = point; changeCrosshair(point); }} onClose={() => {
+    {show3d && activeVolume && activeVolume.sourceFrameIndex === undefined && !activeVolume.series.sourceFramesOnly && <div className="volume-overlay"><Suspense fallback={<div className="centered-loading"><LoaderCircle /> {t('loading.volume3d')}</div>}><VolumeView volume={activeVolume} annotations={activeAnnotations} initialView={activeSlot.view} viewportSize={volumeViewportSize} segmentations={segmentationOverlays} research={settings.research.includes('cochlea') && Boolean(window.veacom?.cochleaModel)} crosshair={activeCrosshair} onCrosshairChange={point => { pointFrom3d.current = point; changeCrosshair(point, true); }} onClose={() => {
       setShow3d(false);
       if (pointFrom3d.current && crosshairRef.current === pointFrom3d.current) setCrosshair(null);
       pointFrom3d.current = null;
