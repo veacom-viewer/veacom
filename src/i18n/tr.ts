@@ -1900,6 +1900,8 @@ export const tr: Record<keyof typeof en, string> = {
   'view3d.crop': 'Kırp',
   'view3d.selectVolume': 'Alan seç',
   'view3d.visibleRegionButton': 'Pencerede görünen bölge',
+  'view3d.cut': 'Kesitten kes',
+  'view3d.cutSide': 'Diğer yarı',
   'view3d.clearSelection': 'Seçimi temizle',
   'view3d.extractingButton': 'Çıkarılıyor…',
   'view3d.exportStl': 'STL olarak kaydet',

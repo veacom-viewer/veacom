@@ -110,7 +110,9 @@ series as a video with the export window's defaults: the video's first slice is 
 opened on. It then sends the window the status of a department beta that found a newer release: the notice
 appears, Don't show again keeps it away for that release, and a newer release shows it again. In the 3D view a
 drag marks nothing; a still click marks a point, which the panes beside go to, and a point marked in a pane shows
-in 3D. On a CT the assessment button opens the pre-op checklist, which the smoke test budgets.
+in 3D. Cut at slice leaves one half of the volume, with the bone on the cut in grey. The cut goes with the pane's
+slice, but stays when a point marked in 3D pages the pane, and Other half shows the rest. On a CT the assessment
+button opens the pre-op checklist, which the smoke test budgets.
 `check-click-budget.cjs` runs the canonical tasks on the
 synthetic CT, including a scripted "wanted view" (lung window at mid-chest) and answering the whole sinus
 checklist by mouse (a click per side) and by keys (Alt+Shift and a digit per row), and opens a generated

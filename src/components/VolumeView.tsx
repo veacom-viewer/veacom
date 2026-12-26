@@ -5,7 +5,7 @@ import type { Annotation, Plane, Vec3, ViewState, Volume, VolumeViewProps } from
 import { segmentationTexture, type SegmentationTexture } from '../imaging/segmentation';
 import { storedUnit } from '../imaging/annotations';
 import Viewport from './Viewport';
-import { getPlaneFrame, screenMapping, screenToWorld, sliceAtWorld, sliceCount, sourceFrameSeries, worldToScreen } from '../imaging/geometry';
+import { getPlaneFrame, isProjection, screenMapping, screenToWorld, sliceAtWorld, sliceCount, sourceFrameSeries, worldToScreen, type PlaneFrame } from '../imaging/geometry';
 import {
   carveSphere, createPaddingMask, extractStlAsync, fullCrop, indexToPatient, patientToIndex,
   pickSurface, restoreCarve, annotationToVoiKey, buildVoiMaskAsync, buildVisibleRegionMaskAsync, interpolateVoiOutline,
@@ -30,6 +30,9 @@ import { ease } from '../ui/cameraView';
 type InteractionMode = 'orbit' | 'burr' | 'pick';
 type Stroke = Uint32Array[];
 interface Marker { x: number; y: number; visible: boolean; outsideCrop: boolean; }
+/** The view cut at a slice, in patient mm: a point of the slice, the unit direction in which the view goes on, and the values
+ * drawn black and white on the cut. */
+interface SliceCut { point: Vec3; away: Vec3; window: [number, number] }
 interface SurgerySession {
   mask: Uint8Array;
   crop: CropBounds;
@@ -43,6 +46,8 @@ interface SurgerySession {
   requestRender: (interactive?: boolean) => void;
   /** Puts the linked point's marker in its place over the picture already drawn. */
   showPoint: () => void;
+  /** Cuts the view at a slice, or shows it whole again. */
+  setCut: (cut: SliceCut | null) => void;
   resetCamera: (position?: 'front' | 'side' | 'top') => void;
   applySelection: (mask: Uint8Array | null, crop: CropBounds) => void;
   showSegmentations: (texture: SegmentationTexture | null) => void;
@@ -93,6 +98,17 @@ function affineFor(volume: Volume, center: THREE.Vector3) {
     d[6] * s[0], d[7] * s[1], d[8] * s[2], o[2] - center.z,
     0, 0, 0, 1,
   );
+}
+
+/** Where a slice lies: its middle and the way it faces. */
+type SlicePlane = Pick<PlaneFrame, 'center' | 'normal'>;
+const samePlane = (a: SlicePlane, b: SlicePlane) => [0, 1, 2].every(axis => a.center[axis] === b.center[axis] && a.normal[axis] === b.normal[axis]);
+
+/** The view cut at a slice, in the greys of the pane that shows it: what lies behind the slice as the pane sees it stays,
+ * or what lies in front of it. */
+function sliceCut({ center, normal }: SlicePlane, { windowCenter, windowWidth, inverted }: ViewState, side: 'behind' | 'front'): SliceCut {
+  const [black, white] = [windowCenter - windowWidth / 2, windowCenter + windowWidth / 2];
+  return { point: center, away: side === 'behind' ? normal : normal.map(value => -value) as Vec3, window: inverted ? [white, black] : [black, white] };
 }
 
 function voxelDiagonal(volume: Volume) {
@@ -253,7 +269,9 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
   // The 2D chrome becomes inert while this view is open, so focus moves here (and back to the 3D button on close).
   const exportRef = useRef<AbortController | null>(null);
   const readCrosshair = useEffectEvent(() => crosshair);
-  const pickPoint = useEffectEvent(onCrosshairChange);
+  // The points marked in this view so far.
+  const [marks, setMarks] = useState(0);
+  const pickPoint = useEffectEvent((point: Vec3) => { setMarks(count => count + 1); onCrosshairChange(point); });
   const [mode, setMode] = useState<InteractionMode>('orbit');
   const [threshold, setThreshold] = useState(volume.series.modality === 'CT' ? 300 : volume.series.windowCenter);
   const [range, setRange] = useState<[number, number]>([-1000, 3000]);
@@ -266,6 +284,9 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
   const [undoCount, setUndoCount] = useState(0);
   const [removedCount, setRemovedCount] = useState(0);
   const [depth, setDepth] = useState<number | null>(null);
+  const [cutSide, setCutSide] = useState<'behind' | 'front' | null>(null);
+  // The slice the cut goes through, and the pane's slice and the points marked here when that was settled.
+  const [cutAt, setCutAt] = useState<{ plane: SlicePlane; pane: SlicePlane; marks: number } | null>(null);
   const [marker, setMarker] = useState<Marker>({ x: 0, y: 0, visible: false, outsideCrop: false });
   const [rendererName, setRendererName] = useState<string | null>(null);
   const [displayLevel, setDisplayLevel] = useState<string | null>(null);
@@ -279,6 +300,12 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
   const [glass, setGlass] = useState(false);
   const [earLabels, setEarLabels] = useState<EarLabel[]>([]);
   const minimumDiameter = voxelDiagonal(volume);
+  const pane = initialView && !isProjection(volume.series, initialView) ? getPlaneFrame(volume.series, initialView) : null;
+  // The cut follows the pane's slice, except to the slice that a point marked in this view brings up there.
+  if (cutSide && pane && (cutAt?.marks !== marks || !samePlane(cutAt.pane, pane))) {
+    setCutAt({ plane: cutAt && cutAt.marks !== marks ? cutAt.plane : pane, pane, marks });
+  }
+  const cut = cutSide && cutAt && pane && initialView ? sliceCut(cutAt.plane, initialView, cutSide) : null;
   const segmentTexture = segmentations?.length ? segmentationTexture(volume.series, segmentations) : null;
   const legend = (segmentations ?? []).flatMap(overlay => segmentTexture && overlay.labels ? overlay.labels.segments : []);
   const canRender = volume.series.canReconstruct && (volume.series.components ?? 1) === 1;
@@ -443,6 +470,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         uLabels: { value: null as THREE.Data3DTexture | null }, uHasLabels: { value: false },
         uLabelMin: { value: new THREE.Vector3() }, uLabelSize: { value: new THREE.Vector3(1, 1, 1) },
         uLabelColors: { value: Array.from({ length: MAX_SEGMENT_COLORS }, () => new THREE.Vector3()) },
+        uCutPlane: { value: [0, 0, 1, 0] }, uCutWindow: { value: [0, 1] },
       };
       function showSegmentations(texture: SegmentationTexture | null) {
         labelTexture?.dispose();
@@ -463,17 +491,22 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         texture?.colors.slice(0, MAX_SEGMENT_COLORS - 1).forEach((rgb, index) => uniforms.uLabelColors.value[index + 1].set(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255));
       }
       if (hasPadding) sendMask();
-      const program = (filtered: boolean) => {
+      const program = (filtered: boolean, cut: boolean) => {
         const material = new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, uniforms, vertexShader: rayMarchVertex, depthTest: false, depthWrite: false,
-          fragmentShader: rayMarchFragment({ sampler: isFloat || fractions ? 'sampler3D' : isSigned ? 'isampler3D' : 'usampler3D', largest: fractions ? largest : 1, filtered }) });
+          fragmentShader: rayMarchFragment({ sampler: isFloat || fractions ? 'sampler3D' : isSigned ? 'isampler3D' : 'usampler3D', largest: fractions ? largest : 1, filtered, cut }) });
         materials.push(material);
         return material;
       };
       // At rest the values between voxels are worked out exactly; while the view moves the GPU's filter finds them, several
       // times quicker. Decimal values without padding are filtered at rest too.
-      const atRest = program(linear && !hasPadding), moving = (linear && hasPadding) || fractions ? program(true) : atRest;
+      const programs = (cut: boolean) => {
+        const atRest = program(linear && !hasPadding, cut);
+        return { atRest, moving: (linear && hasPadding) || fractions ? program(true, cut) : atRest };
+      };
+      const whole = programs(false);
+      let halved: typeof whole | null = null;
       geometry = new THREE.PlaneGeometry(2, 2);
-      const quad = new THREE.Mesh(geometry, atRest);
+      const quad = new THREE.Mesh(geometry, whole.atRest);
       quad.frustumCulled = false;
       scene.add(quad);
       // The inner ear (research): meshes in patient mm drawn after the volume with the same camera, in front of it (no depth
@@ -497,6 +530,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       const pace = { scale: 0, sync: null as WebGLSync | null, sentAt: 0, moving: false, late: false };
       let stroke: Stroke | null = null, strokeDepth: number | null = null, strokeBytes = 0;
       const inverseViewProjection = new THREE.Matrix4();
+      const indexToWorld = worldToIndex.clone().invert();
+      let sliced: SliceCut | null = null;
       const worldPoint = new THREE.Vector3();
       let renderWidth = 0, renderHeight = 0, renderRatio = 0;
 
@@ -547,8 +582,17 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         setEarLabels(previous => previous.length === next.length && previous.every((label, index) => label.key === next[index].key && label.x === next[index].x && label.y === next[index].y) ? previous : next);
       }
 
+      /** Some drivers take seconds over the first compile: it runs beside the page, and a program draws once it is ready. */
+      function compile({ moving, atRest }: typeof whole) {
+        for (const material of new Set([moving, atRest])) {
+          quad.material = material;
+          void renderer?.compileAsync(scene, camera).then(() => { compiled.add(material); if (!drawing.disposed) requestRender(interactive); });
+        }
+      }
+
       function render() {
         drawing.requestId = 0;
+        const { atRest, moving } = sliced && halved && compiled.has(halved.moving) ? halved : whole;
         const material = interactive || !compiled.has(atRest) ? moving : atRest;
         if (drawing.disposed || !renderer || !compiled.has(material)) return;
         if (gpuBusy()) { drawing.requestId = requestAnimationFrame(render); return; }
@@ -675,6 +719,20 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         fine: false, mode: 'orbit', diameter: 2,
         requestRender,
         showPoint() { if (drawing.firstFrame) updateMarker(renderWidth, renderHeight); },
+        setCut(next) {
+          const before = sliced;
+          sliced = next;
+          if (!next) { if (before) requestRender(); return; }
+          if (!halved) { halved = programs(true); compile(halved); }
+          // The plane as the display volume's voxels have it: its value at the first voxel, and the change along each side.
+          const away = new THREE.Vector3(...next.away), at = away.dot(new THREE.Vector3(...next.point).sub(center));
+          const from = (x: number, y: number, z: number) => new THREE.Vector3(x, y, z).applyMatrix4(indexToWorld).dot(away) - at, first = from(0, 0, 0);
+          const plane = [from(1, 0, 0) - first, from(0, 1, 0) - first, from(0, 0, 1) - first, first];
+          const same = before && [...plane, ...next.window].every((value, i) => value === [...uniforms.uCutPlane.value, ...uniforms.uCutWindow.value][i]);
+          uniforms.uCutPlane.value = plane; uniforms.uCutWindow.value = next.window;
+          if (!before || before.away.some((value, axis) => Math.abs(value - next.away[axis]) > 1e-3)) faceCut(away);
+          else if (!same) requestRender(true);
+        },
         undo() {
           if (exportRef.current) return;
           // Undo while the burr is held takes back the stroke so far; what the burr removes after it is a stroke of
@@ -745,19 +803,33 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
           usage.touch('scene');
           // The hand-over's view: along the axis towards the base, at the axis 1.6 mm up from the round window's level,
           // from 24 mm away, which shows about 15 mm across. Eased there as the example ears' views are (ui/cameraView.ts).
-          const goal = axisView(frame.z), start = { azimuth, elevation, distance, target: target.clone() };
-          const aim = new THREE.Vector3(...frame.origin).addScaledVector(new THREE.Vector3(...frame.z).normalize(), 1.6).sub(center);
-          const far = Math.max(radius * 0.15, Math.min(radius * 20, 24));
-          const turn = Math.atan2(Math.sin(goal.azimuth - start.azimuth), Math.cos(goal.azimuth - start.azimuth));
-          stopEase();
-          stopEase = ease(t => {
-            azimuth = start.azimuth + turn * t; elevation = start.elevation + (goal.elevation - start.elevation) * t;
-            distance = start.distance * (far / start.distance) ** t; target.lerpVectors(start.target, aim, t);
-            requestRender();
-          });
+          moveCamera(axisView(frame.z), new THREE.Vector3(...frame.origin).addScaledVector(new THREE.Vector3(...frame.z).normalize(), 1.6).sub(center),
+            Math.max(radius * 0.15, Math.min(radius * 20, 24)));
         },
       };
       sessionRef.current = session;
+
+      function moveCamera(goal: { azimuth: number; elevation: number }, aim = target.clone(), far = distance) {
+        const start = { azimuth, elevation, distance, target: target.clone() };
+        const turn = Math.atan2(Math.sin(goal.azimuth - start.azimuth), Math.cos(goal.azimuth - start.azimuth));
+        stopEase();
+        stopEase = ease(t => {
+          azimuth = start.azimuth + turn * t; elevation = start.elevation + (goal.elevation - start.elevation) * t;
+          distance = start.distance * (far / start.distance) ** t; target.lerpVectors(start.target, aim, t);
+          requestRender(true);
+        });
+      }
+
+      /** Turns the view, the shortest way, until the cut is seen from 40° beside straight on; one that is seen well stays. */
+      function faceCut(away: THREE.Vector3) {
+        updateCamera();
+        const towards = away.clone().multiplyScalar(-1), from = camera.position.clone().sub(target).normalize(), facing = from.dot(towards);
+        if (facing > 0.6) { requestRender(true); return; }
+        const beside = from.addScaledVector(towards, -facing);
+        if (beside.length() < 0.05) beside.set(0, -1, 0).addScaledVector(towards, towards.y);
+        const goal = beside.normalize().multiplyScalar(Math.sin(40 * Math.PI / 180)).addScaledVector(towards, Math.cos(40 * Math.PI / 180));
+        moveCamera(axisView(goal.toArray()));
+      }
 
       function pointerRay(event: PointerEvent) {
         updateCamera();
@@ -768,13 +840,23 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         return { origin: origin.toArray(), direction: direction.toArray() };
       }
 
+      /** The surface a ray meets first, in what the cut leaves of the view. */
+      function surfaceOn({ origin, direction }: { origin: Vec3; direction: Vec3 }, maskValue?: number) {
+        const along = (vector: Vec3) => sliced ? vector.reduce((sum, value, axis) => sum + value * sliced!.away[axis], 0) : 0;
+        const side = sliced ? along(origin) - along(sliced.point) : 0, rate = along(direction);
+        const from = rate > 0 ? Math.max(0, -side / rate) : 0, to = rate < 0 ? -side / rate : side < 0 && rate === 0 ? -1 : Infinity;
+        const start = origin.map((value, axis) => value + direction[axis] * from) as Vec3;
+        const hit = pickSurface(volume, start, direction, session.threshold, session.crop, mask, maskValue);
+        return hit && from + hit.distance <= to ? { ...hit, distance: from + hit.distance } : null;
+      }
+
       /** Marks or carves the surface under the pointer. True when there is one. */
       function touchSurface(event: PointerEvent, carve: boolean): boolean {
         if (exportRef.current && carve) return false;
         const ray = pointerRay(event);
-        const hit = pickSurface(volume, ray.origin, ray.direction, session.threshold, session.crop, mask);
+        const hit = surfaceOn(ray);
         if (!hit) { setDepth(null); return false; }
-        const original = pickSurface(volume, ray.origin, ray.direction, session.threshold, session.crop, mask, 2);
+        const original = surfaceOn(ray, 2);
         setDepth(original ? Math.max(0, hit.distance - original.distance) : null);
         if (!carve) { pickPoint(hit.point); return true; }
         const brushRadius = Math.max(session.diameter, minimumDiameter) / 2;
@@ -789,7 +871,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
           }
           stroke?.push(changed); strokeBytes += changed.byteLength; removed += changed.length;
           uploadMask([changed]); setRemovedCount(removed);
-          const after = pickSurface(volume, ray.origin, ray.direction, session.threshold, session.crop, mask);
+          const after = surfaceOn(ray);
           setDepth(original && after ? Math.max(0, after.distance - original.distance) : null);
         }
         pickPoint(centerPoint);
@@ -871,11 +953,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       };
       observer = new ResizeObserver(() => requestRender());
       observer.observe(host);
-      // Some drivers take seconds over the first compile: it runs beside the page, and a program draws once it is ready.
-      for (const material of new Set([moving, atRest])) {
-        quad.material = material;
-        void renderer.compileAsync(scene, camera).then(() => { compiled.add(material); if (!drawing.disposed) requestRender(interactive); });
-      }
+      compile(whole);
     }
     try { initializeScene(canvas, host); } catch (caught) { setError(errorMessage(caught)); }
     return () => {
@@ -888,8 +966,9 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
   }, [volume]);
 
   // The scene changed, so an action here is not reported as one that changed nothing (src/usage).
-  useEffect(() => { usage.touch('scene'); }, [mode, threshold, diameter, fine, crop, showCrop, showSelection, removedCount, undoCount, exporting]);
+  useEffect(() => { usage.touch('scene'); }, [mode, threshold, diameter, fine, crop, showCrop, showSelection, cutSide, removedCount, undoCount, exporting]);
   useEffect(() => { sessionRef.current?.showPoint(); }, [crosshair]);
+  useEffect(() => { sessionRef.current?.setCut(cut); }, [volume, cut]);
   useEffect(() => { sessionRef.current?.showSegmentations(segmentTexture); }, [volume, segmentTexture]);
 
   function changeMode(value: InteractionMode) {
@@ -1142,6 +1221,9 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         <button type="button" className="secondary-button compact" data-testid="volume-crop" aria-expanded={showCrop} onClick={() => setShowCrop(value => !value)}>{t('view3d.crop')}{isCropped ? ' •' : ''}</button>
         <button data-action="volume-select" type="button" className="secondary-button compact" aria-expanded={showSelection} onClick={() => setShowSelection(value => !value)}>{t('view3d.selectVolume')}</button>
         <button data-action="volume-visible-region" type="button" className="secondary-button compact" disabled={exporting || !initialView || !viewportSize} onClick={() => void applyVoi(null)}>{t('view3d.visibleRegionButton')}</button>
+        <button data-action="volume-cut" type="button" className="secondary-button compact" aria-pressed={cut !== null} disabled={!pane} data-tooltip={pane ? undefined : t('projection.slabWhy')}
+          onClick={() => { setCutAt(null); setCutSide(cutSide ? null : 'behind'); }}>{t('view3d.cut')}</button>
+        <button data-action="volume-cut-side" type="button" className="secondary-button compact" disabled={!cut} onClick={() => setCutSide(cutSide === 'behind' ? 'front' : 'behind')}>{t('view3d.cutSide')}</button>
         {!!selectionLabel && <button data-action="volume-clear-selection" type="button" className="secondary-button compact" disabled={exporting} onClick={clearSelection}>{t('view3d.clearSelection')}</button>}
         <button type="button" className="secondary-button compact" data-testid="volume-export-stl" disabled={exporting || !!error} onClick={() => void exportSurface()}>{exporting ? t('view3d.extractingButton') : t('view3d.exportStl')}</button>
       </div>

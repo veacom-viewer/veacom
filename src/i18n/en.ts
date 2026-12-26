@@ -1897,6 +1897,8 @@ export const en = {
   'view3d.crop': 'Crop',
   'view3d.selectVolume': 'Select volume',
   'view3d.visibleRegionButton': 'Visible region',
+  'view3d.cut': 'Cut at slice',
+  'view3d.cutSide': 'Other half',
   'view3d.clearSelection': 'Clear volume selection',
   'view3d.extractingButton': 'Extracting…',
   'view3d.exportStl': 'Export STL',
