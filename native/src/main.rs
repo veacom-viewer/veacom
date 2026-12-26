@@ -1279,6 +1279,11 @@ fn main() -> anyhow::Result<()> {
     if let Err(error) = archive_temp::cleanup_stale() {
         eprintln!("Archive cleanup could not complete: {error}");
     }
+    // The profiles of RAR readers whose engine stopped before they ended (native/src/archive_reader_windows.rs).
+    #[cfg(windows)]
+    if let Err(error) = veacom_core::archive_reader_windows::remove_left_profiles() {
+        eprintln!("Archive reader profiles could not be removed: {error}");
+    }
     let limit = std::env::var("VEACOM_CACHE_MIB")
         .ok()
         .and_then(|x| x.parse::<usize>().ok())
