@@ -58,6 +58,8 @@ interface SurgerySession {
 }
 /** A word placed beside the inner ear's drawing, in canvas pixels. */
 interface EarLabel { key: string; x: number; y: number }
+/** Where a frame is seen from: the camera's place, and the way back from the picture into the volume. */
+interface Eye { position: THREE.Vector3; inverse: THREE.Matrix4 }
 /** The research inner-ear model in this view: not run, running, waiting for the reader to pick an ear, failed with a
  * reason, or drawn (and shown or hidden). */
 type InnerEarState = { phase: 'idle' } | { phase: 'running'; stage: InnerEarStage; ears?: Ears } | { phase: 'choosing'; ears: Ears }
@@ -335,7 +337,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       const isFloat = volume.data instanceof Float32Array || isDouble;
       const isSigned = volume.data instanceof Int16Array;
       const linear = isFloat && !!gl.getExtension('OES_texture_float_linear');
-      // The GPU filters whole numbers only as fractions of their type's largest, which for 16 bits takes an extension.
+      // The GPU filters whole numbers only as fractions of their type's largest, which for 16 bits takes an extension. The
+      // lowest signed one, -32768, then reads as -32767.
       const largest = isFloat ? 1 : isSigned ? 32767 : volume.data instanceof Uint16Array ? 65535 : 255;
       const fractions = largest === 255 || (largest > 1 && !!gl.getExtension('EXT_texture_norm16'));
       if (isDouble) {
@@ -495,6 +498,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       // The programs that are ready to draw, and the frame the GPU is drawing.
       const compiled = new Set<THREE.ShaderMaterial>();
       const pace = { scale: 0, sync: null as WebGLSync | null, sentAt: 0, moving: false, late: false };
+      // The last frame sent to the GPU, and the one before it, which stays on screen until that is done.
+      const seenFrom = { last: null as Eye | null, before: null as Eye | null };
       let stroke: Stroke | null = null, strokeDepth: number | null = null, strokeBytes = 0;
       const inverseViewProjection = new THREE.Matrix4();
       const worldPoint = new THREE.Vector3();
@@ -554,15 +559,17 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         if (gpuBusy()) { drawing.requestId = requestAnimationFrame(render); return; }
         quad.material = material;
         try { drawFrame(renderer); } catch (caught) { setError(errorMessage(caught)); }
+        seenFrom.before = seenFrom.last; seenFrom.last = { position: camera.position.clone(), inverse: inverseViewProjection.clone() };
         pace.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); pace.sentAt = performance.now(); pace.moving = interactive; pace.late = false;
         gl.flush();
       }
 
+      const atLastFrame = () => pace.sync !== null && gl.getSyncParameter(pace.sync, gl.SYNC_STATUS) === gl.UNSIGNALED;
       /** Whether the GPU is still at the last frame. The next one waits for it: frames sent ahead of a busy GPU only come
        * later after the hand. A moving view whose frame took too long goes on at a lower share of the resolution. */
       function gpuBusy(): boolean {
         if (!pace.sync) return false;
-        if (gl.getSyncParameter(pace.sync, gl.SYNC_STATUS) === gl.UNSIGNALED) { pace.late = true; return true; }
+        if (atLastFrame()) { pace.late = true; return true; }
         gl.deleteSync(pace.sync); pace.sync = null;
         const took = performance.now() - pace.sentAt;
         if (pace.moving && pace.late && took > MOVING_FRAME_MS) {
@@ -760,11 +767,14 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       sessionRef.current = session;
 
       function pointerRay(event: PointerEvent) {
-        updateCamera();
+        // Into the picture on screen: after a turn or a zoom the next may not be drawn yet. Before the first, as the camera stands.
+        const shown = atLastFrame() ? seenFrom.before : seenFrom.last;
+        if (!shown) updateCamera();
+        const { position, inverse } = shown ?? { position: camera.position, inverse: inverseViewProjection };
         const rect = canvas.getBoundingClientRect();
-        const point = new THREE.Vector3(2 * (event.clientX - rect.left) / rect.width - 1, 1 - 2 * (event.clientY - rect.top) / rect.height, 1).unproject(camera);
-        const direction = point.sub(camera.position).normalize();
-        const origin = camera.position.clone().add(center);
+        const point = new THREE.Vector3(2 * (event.clientX - rect.left) / rect.width - 1, 1 - 2 * (event.clientY - rect.top) / rect.height, 1).applyMatrix4(inverse);
+        const direction = point.sub(position).normalize();
+        const origin = position.clone().add(center);
         return { origin: origin.toArray(), direction: direction.toArray() };
       }
 
@@ -839,7 +849,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         if (pointer?.id !== event.pointerId) return;
         if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
         // While the view turns with the pointer, a still left click marks the point, as one in a pane does.
-        const marked = event.type === 'pointerup' && gesture?.id === 'view3d-rotate' && !gesture.moved && pointer.button === 0 && touchSurface(event, false);
+        const marked = event.type === 'pointerup' && gesture?.id === 'view3d-rotate' && !gesture.moved && !event.shiftKey && pointer.button === 0 && touchSurface(event, false);
         pointer = null; finishStroke(); requestRender(false);
         // Without movement a rotation or pan is just a click; a pick or a burr touch is the action itself.
         if (gesture) gesture.handle.end(gesture.moved ? {} : { input: event.pointerType === 'touch' ? 'touch' : 'mouse', ...(marked ? { id: 'view3d-pick' } : gesture.id === 'view3d-rotate' || gesture.id === 'view3d-pan' ? { id: 'view3d-click' } : {}) });

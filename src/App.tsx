@@ -2301,7 +2301,7 @@ export default function App() {
       if (!active || !volume) return current;
       const here = { series: volume.series, view: active.view };
       return current.map(slot => {
-        // With the panes unlinked, a point marked in 3D still brings up its slice in the pane 3D was opened from.
+        // With the panes unlinked, a point marked in 3D still brings up its slice in the active pane, whose series 3D shows.
         if (!linked && slot.id !== active.id) return slot;
         const other = slot.seriesId ? displayVolumesRef.current.get(slot.seriesId) : undefined;
         // A whole-volume MIP holds the point at every turn: it keeps its turn.
