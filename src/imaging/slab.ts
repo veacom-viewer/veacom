@@ -9,6 +9,9 @@ import { getPlaneFrame, isProjection, projectionPlane, worldToIndexMatrix } from
 export type SlabMode = 'mip' | 'minip' | 'mean';
 export const SLAB_MODES: readonly SlabMode[] = ['mip', 'minip', 'mean'];
 export const SLAB_THICKNESSES = [5, 10, 20, 40] as const; // mm, as the menu offers them
+/** The menu's thicknesses, with the cochlear view's 1 mm MinIP first where that research feature is on (ui/research.ts).
+ * A slab of 1 mm holds one sample when the plane's step along its normal is over 0.5 mm (halfWidth). */
+export const slabThicknesses = (research: boolean): readonly number[] => research ? [1, ...SLAB_THICKNESSES] : SLAB_THICKNESSES;
 export const DEFAULT_SLAB_THICKNESS = 10;
 /** At most this many samples either side of the slice: a thicker slab is sampled more coarsely. */
 export const MAX_SLAB_HALF = 64;

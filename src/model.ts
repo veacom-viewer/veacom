@@ -10,9 +10,11 @@ export type Tool = 'scroll' | 'window' | 'pan' | 'zoom' | 'rotate' | 'none' | 'l
 export type ReferenceRole = 'liver' | 'bloodPool';
 /** A Deauville score the reader confirmed: 1–5, or X (new uptake unlikely to be lymphoma). */
 export type DeauvilleScore = 1 | 2 | 3 | 4 | 5 | 'X';
-/** What a CLOSE caliper measures (src/imaging/calipers.ts): olfactory fossa depth, the anterior ethmoidal artery's
- * distance below the skull base, sphenoid pneumatisation against the sella lines, septal deviation. */
-export type CaliperKind = 'keros' | 'aea' | 'sella' | 'septum';
+/** What a checklist caliper measures (src/imaging/calipers.ts). CLOSE: olfactory fossa depth, the anterior ethmoidal
+ * artery's distance below the skull base, sphenoid pneumatisation against the sella lines, septal deviation. Cochlea
+ * (research): the basal turn's diameter A and width B in the cochlear view (src/imaging/cochlea.ts). */
+export const CALIPER_KINDS = ['keros', 'aea', 'sella', 'septum', 'cochleaA', 'cochleaB'] as const;
+export type CaliperKind = typeof CALIPER_KINDS[number];
 /** A measurement drawn for a checklist item and side: its kind, and the plane's up and normal when it was drawn. */
 export interface CaliperTag { kind: CaliperKind; item: string; side: 'right' | 'left' | 'both'; up: Vec3; normal: Vec3 }
 export interface FrameMetadata {
@@ -328,6 +330,8 @@ export interface VolumeViewProps {
   viewportSize?: [number, number];
   /** Shown segmentations, drawn in their colours inside the volume. */
   segmentations?: SegmentationOverlay[];
+  /** The cochlea research feature is on: the view offers the research inner-ear model (docs/cochlear-view.md). */
+  research?: boolean;
   onCrosshairChange: (point: Vec3) => void;
   onClose: () => void;
 }
@@ -442,6 +446,9 @@ export interface DesktopBridge {
   measure(id: string, generation: number, revision: number, operation: import('./imaging/nativeMeasurements').SamplingOperation, volume?: Volume): Promise<unknown>;
   /** The rigid transform laying one series over another acquired apart (native/src/registration.rs). */
   register?(request: { fixedId: string; movingId: string; generation: number; fixedRevision: number; movingRevision: number }): Promise<EngineRegistration>;
+  /** The research cochlea measurement on an inner-ear outline (native/src/cochlea/request.rs): the frame, the outer wall
+   *  and the measures, as the 3D scene takes them (imaging/cochleaScene.ts). */
+  cochlea(request: { generation: number; shape: [number, number, number]; affine: number[][]; mask: string; roundWindow: Vec3; apex: Vec3 }): Promise<import('./imaging/cochleaScene').SceneInputs>;
   getTags(seriesId: string, generation: number, frame?: number, revision?: number): Promise<Record<string, unknown>[]>;
   removeSeries(ids: string[], generation: number): Promise<{ removed: number; remaining?: number }>;
   getPixels(request: { seriesId: string; generation: number; index?: number; revision?: number }): Promise<{ url: string; generation: number }>;
@@ -463,6 +470,15 @@ export interface DesktopBridge {
   landmarkModel?: (part: 'stageA' | 'stageB' | 'poseV3', onProgress?: (received: number) => void) => Promise<ArrayBuffer>;
   /** Stops the model's download under way. */
   cancelLandmarkModel?: () => Promise<void>;
+  /** One of the research inner-ear model's graphs (electron/cochlea-model.cjs): f0s0's locator and measurer, or the ear
+   *  finder ('head') for a whole head. Downloaded from VEAcom's site the first time, which hands out the Hugging Face files
+   *  the manifests pin, checked by size and SHA-256 and kept. */
+  cochleaModel: (part: 'loc' | 'fine' | 'head') => Promise<ArrayBuffer>;
+  /** Stops those graphs' downloads under way; the next request starts again. */
+  cancelCochleaModel: () => Promise<void>;
+  /** An example ear for the cochlea screen's surrounding-anatomy preview (electron/example-ears.cjs): read from this
+   *  computer only; null when it is not there. */
+  exampleEar?: (name: 'GAMMA' | 'ZETA') => Promise<ArrayBuffer | null>;
   /** A folder of films to label one after another (docs/deformity-planning.md, "Labelling a folder"): chosen in the
    * system's or the browser's own dialog; a film is named by the folder's token and its place in the list. */
   labelFolder?: LabelFolderBridge;

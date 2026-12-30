@@ -255,6 +255,7 @@ jobs:
         if: ${{ !cancelled() && steps.package.outcome == 'success' && steps.study.outcome == 'success' }}
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\check-windows-package.ps1 -Action Install -Output "$env:EVIDENCE\installed"
       - name: Installed release sends lab faults with usage off
+        id: crash_delivery
         if: ${{ !cancelled() && steps.installed.outcome == 'success' && env.BUILDER_CONFIG == 'electron-builder.release.cjs' }}
         env:
           VEACOM_SMOKE_EXECUTABLE: ${{ steps.installed.outputs.executable }}
@@ -289,7 +290,7 @@ jobs:
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tools\check-windows-package.ps1 -Action Uninstall -Output "$env:EVIDENCE\installed"
 
       - name: Keep the tested installer
-        if: ${{ success() && env.BUILDER_CONFIG == 'electron-builder.release.cjs' }}
+        if: ${{ success() && env.BUILDER_CONFIG == 'electron-builder.release.cjs' && steps.crash_delivery.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-installer-${{ github.sha }}

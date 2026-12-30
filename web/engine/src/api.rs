@@ -343,6 +343,21 @@ pub fn volume(id: &str, catalog_revision: Option<f64>) -> Result<js_sys::Object,
     pixel_object(&volume, components)
 }
 
+/// The research cochlea measurement on the inner-ear outline the page's model drew (veacom_core::cochlea), as the
+/// desktop engine's `cochlea` operation answers it: the request and the answer as JSON (src/model.ts, `cochlea`).
+#[wasm_bindgen(js_name = measureCochlea)]
+pub fn measure_cochlea(request: &str) -> Result<String, JsError> {
+    use veacom_core::cochlea::{MeasureError, MeasureRequest, measure_request};
+    let request: MeasureRequest = serde_json::from_str(request)
+        .map_err(|e| JsError::new(&format!("Invalid cochlea request: {e}")))?;
+    json(measure_request(&request).map_err(|error| match error {
+        MeasureError::Invalid(reason) => {
+            JsError::new(&format!("Invalid cochlea request: {reason}"))
+        }
+        MeasureError::Failed(reason) => JsError::new(&format!("No cochlea measured: {reason}")),
+    })?)
+}
+
 /// Describes whether a series can be decoded chunk by chunk in JS without growing WASM linear memory by the full volume.
 #[wasm_bindgen(js_name = volumePlan)]
 pub fn volume_plan(id: &str, catalog_revision: Option<f64>) -> Result<String, JsError> {

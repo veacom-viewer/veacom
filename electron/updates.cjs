@@ -213,8 +213,25 @@ function createUpdateController({ app, dialog, shell, getWindow, notify = () => 
       canDownload: Boolean(candidate && !sourceBuild) })).finally(() => { pending = null; });
     return pending;
   };
+  // A department beta cannot install an update: it is unsigned, and an update has to be signed like the installed app.
+  // It still reads the public release list and says when a newer release is out, and Release page then opens that
+  // release. Nothing is downloaded. A source build, a list that cannot be read, or nothing newer leaves it as it was.
+  const look = async () => {
+    if (sourceBuild) return snapshot();
+    abort = new AbortController();
+    const timeout = setTimeout(() => abort.abort(), 20_000);
+    let selected;
+    try { selected = selectRelease(await readReleases(fetchImpl, abort.signal), currentVersion, platform, arch); }
+    catch (error) { process.stderr.write(`Release list not read: ${error.message}\n`); return snapshot(); }
+    finally { clearTimeout(timeout); }
+    candidate = selected.update;
+    if (!candidate) return status.phase === 'manual' ? snapshot()
+      : publish({ phase: 'manual', message: t('update.department'), version: undefined, releaseNotes: undefined, checkedAt: undefined });
+    return publish({ phase: 'available', checkedAt: new Date().toISOString(), version: candidate.version, releaseNotes: candidate.notes,
+      canDownload: false, message: t('update.availableDepartment', { version: candidate.version }) });
+  };
   const check = () => run(async () => {
-    if (!publicUpdates) return snapshot();
+    if (!publicUpdates) return look();
     candidate = null; downloaded = null;
     publish({ phase: 'checking', message: t('update.checking'), canDownload: false, canInstall: false,
       version: undefined, releaseNotes: undefined, signature: undefined, progress: undefined });
@@ -290,7 +307,8 @@ function registerUpdateHandlers({ handle, app, getWindow, dialog, shell }) {
   }
   const startup = app.isPackaged ? setTimeout(() => {
     void controller.cleanup().catch(error => process.stderr.write(`Update cache cleanup failed: ${error.message}\n`));
-    if (controller.status().phase !== 'manual') void controller.check();
+    // Once per start, a department beta too: there the check only looks for a newer release (look, above).
+    void controller.check();
   }, 4000) : null;
   startup?.unref?.();
   return () => { if (startup) clearTimeout(startup); controller.dispose(); };

@@ -15,14 +15,15 @@ const { validReport } = require('../electron/crash-schema.cjs');
 const { createServer } = require('../telemetry/crashes/server.cjs');
 const { ignoreOutsideInput } = require('./lib/outside-input.cjs');
 const { closeDesktop } = require('./lib/close-desktop.cjs');
+const { keepAnswers, unacknowledged } = require('./lib/crash-delivery.cjs');
 const root = path.resolve(__dirname,'..');
 const sentinel = 'SYNTHETIC_PRIVATE_STUDY';
-async function waitFor(read, description, timeout = 20000) {
+async function waitFor(read, description, timeout = 20000, left = () => '') {
   for (const until = Date.now() + timeout; Date.now() < until; ) {
     const value = await read(); if (value) return value;
     await delay(20);
   }
-  throw new Error('Timed out waiting for ' + description);
+  throw new Error('Timed out waiting for ' + description + await left());
 }
 function enginePid(parent) {
   let found;
@@ -64,7 +65,7 @@ async function main() {
     await delay(50); // Give the independent observer time to read the on-disk queue.
     return Response.json({});
   } });
-  let desktop, monitor;
+  let desktop, monitor, answers;
   try {
     const usageUrl = await listen(usage);
     const endpoint = live ? ENDPOINT : await listen(intake) + '/v1/crashes';
@@ -76,6 +77,7 @@ async function main() {
     async function launch() {
       desktop = await electron.launch({ cwd:root, executablePath:executablePath || require('electron'),
         args:[...(executablePath ? [] : [root]), ...(process.platform === 'darwin' ? ['-ApplePersistenceIgnoreState','YES'] : [])], env, timeout:60000 });
+      answers = await desktop.evaluateHandle(keepAnswers,new URL(endpoint).pathname);
       const page = await desktop.firstWindow({timeout:90000}); await ignoreOutsideInput(desktop);
       await page.waitForFunction(async()=>(await window.veacom?.getCoreState())?.status === 'ready');
       const status = await page.evaluate(()=>window.veacom.usageStatus());
@@ -164,7 +166,12 @@ async function main() {
     const unclean = await find('main','unknown');
     assert.equal(unclean.stage,'running');
     assert.equal(unclean.id,mainId); assert.equal(unclean.reason,'unclean-exit'); assert.equal(unclean.signal,null);
-    await waitFor(()=>JSON.parse(fs.readFileSync(queue,'utf8')).events.length===0,'delivery acknowledgements',60000);
+    // A failed live run leaves only this message, so it names what stayed queued and what the receiver answered. A viewer
+    // that is gone, or does not respond within 5 s, cannot give its answers: the message says so and still reports the timeout.
+    let queued;
+    await waitFor(()=>(queued = JSON.parse(fs.readFileSync(queue,'utf8')).events).length===0,'delivery acknowledgements',60000,
+      async()=>': ' + unacknowledged(queued,events.size,
+        await Promise.race([answers.jsonValue(),delay(5000,null,{ref:false})]).catch(()=>null)));
     assert.equal(await closeDesktop(desktop),true,'the viewer must quit by itself'); desktop = null;
     assert.equal(JSON.parse(fs.readFileSync(queue,'utf8')).running,null,'normal quit must leave no crash marker');
     assert.equal(usageRequests,0,'usage opt-out still applies');

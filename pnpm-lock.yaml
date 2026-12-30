@@ -188,8 +188,8 @@ importers:
         specifier: ^19.0.0
         version: 19.3.0(@types/react@19.3.0)
       electron:
-        specifier: 45.4.1
-        version: 45.4.1
+        specifier: 45.5.0
+        version: 45.5.0
       onnxruntime-web:
         specifier: 1.31.1
         version: 1.31.1
@@ -603,8 +603,8 @@ packages:
     resolution: {integrity: sha512-Btj2BOOO83o3WyH59e8MgXsxEQVcarkUOpEYrubB0urwnN10yQ364rsiByU11nZlqWYZm05i/of7io4mzihBtQ==}
     engines: {node: '>=8'}
 
-  electron@45.4.1:
-    resolution: {integrity: sha512-DjsJ/eQhovkjf1vYFFyh5GB8NMx+L5bdYaonvGOlWselg3DQ0fwIF0N/+2hrPsoS4whmmNswh21ym/8dgt1y5Q==}
+  electron@45.5.0:
+    resolution: {integrity: sha512-rBQ0Czu1Qrtrs6Fygq7Qtfcgkhpt79SylMkaFb1AhtXItdxh0Wq3ERQoPfBYECYf+FxptAiXKCZ7p+H/39CWIA==}
     engines: {node: '>= 22.12.0'}
     hasBin: true
 
@@ -1025,7 +1025,7 @@ snapshots:
 
   detect-libc@2.1.2: {}
 
-  electron@45.4.1: {}
+  electron@45.5.0: {}
 
   fdir@6.5.0(picomatch@4.0.7):
     optionalDependencies:

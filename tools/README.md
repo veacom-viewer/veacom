@@ -60,8 +60,10 @@ On macOS and Linux, every tool here that opens the desktop app keeps its window 
 and keyboard (`tools/lib/outside-input.cjs`): the desktop checks in `tools/verify.sh`, the other `check-*.cjs` and the
 `profile-*.cjs`. Only `windows-vm/ui-windows-checks.cjs`, which needs real Windows input, goes without. The window shows
 without making the app the active one, so typing goes to the app in front, clicks and scrolls go through to the window
-below, and it keeps drawing while covered. On macOS, if the app becomes active all the same, it is hidden at once and
-keeps drawing, and `capturePage()` still returns the current frame. The checks' own input comes through Playwright, which
+below, and it keeps drawing while covered. On macOS the window is also fully transparent, so it never covers the screen;
+screenshots and measurements come from the page. If the app becomes active all the same, it is hidden at once and keeps
+drawing, and `capturePage()` still returns the current frame. A check that needs a window size sets the page's
+viewport (`page.setViewportSize`), never a window larger than the screen. The checks' own input comes through Playwright, which
 needs neither. A new desktop check calls `ignoreOutsideInput(desktop)` straight after `firstWindow()`. On Windows the
 windows still take real input, as when the Windows checks last passed.
 
@@ -103,8 +105,11 @@ node tools/check-click-budget.cjs ~/veacom-bench/studies/ct-small
 ```
 
 `desktop-smoke.cjs` budgets its own steps and checks the usage-timings consent (asked once on a fresh
-profile, saved, and switched off in the display panel). On a CT the assessment button opens the pre-op
-checklist, which the smoke test budgets. `check-click-budget.cjs` runs the canonical tasks on the
+profile, saved, and switched off in the display panel). Before anything pages, it exports the whole
+series as a video with the export window's defaults: the video's first slice is then the one the pane
+opened on. It then sends the window the status of a department beta that found a newer release: the notice
+appears, Don't show again keeps it away for that release, and a newer release shows it again. On a CT the assessment button opens the pre-op checklist, which the smoke test budgets.
+`check-click-budget.cjs` runs the canonical tasks on the
 synthetic CT, including a scripted "wanted view" (lung window at mid-chest) and answering the whole sinus
 checklist by mouse (a click per side) and by keys (Alt+Shift and a digit per row), and opens a generated
 synthetic MR (`make-smoke-study.mjs --modality MR`) through the real menu. On an MR the button opens
@@ -202,6 +207,13 @@ those landmarks and checks:
   also of a record whose drawing was deleted or that Undo brings back after a Clear, and removing it changes them back;
 - started off its plane, a caliper turns its pane to that plane and the bone window, says so with Undo, and Undo puts
   the pane back; Esc ends one;
+- every CT offers both lists, and a caliper under way ends when the checklist no longer shows its row: on a smoke CT
+  (`fixtures/make-smoke-study.mjs`), whose description names no checklist, a second series of that study is shown whose
+  description names the temporal bone checklist, and then the other list is chosen; a press on the list already shown
+  changes nothing, and a list the reader chose stays, with its caliper, on the series that names the other, also after
+  Clear;
+- Clear empties the list shown and leaves the other list's answers and notes, and with nothing marked on the list
+  shown it offers no Undo;
 - "Copy for the report" in English and Turkish, with screenshots in both, and the count beside it of the rows it leaves
   out, which goes to the first of them;
 - the theatre card on one A4 page, as a PDF of the page made in place of the print dialog, and a full card (every
@@ -212,6 +224,64 @@ CI's desktop job (screens shard) and `tools/verify.sh` run it.
 ```sh
 node tools/fixtures/make-sinus-study.mjs /tmp/sinus-study
 node tools/check-close-calipers.cjs /tmp/sinus-study test-results/close-calipers
+```
+
+## Cochlear view (research)
+
+`check-cochlear-view.cjs` opens the synthetic temporal-bone CT from `fixtures/make-temporal-study.mjs`: 0.3 × 0.3 ×
+0.4 mm voxels with a spiral lumen in dense bone, tilted 35° round the long axis and 20° out of the axial plane, a round
+window niche into an air-filled middle ear and the internal auditory canal. Its `manifest.json` gives the cochlear view
+and the outer wall's points in it, with A, B and the [estimates](../docs/cochlear-view.md) computed by the generator
+itself. The check:
+
+- with the display panel's Research switch off, as it starts, finds no cochlea rows, no readout and no 1 mm slab;
+- ticks the switch: the rows appear at once, and a notice says it is not for clinical use; unticked, they go;
+- starts VEAcom again on the same profile and finds the switch still on;
+- opens the three-plane MPR on the axis and turns the coronal plane into the basal turn with two
+  Shift-snapped handle drags, then checks that the two sections stay square to it through the axis;
+- gives it a 1 mm MinIP from the slab menu;
+- measures A and B from the checklist by clicking the manifest's points, and compares the readout with the manifest;
+- finds the readout's Right and Left columns named for a screen reader, in a header row that takes no room;
+- drags a point of a measured line onto its other point: the side's cell says Unavailable and no longer counts;
+- copies for the report, then changes the language and unticks the switch: "Copied" goes each time, because Copy now
+  gives another text;
+- starts a caliper from a cochlea row and unticks the switch: the caliper ends, and the left button has its tool back;
+- takes screenshots in English and Turkish, the switch's among them;
+- in the 3D view, finds the Inner ear button only with the switch on. Cancel during the model's first download stops
+  it in the main process and leaves no failure; pressed again, the panel says in English and Turkish that the download
+  from viewer.veacom.app failed and why. The check keeps the download from arriving, so the model's own run is checked
+  by hand ([cochlear view](../docs/cochlear-view.md#the-inner-ear-in-3d)). The CT holds one temporal bone, so the app
+  asks only for the model's own files, never for the ear finder;
+- in the Research section, finds the example ears only with the switch on, opens one, and finds its pane saying the
+  ears are not on this computer; Esc closes it and gives focus back;
+- writes a synthetic ear file (two tetrahedra, made-up values) into the profile's `example-ears` folder and opens it in
+  English and Turkish: the pane names the cochlea's values, the structures with their marks and the overlap scores,
+  and stays inside its pane at the six sizes below; the drawing itself is not looked at. A second file with one value out of range is refused with the
+  reason and the field's name, in both languages. The real ears' anatomy needs their files and is checked by hand;
+- at the sizes a window really has on a laptop, the screen less the menu bar and Dock (1280 × 686, 1352 × 764,
+  1440 × 786, 1500 × 868, 1500 × 936 and 1680 × 936, as an emulated viewport, so exact on any screen), with the inner-ear
+  panel open in English and Turkish and with the example ears' pane, finds nothing running past its pane or the window,
+  the status bar inside it, the panel beside the scene where the two share 660 px, and the scene's shorter side at least
+  340, 400, 440 and then 480 px; with the region editor open at 1280 × 686, the panel under the scene, the scene keeping
+  65% of the height or more (`lib/layout-edges.cjs`). The panel here holds only the failed download, so what it
+  holds with a result (A, B, the wall and the switches in view, the angle marks in the scene) is checked by hand with
+  the model;
+- in a window too low to show the whole list, opens the checklist with the switch on, then ticks the switch with the
+  checklist open and another row picked: each time the list goes down to the cochlea rows and the bar under it shows
+  Cochlea A;
+- opens a smoke CT (`fixtures/make-smoke-study.mjs`), whose description names no checklist: with the switch on it starts
+  on the temporal-bone list;
+- unticks the switch there, starts a Keros caliper on the sinus list and ticks the switch: the list turns to the
+  temporal bone's and the caliper ends;
+- measures Cochlea A there: the record keeps the checklist on that list. Then it chooses the sinus list and the
+  temporal-bone list in turn: the list goes down to the cochlea rows again.
+
+CI's desktop job (screens shard) and `tools/verify.sh` run it.
+
+```sh
+node tools/fixtures/make-temporal-study.mjs /tmp/temporal-study
+node tools/check-cochlear-view.cjs /tmp/temporal-study test-results/cochlear-view
+```
 
 ## Comparison with an earlier study
 

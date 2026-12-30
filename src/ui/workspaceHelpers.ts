@@ -1,3 +1,4 @@
+import { researchFeatures, type ResearchFeature } from './research';
 import { measurementTools } from '../domain/measurementRecovery';
 import { add, cross, dot, getPlaneFrame, isProjection, scale, sliceAtWorld, sliceCount, sub } from '../imaging/geometry';
 import { nearestTouchpadSpeed, TOUCHPAD_SPEED } from '../imaging/interaction';
@@ -52,6 +53,8 @@ export type Settings = {
   singleKeys: boolean;
   /** Cine speed, frames a second: a whole number from 1; while a series plays, at most its slice count. */
   cineFps: number;
+  /** Research features the reader turned on (ui/research.ts): none unless asked for. */
+  research: ResearchFeature[];
 };
 
 const SUV_NORMALIZATIONS: readonly SuvNormalization[] = ['bw', 'lbm', 'bsa'];
@@ -138,8 +141,9 @@ export const makeSlot = (): Slot => ({ id: crypto.randomUUID(), seriesId: null, 
 /** The plane a pane shows, as its centre and normal; none for a projection or an empty pane. */
 export const shownPlane = (volume: Volume | undefined, view: ViewState) => {
   if (!volume || isProjection(volume.series, view)) return null;
-  const { center, normal } = getPlaneFrame(volume.series, view);
-  return { center, normal };
+  // The plane's own axes and size too, so a desktop check can find a patient point on screen in a tilted plane.
+  const { center, normal, u, v, widthMm, heightMm } = getPlaneFrame(volume.series, view);
+  return { center, normal, u, v, widthMm, heightMm };
 };
 
 /** Two views of one plane, tilted alike: they differ at most in the slice shown, and in how it is shown. */
@@ -172,7 +176,7 @@ export function readSettings(): Settings {
     linked: true, panel: null, showCrosshair: true, showReferences: true,
     showOverlay: true, hidePatientData: false, hideMeasurements: false, showScale: false, showPointerValue: false,
     mouseBindings: { middle: 'pan', right: 'zoom' }, wheelAction: 'scroll', touchpadSpeed: TOUCHPAD_SPEED.default,
-    reverseWheel: false, measurementUnits: 'auto', suvNormalization: 'bw', singleKeys: true, cineFps: 10,
+    reverseWheel: false, measurementUnits: 'auto', suvNormalization: 'bw', singleKeys: true, cineFps: 10, research: [],
   };
   try {
     const stored = JSON.parse(localStorage.getItem('veacom:workspace:v2') ?? 'null');
@@ -199,6 +203,7 @@ export function readSettings(): Settings {
       suvNormalization: SUV_NORMALIZATIONS.includes(stored.suvNormalization) ? stored.suvNormalization : defaults.suvNormalization,
       singleKeys: stored.singleKeys !== false,
       cineFps: Number.isInteger(stored.cineFps) && stored.cineFps >= 1 && stored.cineFps <= 100_000 ? stored.cineFps : defaults.cineFps,
+      research: researchFeatures(stored.research),
     };
   } catch { return defaults; }
 }

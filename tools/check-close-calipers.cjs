@@ -4,7 +4,9 @@
 // measures again and undo takes it back. Started off its plane, a caliper turns its pane to that plane and the bone
 // window and says so with Undo. Esc ends one; "Copy for the report" gives every value with its side and slice, and the
 // theatre card prints them on one A4 page (the print dialog is replaced by Electron's printToPDF of the same page).
-// Screenshots in English and Turkish.
+// Screenshots in English and Turkish. Last, on a smoke CT (tools/fixtures/make-smoke-study.mjs), whose description names
+// no checklist: every CT offers both lists, the one the reader chose stays, and a caliper under way ends when the
+// checklist no longer shows its row.
 // usage: node tools/check-close-calipers.cjs SINUS_STUDY [OUTPUT_DIR]
 const { _electron: electron } = require('playwright');
 const fs = require('node:fs/promises');
@@ -45,9 +47,13 @@ async function main() {
     const settled = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     const pane = page.locator('.viewport-cell.is-active [data-testid="dicom-viewport"]');
     const checklist = page.getByTestId('preop-checklist');
+    // The two lists, above the rows on every CT: which is offered, and which one is shown.
+    const lists = checklist.locator('[data-action="checklist-kind"]');
+    const offered = () => lists.evaluateAll(buttons => buttons.map(button => `${button.textContent}${button.getAttribute('aria-checked') === 'true' ? ' (shown)' : ''}`));
+    const sinusShown = ['Sinus CT · before surgery (shown)', 'Temporal bone CT · before surgery'], temporalShown = ['Sinus CT · before surgery', 'Temporal bone CT · before surgery (shown)'];
     await page.getByTestId('tool-assessment').click();
     await checklist.waitFor();
-    assert.equal(await checklist.locator('.preop-kind-name').textContent(), 'Sinus CT · before surgery', 'The sinus CT opens the CLOSE checklist.');
+    assert.deepEqual(await offered(), sinusShown, 'The sinus CT opens the CLOSE checklist, and offers the other list too.');
 
     // A plane through the fixture: coronal at y, or sagittal at x; the image fills the pane, centred.
     const show = async (plane, at) => {
@@ -471,6 +477,101 @@ async function main() {
     await shownPlane('coronal');
     assert.equal(await bar.getAttribute('data-detail-item'), 'lamina');
     check('Yes notes the slice on the item\'s plane by itself and No takes it away; Show goes to it; Enter on a row shows its item');
+
+    // A caliper ends with its row, and the list the reader chose stays. A CT whose descriptions name no list (the smoke
+    // CT, opened through the menu) starts on the sinus list. Until the reader turns it to the other list, the list
+    // follows the series shown, also after a press on the list already shown, which changes nothing: a series of that
+    // study whose description names the temporal bone turns it, which takes the rows away, so the caliper under way
+    // ends and the left button gets its tool back. Choosing the other list ends the caliper too, and the checklist's
+    // keys work again. A list the reader chose stays when the pane goes to the series that names the other, and so
+    // does its caliper; Clear keeps the choice.
+    const count = checklist.locator('.preop-count');
+    assert.doesNotMatch(await count.textContent(), /^0 \//, 'The sinus CT has rows marked.');
+    const generator = path.join(__dirname, 'fixtures', 'make-smoke-study.mjs'), unnamed = path.join(userData, 'unnamed-study');
+    await fs.mkdir(unnamed);
+    execFileSync(process.execPath, [generator, path.join(unnamed, 'plain')]);
+    execFileSync(process.execPath, [generator, path.join(unnamed, 'temporal'), '--series-index=2', '--description=Synthetic temporal bone CT']);
+    await desktop.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }); }, unnamed);
+    await page.getByTestId('tool-open').click(); await page.locator('[data-action="toolbar-open-folder"]').click();
+    const showSeries = async description => {
+      await page.waitForFunction(text => window.__VEACOM_TEST__.state().series.some(item => item.description === text), description, { timeout: 90_000 });
+      const { id } = (await page.evaluate(() => window.__VEACOM_TEST__.state())).series.find(item => item.description === description);
+      if (await page.evaluate(() => window.__VEACOM_TEST__.state().activeSeriesId) !== id) await page.locator(`[data-testid="series-${id}"]`).click();
+      await page.waitForFunction(id => window.__VEACOM_TEST__.state().activeSeriesId === id && window.__VEACOM_TEST__.state().fullVolumeLoaded, id, { timeout: 90_000 });
+    };
+    const hint = page.getByTestId('caliper-hint');
+    const windowTool = () => page.getByTestId('tool-quick-window').getAttribute('aria-pressed');
+    await showSeries('Synthetic CI smoke CT');
+    // That study's own checklist, with nothing marked yet.
+    await count.filter({ hasText: /^0 \// }).waitFor();
+    assert.deepEqual(await offered(), sinusShown, 'A CT that names no list starts on the sinus list.');
+    await select('keros');
+    await caliperButton('keros', 'right').click();
+    await hint.waitFor();
+    await lists.first().click();
+    await settled();
+    assert.equal(await caliperButton('keros', 'right').getAttribute('aria-pressed'), 'true', 'A press on the list already shown ends nothing.');
+    await showSeries('Synthetic temporal bone CT');
+    await settled();
+    assert.deepEqual(await offered(), temporalShown, 'That press chose nothing: the list follows the series that names the other list, and offers both.');
+    await hint.waitFor({ state: 'detached' });
+    assert.equal(await windowTool(), 'true', 'The left button has its window tool back.');
+    await showSeries('Synthetic CI smoke CT');
+    await settled();
+    assert.deepEqual(await offered(), sinusShown, 'With no list chosen, the list follows the series shown.');
+    await select('keros');
+    await caliperButton('keros', 'right').click();
+    await hint.waitFor();
+    await lists.last().click();
+    await hint.waitFor({ state: 'detached' });
+    assert.equal(await windowTool(), 'true', 'The left button has its window tool back.');
+    await checklist.locator('h2').focus();
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await page.evaluate(() => document.activeElement?.closest('[data-item]')?.dataset.item), 'sscd', 'The checklist\'s keys work again: ↓ from the heading goes to the first row of the list now shown.');
+    await lists.first().click();
+    await select('keros');
+    assert.equal(await caliperButton('keros', 'right').getAttribute('aria-pressed'), 'false', 'Back on the sinus list, no caliper is under way.');
+    await caliperButton('keros', 'right').click();
+    await hint.waitFor();
+    await showSeries('Synthetic temporal bone CT');
+    await settled();
+    assert.deepEqual(await offered(), sinusShown, 'The list the reader chose stays on a series that names the other.');
+    assert.equal(await caliperButton('keros', 'right').getAttribute('aria-pressed'), 'true', 'Its caliper stays under way.');
+    await checklist.locator('[data-action="checklist-clear"]').click();
+    await settled();
+    assert.deepEqual(await offered(), sinusShown, 'Clear keeps the choice.');
+    check('Every CT offers both lists and the one chosen stays; a caliper under way ends when the checklist no longer shows its row: the other list chosen, or a series that names the other list shown');
+
+    // Clear empties the list shown. The other list is not on screen, so what is marked and noted there stays, and a
+    // Clear with nothing marked on the list shown offers no Undo.
+    await lists.last().click();
+    await hint.waitFor({ state: 'detached' });
+    await pick('sscd', 'right', 'Yes');
+    await count.filter({ hasText: /^1 \// }).waitFor();
+    await lists.first().click();
+    await count.filter({ hasText: /^0 \// }).waitFor();
+    await checklist.locator('[data-action="checklist-clear"]').click();
+    await settled();
+    assert.equal(await checklist.locator('.preop-undo').count(), 0, 'With nothing marked on the list shown, Clear offers no Undo.');
+    await lists.last().click();
+    await settled();
+    assert.equal(await answer('sscd', 'right'), 'Yes', 'Clear on the sinus list leaves the temporal bone list\'s answer.');
+    await lists.first().click();
+    await pick('haller', 'left', 'No');
+    await select('haller');
+    await detail('haller', 'left').locator('[data-action="checklist-note"]').click();
+    const noted = await value('haller', 'left');
+    assert.match(noted ?? '', /\d/, 'The sinus list has a slice noted.');
+    await lists.last().click();
+    await count.filter({ hasText: /^1 \// }).waitFor();
+    await checklist.locator('[data-action="checklist-clear"]').click();
+    await count.filter({ hasText: /^0 \// }).waitFor();
+    assert.equal(await checklist.locator('.preop-undo').textContent(), 'Checklist cleared.Undo', 'Clear says what it took away, with Undo.');
+    assert.equal(await answer('sscd', 'right'), null, 'Clear empties the list shown.');
+    await lists.first().click();
+    await settled();
+    assert.deepEqual([await answer('haller', 'left'), await value('haller', 'left')], ['No', noted], 'Clear on the temporal bone list leaves the sinus list\'s answer and note.');
+    check('Clear empties the list shown: what is marked and noted in the other list stays, and a Clear with nothing marked on the list shown offers no Undo');
 
     assert.deepEqual(errors, [], 'No page errors.');
     await fs.writeFile(path.join(output, 'close-calipers-checks.json'), JSON.stringify({ checks, errors }, null, 2));

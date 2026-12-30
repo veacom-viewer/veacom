@@ -1,8 +1,11 @@
 'use strict';
 const http = require('node:http');
+const { createHash } = require('node:crypto');
+const { readFileSync } = require('node:fs');
 const { validReport } = require('../../electron/crash-schema.cjs');
 
 const path = '/v1/crashes';
+const schemaDigest = createHash('sha256').update(readFileSync(require.resolve('../../electron/crash-schema.cjs'))).digest('hex');
 const maxBytes = 1024;
 const identityEndpoint = 'http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity';
 const strings = fields => Object.entries(fields).map(([key, value]) => ({ key, value: { stringValue: value } }));
@@ -36,6 +39,11 @@ function createServer({ storageUrl, fetchImpl = fetch, getToken = identityToken,
   let available = 60, last = Date.now();
   return http.createServer({ requestTimeout: 10_000, headersTimeout: 10_000, maxHeaderSize: 8192 }, async (req, res) => {
     const finish = status => { res.writeHead(status, { 'cache-control': 'no-store' }); res.end(); };
+    // A release can check the deployed validator without recording a fault or reaching storage.
+    if (req.method === 'HEAD' && req.url === path) {
+      res.setHeader('X-VEAcom-Crash-Schema', schemaDigest);
+      return finish(204);
+    }
     if (req.method !== 'POST' || req.url !== path) return finish(404);
     if (req.headers['content-type']?.split(';')[0] !== 'application/json' || req.headers['content-encoding']) return finish(415);
     const now = Date.now();

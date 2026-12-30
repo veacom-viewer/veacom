@@ -17,7 +17,8 @@
   "comparison": "Exact decoded RGBA; no tolerance or excluded regions.",
   "capture": "The export window: Pictures, this image, PNG, all annotations, into the export folder (tools/capture-export.cjs).",
   "changes": [
-    "2026-11-07: re-captured after veacom-viewer/veacom-private#26 narrowed the pane slice bar from 28 to 14 px. The image area of the 512 px pane widened from 482 to 496 px, so the same image is drawn 2.9% larger and 7 px further right. With the old 28 px margin forced, the new capture equals the previous golden (49ec3b94…) pixel for pixel."
+    "2026-11-07: re-captured after veacom-viewer/veacom-private#26 narrowed the pane slice bar from 28 to 14 px. The image area of the 512 px pane widened from 482 to 496 px, so the same image is drawn 2.9% larger and 7 px further right. With the old 28 px margin forced, the new capture equals the previous golden (49ec3b94…) pixel for pixel.",
+    "2026-12-03: re-captured after veacom-viewer/veacom#124 (d81de679) interpolated acquired frames shown larger than their matrix (bilinear, window after) where the nearest stored pixel was drawn. ct-small is a 256 matrix drawn 1.9375 times larger, so 74,187 of the picture's 262,144 pixels changed and the picture holds 254 grey levels where it held 62. The image's place (496 px square from x=1, y=8) and the black around it did not change. With the nearest pixel forced on 2ffed148, the capture equals the previous golden (5f51e6ae…) pixel for pixel. The new capture is within 0.51 grey level of the stored slice interpolated in double precision."
   ],
-  "pngSha256": "5f51e6aede21dac9cdd637a322b8cac85b7ac943a7560bdbc0a2ec96c882719c"
+  "pngSha256": "1ef3e8fa1f1e11d21fd2d35cece61db81db5bcaa81030d0f9c37ca2754559707"
 }

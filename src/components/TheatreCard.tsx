@@ -16,9 +16,11 @@ function SideCell({ checked, span }: { checked: CheckedSide; span?: number }) {
 
 /** The checklist on one printed page for theatre: the patient, each item's right and left side with its answer, its
  * measurement and where it was seen, and how many sides are not marked. It is only ever printed (TheatreCard.css). */
-export function TheatreCard({ series, state, hidePatient, printedAt }: { series: Series; state: ChecklistState; hidePatient: boolean; printedAt: Date }) {
+export function TheatreCard({ series, state, research, hidePatient, printedAt }: { series: Series; state: ChecklistState;
+  /** The research rows are in the list on screen (checklistGroups): the card prints the same rows. */
+  research: boolean; hidePatient: boolean; printedAt: Date }) {
   const { locale, t } = useTranslation();
-  const groups = checklistRows(state.kind, state.answers, state.notes, locale);
+  const groups = checklistRows(state.kind, state.answers, state.notes, locale, research);
   const sides = groups.flatMap(group => group.items.flatMap(item => item.sides));
   // As the image's corner gives it, unless the reader hid the patient's data.
   const identity = hidePatient ? [t('card.patientHidden')] : topLeftLines(series, false, t).map(line => line.text);

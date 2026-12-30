@@ -223,9 +223,9 @@ export function restoreCarve(mask: Uint8Array, indices: Uint32Array): void {
   for (const index of indices) if (mask[index] === 1) mask[index] = 0;
 }
 
-const CUBE: readonly Vec3[] = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+export const CUBE: readonly Vec3[] = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
 // A shared 0–6 body diagonal gives matching triangulation on adjacent cube faces.
-const TETRAHEDRA = [[0, 5, 1, 6], [0, 1, 2, 6], [0, 2, 3, 6], [0, 3, 7, 6], [0, 7, 4, 6], [0, 4, 5, 6]] as const;
+export const TETRAHEDRA = [[0, 5, 1, 6], [0, 1, 2, 6], [0, 2, 3, 6], [0, 3, 7, 6], [0, 7, 4, 6], [0, 4, 5, 6]] as const;
 
 interface SurfaceVertex { point: Vec3; scalar: number; kept: number }
 function interpolateVertex(a: SurfaceVertex, b: SurfaceVertex, fraction: number): SurfaceVertex {

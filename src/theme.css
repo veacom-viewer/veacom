@@ -55,6 +55,16 @@
   --overlay-text: #e6e8eb;
   --measure: #ffcc00;
   --label-chip: rgba(11, 13, 17, .8);
+  /* The surrounding-anatomy preview (research): colour says the kind of structure and nothing else, matte and muted. The
+     3D scene reads these tokens (src/ui/anatomyScene.ts); the inner ear keeps the cast of the inner-ear view. */
+  --anatomy-cast: #f1e8d8;
+  --anatomy-ossicle: #cbbd9d;
+  --anatomy-nerve: #c8a44e;
+  --anatomy-chorda: #ddc98f;
+  --anatomy-artery: #a65a52;
+  --anatomy-vein: #5d7698;
+  --anatomy-neutral: #9aa0aa;
+  --anatomy-line: #e4e7ec;
   /* The crosshair and measuring tools' pointer, drawn by the app: the crosshair marker's "+" in --overlay-text on a
      --bg-image rim, hotspot at its centre. The system crosshair inverts what is under it: over it the green marker turns
      pink and yellow drawings blue. A data URL cannot read tokens: keep its colours in step with them. */

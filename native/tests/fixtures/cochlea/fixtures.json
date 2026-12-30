@@ -1,0 +1,14 @@
+{
+ "module": "prepare/reference.py",
+ "module_sha256": "e9920c901b02202d646a20d03ebc57d897112641c7adaf617e7fc5423c247820",
+ "params_version": "ref-v2",
+ "written_by": "checks/make_parity_fixtures.py",
+ "phantom_cases": [
+  "phantom_fine_r_cochlea",
+  "phantom_fine_l_vestibule_torus",
+  "phantom_ct_r_vestibule_torus",
+  "phantom_fine_r_solid_cap_400",
+  "phantom_fine_l_solid_cap_notch",
+  "phantom_fine_r_neck_540_600"
+ ]
+}
