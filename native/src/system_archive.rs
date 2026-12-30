@@ -217,11 +217,7 @@ fn write_entries(
             continue;
         }
         if !matches!(entry.kind, b'0' | 0) {
-            return Err(anyhow::Error::from(coded!(
-                "rar.link",
-                "RAR links and special files are not accepted"
-            ))
-            .into());
+            return Err(crate::rar_headers::link().into());
         }
         if entry.size > limits.file_bytes {
             return Err(anyhow::Error::from(coded!(

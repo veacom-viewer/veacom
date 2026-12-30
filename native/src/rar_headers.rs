@@ -44,6 +44,12 @@ pub(crate) fn too_many() -> anyhow::Error {
         "RAR contains too many entries"
     ))
 }
+pub(crate) fn link() -> anyhow::Error {
+    anyhow!(coded!(
+        "rar.link",
+        "RAR links and special files are not accepted"
+    ))
+}
 fn part() -> anyhow::Error {
     anyhow!(coded!(
         "rar.part",
@@ -91,8 +97,8 @@ impl Walk<'_> {
 }
 
 /// The CRC-32 of each file in `archive`, in its order, folders left out. Fails with the reason unless `archive` is a
-/// RAR archive that reaches its end header, is no part of a set, hides no headers and holds at most `most` files,
-/// each with a CRC-32. An archive that passes is left at its start, for the reader.
+/// RAR archive that reaches its end header, is no part of a set, encrypts nothing, holds no links and at most `most`
+/// files, each with a CRC-32. An archive that passes is left at its start, for the reader.
 pub(crate) fn check(archive: &mut File, most: usize) -> Result<Vec<u32>> {
     archive.rewind()?;
     let mut walk = Walk {
@@ -168,7 +174,7 @@ fn rar5(walk: &mut Walk) -> Result<()> {
         let (Some(kind), Some(flags)) = (vint(&mut fields), vint(&mut fields)) else {
             bail!(damaged())
         };
-        // Header flags 1 and 2: the sizes of an extra area, which is not read here, and of the data area.
+        // Header flags 1 and 2: the sizes of an extra area, which ends the header, and of the data area.
         let mut size_if = |flag| {
             if flags & flag == 0 {
                 Some(0)
@@ -176,7 +182,7 @@ fn rar5(walk: &mut Walk) -> Result<()> {
                 vint(&mut fields)
             }
         };
-        let (Some(_extra), Some(data)) = (size_if(1), size_if(2)) else {
+        let (Some(extra), Some(data)) = (size_if(1), size_if(2)) else {
             bail!(damaged())
         };
         match kind {
@@ -200,6 +206,14 @@ fn rar5(walk: &mut Walk) -> Result<()> {
                 if flags & 0x0018 != 0 {
                     bail!(part());
                 }
+                let Some((fields, extra)) = usize::try_from(extra)
+                    .ok()
+                    .and_then(|extra| fields.len().checked_sub(extra))
+                    .map(|at| fields.split_at(at))
+                else {
+                    bail!(damaged())
+                };
+                extra5(extra)?;
                 match file5(fields) {
                     Some(Entry::Folder) => {}
                     Some(Entry::File(Some(crc))) => walk.list(crc)?,
@@ -214,6 +228,29 @@ fn rar5(walk: &mut Walk) -> Result<()> {
             bail!(damaged());
         }
     }
+}
+
+/// The extra area of a RAR 5 file header: records of a size, a type and data. An encrypted file or a reference to
+/// another file is refused here, since older readers hand over the encrypted bytes, or an empty file, without a word
+/// (libarchive 3.7).
+fn extra5(mut area: &[u8]) -> Result<()> {
+    const ENCRYPTION: u64 = 1;
+    const REDIRECTION: u64 = 5;
+    while !area.is_empty() {
+        let record = vint(&mut area)
+            .and_then(|size| usize::try_from(size).ok())
+            .and_then(|size| area.split_at_checked(size));
+        let Some((mut record, rest)) = record else {
+            bail!(damaged())
+        };
+        match vint(&mut record) {
+            Some(ENCRYPTION) => bail!(protected()),
+            Some(REDIRECTION) => bail!(link()),
+            Some(_) => area = rest,
+            None => bail!(damaged()),
+        }
+    }
+    Ok(())
 }
 
 enum Entry {
@@ -510,6 +547,49 @@ mod tests {
         ]
         .concat();
         assert_eq!(scratch.refusal(&hidden).as_deref(), Some("rar.protected"));
+    }
+
+    /// A file header with an extra area, and the file's data.
+    fn file_with_extra(extra: &[u8]) -> Vec<u8> {
+        let fields: [&[u8]; 9] = [
+            &written(extra.len() as u64),
+            &written(3),
+            &written(4),
+            &written(3),
+            &written(0x20),
+            &crc(b"one"),
+            &[0, 0, 1],
+            b"x",
+            extra,
+        ];
+        [header(2, 3, &fields), b"one".to_vec()].concat()
+    }
+
+    #[test]
+    fn an_encrypted_file_and_a_reference_to_another_are_named_by_the_extra_area() {
+        let mut scratch = Scratch::new();
+        let mut read = |extra: &[u8]| scratch.read(&archive(0, &[file_with_extra(extra)], 0));
+        let refused = |code: &str| Err(code.to_owned());
+        // A record is its size, its type and its data. Type 3 holds times, which say nothing against the file.
+        let times = [6, 3, 2, 0, 0, 0, 0];
+        assert_eq!(read(&times), Ok(vec![sum(b"one")]));
+        // Type 1: the file is encrypted, and the archive's headers are not.
+        let encrypted = [&[37, 1, 0, 0, 15][..], &[7; 33]].concat();
+        assert_eq!(read(&encrypted), refused("rar.protected"));
+        let after_times = [&times[..], &encrypted].concat();
+        assert_eq!(read(&after_times), refused("rar.protected"));
+        // Type 5: a link, or a copy of a file already in the archive (5), named by its path.
+        for kind in 1..=5 {
+            assert_eq!(read(&[5, 5, kind, 0, 1, b'y']), refused("rar.link"));
+        }
+        // A record longer than the area, one without a type, and an area longer than its header.
+        assert_eq!(read(&[9, 3, 2]), refused("rar.damaged"));
+        assert_eq!(read(&[0]), refused("rar.damaged"));
+        let too_long = header(2, 1, &[&written(100), &written(4), &written(0)]);
+        assert_eq!(
+            scratch.refusal(&archive(0, &[too_long], 0)).as_deref(),
+            Some("rar.damaged")
+        );
     }
 
     /// A RAR 4 block: its CRC-16, type, flags, size and fields.
