@@ -30,8 +30,9 @@ module.exports = {
     allowToChangeInstallationDirectory: true,
     buildUniversalInstaller: false,
     // "Open with VEAcom" in Explorer for folders, drives, ZIP and DICOMDIR files, and VEAcom under "Open with" for
-    // .dcm files; the uninstaller removes them.
-    include: 'packaging/explorer-entries.nsh',
+    // .dcm files; the uninstaller removes them. Both programs also find a running VEAcom without starting another
+    // program (packaging/running-app.nsh).
+    include: 'packaging/installer.nsh',
   },
   mac: {
     ...base.mac,
