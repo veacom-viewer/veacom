@@ -99,7 +99,7 @@ export function match(arrangements: readonly Arrangement[], trigger: Trigger, co
 export function resolveRoles(arrangement: Arrangement, series: readonly Series[], picked?: Series, session: readonly Series[] = series): Record<string, Series> | null {
   const roles: Record<string, Series> = {};
   const pickedSpec = Object.hasOwn(arrangement.roles, 'picked') ? arrangement.roles.picked : undefined;
-  if (pickedSpec) { if (!picked || !ofKind(pickedSpec, picked)) return null; roles.picked = picked; }
+  if (pickedSpec) { if (!picked || !ofKind(pickedSpec, picked, session)) return null; roles.picked = picked; }
   else if (picked) roles.picked = picked;
   const pending = Object.entries(arrangement.roles).filter(([name]) => name !== 'picked');
   // Each role after its anchor; a role whose anchor nothing can fill leaves the arrangement unfilled.

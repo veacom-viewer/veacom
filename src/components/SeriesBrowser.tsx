@@ -281,7 +281,7 @@ export function SeriesMenuItems({ series, activeId, shown, onSelect }: {
     {index > 0 && <MenuDivider />}
     {patients.length > 1 && <MenuHeading>{patient.first.patientName.replaceAll('^', ' ').trim() || patient.first.patientId || '—'}</MenuHeading>}
     {patient.studies.flatMap(study => study.items.map(item => {
-      const guess = shownGuess(item, sequenceGuess(item, t)), reference = references.get(item.id);
+      const guess = shownGuess(item, sequenceGuess(item, t, series)), reference = references.get(item.id);
       return <MenuItem action="segmentation-kind" key={item.id} kind={item.segmentation ? 'checkbox' : 'radio'}
         checked={item.segmentation ? shown.has(item.id) : activeId === item.id || (reference !== undefined && reference.id === activeId)}
         meta={`${item.modality} · ${item.dimensions[2] + Number(reference !== undefined)}`} onClick={() => onSelect(item)}>
@@ -334,7 +334,7 @@ function SeriesList({ filters, series, activeId, loadingIds, shownSegmentations,
   };
   const findButton = useRef<HTMLButtonElement>(null), searchInput = useRef<HTMLInputElement>(null);
   useEffect(() => { usage.touch('panel'); }, [search, searchOpen, collapsed]);
-  const guesses = new Map(series.map(item => [item.id, sequenceGuess(item, t)]));
+  const guesses = new Map(series.map(item => [item.id, sequenceGuess(item, t, series)]));
   const query = foldSearch(search.trim());
   const searching = Boolean(query);
   const searchIndex = searching ? new Map(series.map(item => [item.id, searchText(item, guesses.get(item.id))])) : null;
