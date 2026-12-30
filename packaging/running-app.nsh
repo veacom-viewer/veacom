@@ -15,6 +15,8 @@
 ; Cancel while it is still there. A silent run takes OK and then Cancel: it ends VEAcom, or stops with exit code 2
 ; when it cannot.
 ;
+; An installer that lies in the folder of an installed VEAcom stops before it changes anything (customHeader, below).
+;
 ; tools/check-windows-package.ps1 records every program the installer and the uninstaller start, and runs both
 ; over a running VEAcom.
 
@@ -25,6 +27,27 @@
 !else
   !define VEACOM_RUNNING "veacomRunning"
 !endif
+
+; The name Windows keeps for a folder or a file on its volume's device, or "" when it cannot be opened.
+;   Push <path>   Call   Pop <name>
+Function ${VEACOM_RUNNING}Name
+  Exch $R0  ; the path, then its name
+  Push $R1  ; the folder or file, opened
+  Push $R2  ; the length of its name
+  System::Call 'kernel32::CreateFileW(w R0, i 0, i 7, p 0, i 3, i 0x02000000, p 0) p .R1' ; OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS: also a folder
+  StrCpy $R0 ""
+  ${If} $R1 P<> -1
+    System::Call 'kernel32::GetFinalPathNameByHandleW(p R1, w .R0, i ${NSIS_MAX_STRLEN}, i 0xA) i .R2' ; VOLUME_NAME_NT | FILE_NAME_OPENED
+    System::Call 'kernel32::CloseHandle(p R1)'
+    ${If} $R2 = 0
+    ${OrIf} $R2 >= ${NSIS_MAX_STRLEN}
+      StrCpy $R0 ""
+    ${EndIf}
+  ${EndIf}
+  Pop $R2
+  Pop $R1
+  Exch $R0
+FunctionEnd
 
 ; Counts the processes that run a program from $INSTDIR or a folder below it. This process is left out, and so is
 ; the file of $INSTDIR named first: the uninstaller, which stays in the folder for a moment after it has started
@@ -43,7 +66,7 @@ Function ${VEACOM_RUNNING}Processes
   Push $R3  ; snapshot of the running processes
   Push $R4  ; one entry of it, a PROCESSENTRY32W
   Push $R5  ; a process id
-  Push $R6  ; the install folder, then a process, opened to be queried
+  Push $R6  ; a process, opened to be queried
   Push $R7  ; a program file
   Push $R8  ; the install folder, with its backslash
   Push $R9  ; the length of that text
@@ -53,17 +76,9 @@ Function ${VEACOM_RUNNING}Processes
   Push $3   ; a call's result, 2 for the file never counted, then the process opened to be ended
   StrCpy $R2 0
   StrCpy $R3 -1
-  StrCpy $R8 ""
-  StrCpy $R7 $INSTDIR
-  System::Call 'kernel32::CreateFileW(w R7, i 0, i 7, p 0, i 3, i 0x02000000, p 0) p .R6' ; OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS: a folder
-  ${If} $R6 P<> -1
-    System::Call 'kernel32::GetFinalPathNameByHandleW(p R6, w .R8, i ${NSIS_MAX_STRLEN}, i 0xA) i .r3' ; VOLUME_NAME_NT | FILE_NAME_OPENED
-    System::Call 'kernel32::CloseHandle(p R6)'
-    ${If} $3 = 0
-    ${OrIf} $3 >= ${NSIS_MAX_STRLEN}
-      StrCpy $R8 ""
-    ${EndIf}
-  ${EndIf}
+  Push $INSTDIR
+  Call ${VEACOM_RUNNING}Name
+  Pop $R8
   ; Without that name no process can be matched, and the caller's test of the program file decides.
   ${If} $R8 != ""
     StrCpy $R8 "$R8\"
@@ -149,14 +164,15 @@ FunctionEnd
 
 !macro customCheckAppRunning
   Push $R0  ; how many processes of VEAcom were found
-  Push $R1  ; 1 once VEAcom may be ended: the user said OK, or VEAcom started this update
+  Push $R1  ; 1 once VEAcom may be ended: the user said OK, or this is part of an update
   Push $R2  ; how many rounds left VEAcom running
   Push $R3  ; 1 while VEAcom's program file is running
   Push $R9  ; ${isUpdated} uses it
   StrCpy $R1 0
   StrCpy $R2 0
   ${If} ${isUpdated}
-    ; The VEAcom that started this update is closing by itself.
+    ; The installer runs the older release's uninstaller with --updated; the app's own updater does not pass it
+    ; (electron/updates.cjs). A VEAcom that is still closing gets a moment to do so.
     Sleep 300
   ${EndIf}
   ; Without an installed VEAcom there is nothing to look for: a first install lists no processes at all.
@@ -205,4 +221,82 @@ FunctionEnd
   Pop $R2
   Pop $R1
   Pop $R0
+!macroend
+
+!ifndef BUILD_UNINSTALLER
+; Whether this installer's own file is in the given folder or below it, compared as in the scan above.
+;   Push <folder>   Call   Pop <1 when it is, else 0>
+Function veacomInstallerIn
+  Exch $R0  ; the folder, its name with its backslash, then the result
+  Push $R1  ; the installer's name, then the start of it
+  Push $R2  ; the length of the folder's name, then 2 when that start is the folder
+  Push $R0
+  Call veacomRunningName
+  Pop $R0
+  Push $EXEPATH
+  Call veacomRunningName
+  Pop $R1
+  StrCpy $R2 0
+  ${If} $R0 != ""
+    StrCpy $R0 "$R0\"
+    StrLen $R2 $R0
+    StrCpy $R1 $R1 $R2
+    System::Call 'kernel32::CompareStringOrdinal(w R1, i -1, w R0, i -1, i 1) i .R2'
+  ${EndIf}
+  StrCpy $R0 0
+  ${If} $R2 = 2
+    StrCpy $R0 1
+  ${EndIf}
+  Pop $R2
+  Pop $R1
+  Exch $R0
+FunctionEnd
+!endif
+
+; The installer runs the uninstaller of the VEAcom it replaces, and that one ends every program that runs from its
+; folder. An installer started from there would be ended too, and VEAcom removed with nothing to put in its place.
+; So such an installer stops first.
+;
+; This is a section of its own because the template skips customCheckAppRunning in the elevated process of an
+; all-users install. The template inserts customHeader before its install section, and sections run in that order.
+; The registered folders are looked at as well as $INSTDIR: the uninstaller runs where VEAcom was installed, also
+; when another folder was chosen for the new one.
+!macro customHeader
+  !ifndef BUILD_UNINSTALLER
+    Section "-veacomInstallerFolder"
+      Push $R0  ; 1 when the installer is in the folder
+      Push $R1  ; the folder
+      StrCpy $R0 0
+      StrCpy $R1 $INSTDIR
+      ${If} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+        Push $R1
+        Call veacomInstallerIn
+        Pop $R0
+      ${EndIf}
+      ${If} $R0 = 0
+        ReadRegStr $R1 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+        Push $R1
+        Call veacomInstallerIn
+        Pop $R0
+      ${EndIf}
+      ${If} $R0 = 0
+        ReadRegStr $R1 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
+        Push $R1
+        Call veacomInstallerIn
+        Pop $R0
+      ${EndIf}
+      ${If} $R0 = 1
+        ; Turkish (1055) when the installer's own messages are in Turkish, or English for every other language.
+        ${If} $LANGUAGE = 1055
+          MessageBox MB_OK|MB_ICONEXCLAMATION "Bu kurulum dosyası, kurulu ${PRODUCT_NAME} uygulamasının klasöründe:$\r$\n$R1$\r$\n$\r$\nKurulum bu klasördeki dosyaları siler. Kurulum dosyasını başka bir klasöre, örneğin İndirilenler klasörüne taşıyıp yeniden çalıştırın." /SD IDOK
+        ${Else}
+          MessageBox MB_OK|MB_ICONEXCLAMATION "This installer is in the folder of the installed ${PRODUCT_NAME}:$\r$\n$R1$\r$\n$\r$\nInstalling removes the files in that folder. Move the installer to another folder, such as Downloads, and run it again." /SD IDOK
+        ${EndIf}
+        SetErrorLevel 2
+        Quit
+      ${EndIf}
+      Pop $R1
+      Pop $R0
+    SectionEnd
+  !endif
 !macroend

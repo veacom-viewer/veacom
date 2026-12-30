@@ -6,7 +6,8 @@
 #   -Action Uninstall  silent uninstall: folder, registration, Explorer entries and processes gone
 #   -Action Running    the installer and the uninstaller over a VEAcom that runs from the install folder: in a
 #                      window they ask first, Cancel leaves VEAcom running and OK ends it; a silent run ends it.
-#                      A VEAcom that runs from another folder keeps running through all of it
+#                      A VEAcom that runs from another folder keeps running through all of it. An installer that
+#                      lies in the install folder stops with exit code 2 and leaves the install as it was
 #   -Action Update     the installer over the older release -Previous while that release runs: every file of
 #                      the package replaces the older one
 # Each action writes <action>.json into -Output and throws on any failure. Install also writes the installed
@@ -292,6 +293,25 @@ elseif ($Action -eq 'Running') {
         Assert-Ended $Silent.run $Folder $Other
         Confirm-Install | Out-Null
 
+        # An installer in the install folder, or below it, would be ended by the uninstaller it runs, with nothing left
+        # installed. It stops before that: silently, silently into another folder, and in a window, where it says why.
+        $Inside = Join-Path $Folder 'setup'
+        New-Item -ItemType Directory -Path $Inside | Out-Null
+        $Copy = Join-Path $Inside $Installer.Name
+        Copy-Item -LiteralPath $Installer.FullName -Destination $Copy
+        $Elsewhere = Join-Path $Data $Product
+        $Stopped = @((Invoke-Recorded 'The silent installer in the install folder' $Copy '/S' -ExitCode 2),
+            (Invoke-Recorded 'The silent installer in the install folder, into another' $Copy "/S /D=$Elsewhere" -ExitCode 2),
+            (Invoke-Recorded 'The installer in the install folder' $Copy '/currentuser' -ExitCode 2 -Answers @(1) -Wizard))
+        foreach ($Record in $Stopped) {
+            if ($Record.programs.Count -ne 1) { throw "$($Record.run) started $($Record.programs -join ', '), not itself alone." }
+        }
+        $Reason = $Stopped[2].messages[0]
+        if ($Reason.text -notlike "This installer is in the folder of the installed $Product*" -or !$Reason.text.Contains($Folder)) { throw "$($Stopped[2].run) did not say why it stopped, but '$($Reason.text)'." }
+        if (Test-Path -LiteralPath (Join-Path $Elsewhere "$Product.exe")) { throw "$($Stopped[1].run) installed into $Elsewhere." }
+        if ((Confirm-Install).folder -ne $Folder) { throw 'An installer that stopped changed the registered install folder.' }
+        # The copy goes with the folder in the uninstall below.
+
         Start-Veacom $Install.executable | Out-Null
         $Removed = Invoke-Uninstall 'The uninstaller, answered OK' '/currentuser' -Answers @(1) -Wizard -Apart $Package
         Assert-Asked $Removed.setup
@@ -307,7 +327,7 @@ elseif ($Action -eq 'Running') {
     }
     finally { Stop-Started $Folder }
     Save-Json 'running.json' ([ordered]@{ passed = $true; installer = $Installer.Name; setupRuns = $SetupRuns.ToArray() })
-    Write-Output "The installer and the uninstaller asked before they ended a running $Product, ended it without a window when silent, and left the one from $Package running."
+    Write-Output "The installer and the uninstaller asked before they ended a running $Product, ended it without a window when silent, and left the one from $Package running. An installer in the install folder stopped and changed nothing."
 }
 elseif ($Action -eq 'Update') {
     if (!$Previous -or !(Test-Path -LiteralPath $Previous -PathType Leaf)) { throw '-Action Update needs -Previous, the installer of an older release.' }

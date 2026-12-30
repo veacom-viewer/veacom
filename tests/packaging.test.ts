@@ -36,6 +36,19 @@ const installerScripts = (file: string, found = new Map<string, string>()) => {
   return found;
 };
 
+// The uninstaller of the VEAcom that is replaced ends every program that runs from its folder. An installer there has
+// to stop first, in a section of its own: the template skips customCheckAppRunning in an elevated all-users install.
+it('stops an installer that lies in the folder of an installed VEAcom', () => {
+  const code = [...installerScripts(require('../electron-builder.release.cjs').nsis.include).values()].join('\n');
+  const header = /^\s*!macro\s+customHeader\s*$([\s\S]*?)^\s*!macroend\s*$/m.exec(code)?.[1] ?? '';
+  const section = /^\s*Section\s.*$([\s\S]*?)^\s*SectionEnd\s*$/m.exec(header)?.[1] ?? '';
+  assert.match(section, /StrCpy \$R1 \$INSTDIR/);
+  for (const root of ['HKCU', 'HKLM']) assert.match(section, new RegExp(`ReadRegStr \\$R1 ${root} "\\$\\{INSTALL_REGISTRY_KEY\\}" InstallLocation`));
+  assert.equal(section.match(/Call veacomInstallerIn/g)?.length, 3);
+  assert.equal(section.match(/MessageBox .* \/SD IDOK$/gm)?.length, 2);
+  assert.match(section, /SetErrorLevel 2\s+Quit/);
+});
+
 // electron-builder's own check for a running app starts PowerShell, or cmd with tasklist, findstr and taskkill, at
 // every install and uninstall. It uses the included script's customCheckAppRunning in its place when there is one.
 // tools/check-windows-package.ps1 records what the built installer and uninstaller start.
