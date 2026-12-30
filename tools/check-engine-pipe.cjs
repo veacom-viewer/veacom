@@ -13,6 +13,7 @@ const { driveTypes } = require('../electron/file-browser.cjs');
 
 const binary = path.resolve(__dirname, '../native/target/release', process.platform === 'win32' ? 'veacom-core.exe' : 'veacom-core');
 const makeStudy = path.join(__dirname, 'fixtures/make-smoke-study.mjs');
+const makeRar = path.join(__dirname, 'fixtures/make-rar-archive.mjs');
 
 // Windows: the import window's drives come from the engine. The drive Windows runs from is a fixed drive, whatever
 // else this PC has; without the engine's answer it would have no kind here.
@@ -37,6 +38,27 @@ async function checkArchiveCleanup(connection, directory) {
   assert.ok(!(await fs.readdir(scratch)).some(name => name.startsWith('veacom-import-')),
     'the standalone checker must wait for its archive extraction to be removed');
   return { archive, scratch, env };
+}
+
+// The same small study as a RAR archive whose files are stored (fixtures/make-rar-archive.mjs). On Windows the engine
+// asks the system's own archive reader for its files; elsewhere it refuses RAR, says so and opens nothing.
+async function checkRarImport(connection, directory) {
+  const archive = path.join(directory, 'study.rar');
+  execFileSync(process.execPath, [makeRar, path.join(directory, 'archive-source'), archive]);
+  const response = await connection.request('import', { paths: [archive] });
+  const result = await response.json();
+  if (process.platform !== 'win32') {
+    assert.notEqual(response.status, 200);
+    assert.equal(result.note?.code, 'rar.unsupported', result.error);
+    console.log('RAR import is refused here, with its message.');
+    return;
+  }
+  assert.equal(response.status, 200, result.error);
+  assert.equal(result.series.length, 1);
+  assert.deepEqual(result.series[0].dimensions, [128, 128, 100]);
+  const frame = await connection.request('frame', { id: result.series[0].id, index: 0 });
+  assert.equal((await frame.arrayBuffer()).byteLength, 128 * 128 * 2);
+  console.log('Verified a RAR archive read through the system\'s archive reader.');
 }
 
 // Replace the last indexed regular file with a FIFO. The reader must reject it without
@@ -152,6 +174,7 @@ async function main() {
     assert.deepEqual((await (await fresh.request('series')).json()).series, []);
     assert.equal((await (await fresh.request('import', { paths: [study] })).json()).series.length, 1);
     const { archive, scratch, env } = await checkArchiveCleanup(fresh, directory);
+    await checkRarImport(fresh, directory);
     if (process.platform !== 'win32') await checkSpecialFileRollback(fresh, directory, study);
     await checkShutdownRollback(manager, fresh, directory, study);
     await manager.stop();

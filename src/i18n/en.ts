@@ -354,6 +354,7 @@ export const en = {
   'welcome.reconnect': 'Reconnect',
   'welcome.title': 'Open a study',
   'welcome.hint': 'Open a folder, DICOM files, a ZIP archive, or a CD/DVD (DICOMDIR). You can also drop them here.',
+  'welcome.hintRar': 'Open a folder, DICOM files, a ZIP or RAR archive, or a CD/DVD (DICOMDIR). You can also drop them here.',
 
   'inspector.label': 'Inspector',
   'inspector.measurementsTab': 'Measurements panel',
@@ -700,6 +701,7 @@ export const en = {
   'deformity.autoplan.outcome.noLimits': 'No strategy within limits',
   'deformity.autoplan.stabilityShare': '{pct}% {label}',
   'deformity.autoplan.stabilityLine': 'Landmark stability: {breakdown}',
+  'deformity.autoplan.stabilityPending': 'Landmark stability is worked out when you let go of the point.',
   'deformity.autoplan.why': 'Decision trace ({version})',
   'deformity.autoplan.limits': 'Guardrail limits',
   'deformity.autoplan.limitsReset': 'Reset limits',
@@ -2083,7 +2085,6 @@ export const en = {
   'clinical.basis.notUsed': 'Sequence is not used for this signal comparison',
   'clinical.basis.acquisitionContrast': 'MR acquisition-contrast metadata',
   'clinical.basis.unknown': 'Sequence unknown — choose manually',
-  'clinical.basis.assumedGre': 'Assumed postcontrast from 3D GRE parameters — verify',
   'clinical.basis.phaseUnknown': '{basis}; contrast phase not identified — verify precontrast',
   'clinical.basis.combined': '{kind}; {contrast}',
   'clinical.basis.assumedRepeat': 'Assumed postcontrast from repeated T1 timing — verify',

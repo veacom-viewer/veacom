@@ -130,9 +130,10 @@ fn read_index(
 ) -> Result<(DefaultDicomObject, BTreeMap<PathBuf, Reference>)> {
     let (_, _, header) = SourceFile::dicom_handle(index, file)?;
     // An index has no image: what follows the records is not read.
-    let obj = dicom_object::OpenFileOptions::new()
+    let mut obj = dicom_object::OpenFileOptions::new()
         .read_until(Tag(0x7fe0, 0x0010))
         .from_reader(header)?;
+    crate::charset::correct(&mut obj);
     ensure!(
         obj.meta().media_storage_sop_class_uid()
             == dicom_dictionary_std::uids::MEDIA_STORAGE_DIRECTORY_STORAGE,
@@ -631,9 +632,9 @@ mod tests {
         }
         bytes.extend(value);
     }
-    /// A text value, padded to an even length.
+    /// A text value in Latin-1, padded to an even length.
     fn padded(text: &str, pad: u8) -> Vec<u8> {
-        let mut value = text.as_bytes().to_vec();
+        let mut value: Vec<u8> = text.chars().map(|c| u8::try_from(c).unwrap()).collect();
         if value.len() % 2 == 1 {
             value.push(pad);
         }
@@ -887,6 +888,24 @@ mod tests {
         assert_eq!(series[1].info.description, "Abdomen");
         // The first series' middle image by Instance Number is IM1B, linked second.
         assert_eq!((series[0].middle, series[1].middle), (1, 0));
+    }
+
+    #[test]
+    fn a_dicomdirs_records_in_the_turkish_character_set_give_its_letters() {
+        let media = crate::test_dir::tempdir().unwrap();
+        let mut records = study();
+        // Each record names its set, and is written with the Latin-1 letters at the same codes.
+        for index in [0, 2] {
+            records[index]
+                .fields
+                .insert(0, (Tag(0x0008, 0x0005), b"CS", "ISO_IR 148"));
+        }
+        records[0].fields[1].2 = "SENTETÝK^ÞAÐDIÇ Iþýk Dað";
+        records[2].fields[2].2 = "Göðüs";
+        let series = listing(media.path(), &records).series.unwrap();
+        assert_eq!(series[0].info.patient_name, "SENTETİK^ŞAĞDIÇ Işık Dağ");
+        assert_eq!(series[0].info.description, "Göğüs");
+        assert_eq!(series[1].info.description, "Abdomen");
     }
 
     #[test]

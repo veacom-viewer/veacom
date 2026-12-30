@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { ownCopies } from '../src/domain/patient';
 import { foldSearch, patientKey, searchText, sortStudySeries, studyKey } from '../src/ui/seriesNames';
 import type { Series } from '../src/model';
 
@@ -13,6 +14,18 @@ describe('series order', () => {
     const second = { ...first, id: 'b', patientKey: 'site-B' };
     assert.notEqual(patientKey(first), patientKey(second));
     assert.notEqual(studyKey(first), studyKey(second));
+  });
+  it('tells two copies of a study apart, under one patient, where earlier builds misread the name in one of them', () => {
+    const unicode = series({ id: 'unicode', patientKey: 'as-read' }), latin5 = series({ id: 'latin5', patientKey: 'as-read', keptPatientKey: 'misread' });
+    const items = [unicode, latin5, { ...latin5, id: 'latin5-pet' }];
+    assert.deepEqual(items.filter(item => patientKey(item) === patientKey(latin5)), items);
+    assert.deepEqual(items.filter(item => studyKey(item) === studyKey(latin5)), items.slice(1));
+    // Beside a series: of its study's two copies its own, though the other holds more; of another study the copy there is.
+    const [more, elsewhere] = [{ ...unicode, id: 'more', uid: 'more' }, { ...latin5, id: 'elsewhere', studyUid: '2.25.9' }], offered = [...items, more, elsewhere];
+    const beside = (anchor: Series) => ownCopies(offered, anchor).map(item => item.id);
+    assert.deepEqual(beside(latin5), ['latin5', 'latin5-pet', 'elsewhere']);
+    assert.deepEqual(beside(unicode), ['unicode', 'more', 'elsewhere']);
+    assert.deepEqual(ownCopies([more], latin5), [more]);
   });
   it('keeps study and patient actions inside the selected birth-date group', () => {
     const selected = series({ id: 'first', patientBirthDate: '19800101' });

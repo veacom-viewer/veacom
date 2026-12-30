@@ -113,6 +113,8 @@ drag marks nothing; a still click marks a point, which the panes beside go to, a
 in 3D. Cut at slice leaves one half of the volume, with the bone on the cut in grey. The cut goes with the pane's
 slice, but stays when a point marked in 3D pages the pane, and Other half shows the rest. On a CT the assessment
 button opens the pre-op checklist, which the smoke test budgets.
+Last, it opens 3D beside an empty pane and closes that pane, which leaves 3D open. It then closes the only pane left: 3D closes too, the toolbar answers again and the
+series goes back into the pane from the list.
 `check-click-budget.cjs` runs the canonical tasks on the
 synthetic CT, including a scripted "wanted view" (lung window at mid-chest) and answering the whole sinus
 checklist by mouse (a click per side) and by keys (Alt+Shift and a digit per row), and opens a generated
@@ -483,6 +485,6 @@ The memory report identifies the running build by its engine and either its load
 
 ## Windows scripts
 
-`pwsh -NoProfile -File tools/check-powershell.ps1` parses every PowerShell script in the repository and rejects what Windows PowerShell 5.1 cannot run: syntax errors, PowerShell 7 operators and parameters, and non-ASCII characters. CI runs it on Linux. `tools/check-windows-package.ps1 -Action Package|Install|Uninstall` checks the packaged engine and runtime, then a silent install and uninstall, for the hosted Windows job. The install must leave Explorer's **Open with VEAcom** entries running the installed program, and the uninstall must remove them (`docs/electron-updates.md`).
+`pwsh -NoProfile -File tools/check-powershell.ps1` parses every PowerShell script in the repository and rejects what Windows PowerShell 5.1 cannot run: syntax errors, PowerShell 7 operators and parameters, and non-ASCII characters. CI runs it on Linux. `tools/check-windows-package.ps1 -Action Package|Install|Uninstall` checks the packaged engine and runtime, then a silent install and uninstall, for the hosted Windows job. The install must leave Explorer's **Open with VEAcom** entries running the installed program, and the uninstall must remove them (`docs/electron-updates.md`). `-Action Running` runs the installer and the uninstaller over a VEAcom that runs from the install folder, in a window and silently, beside one from another folder that must go on running, and starts the installer from inside the install folder, where it must stop and leave the install as it was. `-Action Update -Previous INSTALLER` updates an older release while it runs. Each run of the installer and the uninstaller is followed to the end of all it starts (`tools/lib/setup-run.ps1`) and fails when one of those programs is PowerShell, cmd, tasklist, taskkill or findstr: both find a running VEAcom themselves (`packaging/running-app.nsh`).
 
 `node tools/check-open-with.cjs --study FOLDER --second FOLDER [--app PACKAGED_EXECUTABLE]` checks what those entries do while VEAcom runs: a later launch ends at once and the running window opens the study it named. It needs two different synthetic studies. With `--app` the second study is given as a bare argument, as Windows passes a file for **Open with**. `tools/windows-vm/README.md` describes that job and the Tesla T4 checks on the Windows VM.

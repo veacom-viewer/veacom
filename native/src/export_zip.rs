@@ -11,9 +11,9 @@
 //! "ANONIM - ..." when anonymised, without the date when fully anonymised) and holds a folder per series.
 
 use super::{
-    ExportOptions, ExportResult, IdentityMap, SourceFile, clean_instance, patient_key, reported,
-    value,
+    ExportOptions, ExportResult, IdentityMap, SourceFile, clean_instance, reported, value,
 };
+use crate::patient::{PatientKey, patient_keys};
 use anyhow::{Context, Result};
 use dicom_core::Tag;
 use dicom_encoding::TransferSyntaxIndex;
@@ -330,7 +330,7 @@ fn plan(sources: &[Arc<SourceFile>], opts: &ExportOptions) -> Result<Plan> {
         id: String,
         modalities: Vec<String>,
         date: String,
-        folders: HashMap<String, String>,
+        folders: HashMap<(Option<PatientKey>, String), String>,
         taken: HashSet<String>,
     }
     let mut patients: Vec<Patient> = Vec::new();
@@ -339,15 +339,17 @@ fn plan(sources: &[Arc<SourceFile>], opts: &ExportOptions) -> Result<Plan> {
     for source in sources {
         opts.check()?;
         let handle = source.open()?;
-        let obj = OpenFileOptions::new()
+        let mut obj = OpenFileOptions::new()
             .read_until(Tag(0x7fe0, 0x0000))
             .from_reader(handle)
             .with_context(|| format!("Cannot parse DICOM {}", source.path.display()))?;
+        crate::charset::correct(&mut obj);
         let (name, id) = (
             value(&obj, Tag(0x0010, 0x0010)),
             value(&obj, Tag(0x0010, 0x0020)),
         );
-        let at = *known.entry(patient_key(&obj)).or_insert_with(|| {
+        let keys = patient_keys(&obj);
+        let at = *known.entry(keys.patient).or_insert_with(|| {
             patients.push(Patient {
                 name,
                 id,
@@ -366,7 +368,8 @@ fn plan(sources: &[Arc<SourceFile>], opts: &ExportOptions) -> Result<Plan> {
         if patient.date.is_empty() {
             patient.date = value(&obj, Tag(0x0008, 0x0020));
         }
-        let series = value(&obj, Tag(0x0020, 0x000e));
+        // Two copies of a series that name the patient in two character sets have a folder each.
+        let series = (keys.kept, value(&obj, Tag(0x0020, 0x000e)));
         let folder = match patient.folders.get(&series) {
             Some(folder) => folder.clone(),
             None => {
@@ -902,6 +905,42 @@ mod tests {
                 assert_eq!(membership, [vec!["2.25.30", "2.25.31"]]);
             }
         }
+    }
+
+    #[test]
+    fn a_zip_of_a_study_in_the_turkish_character_set_is_named_in_its_letters() {
+        let source = crate::test_dir::tempdir().unwrap();
+        let out = crate::test_dir::tempdir().unwrap();
+        // One series in ISO_IR 148, as the library writes it (the Latin-1 letters at the same codes), and a copy of it
+        // in Unicode, which is a series of its own.
+        let files = [
+            ("ISO_IR 148", "SENTETÝK^ÞAÐDIÇ Iþýk Dað", "Göðüs"),
+            ("ISO_IR 192", "SENTETİK^ŞAĞDIÇ Işık Dağ", "Göğüs"),
+        ]
+        .map(|(set, name, description)| {
+            let path = source.path().join(set);
+            slice(&path, "A", "2.25.11", "3", "2.25.100", 12, smooth(0));
+            let mut obj = dicom_object::open_file(&path).unwrap();
+            obj.put_str(Tag(0x0008, 0x0005), VR::CS, set);
+            obj.put_str(Tag(0x0010, 0x0010), VR::PN, name);
+            obj.put_str(Tag(0x0008, 0x103e), VR::LO, description);
+            obj.write_to_file(&path).unwrap();
+            path
+        });
+        let result = super::super::export_series(&files, &options(out.path())).unwrap();
+        assert!(
+            result
+                .directory
+                .ends_with("SENTETİK ŞAĞDIÇ Işık Dağ - MR - 01.02.2024.zip"),
+            "{}",
+            result.directory
+        );
+        assert_eq!(result.archives.len(), 1);
+        let inside = entries(&result.archives[0]);
+        assert_eq!(
+            inside.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+            ["3_Göğüs/IM0001.dcm", "3_Göğüs (2)/IM0001.dcm"]
+        );
     }
 
     #[test]

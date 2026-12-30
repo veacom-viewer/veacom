@@ -1,12 +1,14 @@
-import { movedForRestoration, petStorageKeys, previousMeasurements, reconstructedSeriesDigest, keptAnnotations, mergeRestored, seriesRecord } from '../src/imaging/usePetStudies';
+import { comparedPrior, movedForRestoration, petStorageKeys, previousMeasurements, reconstructedSeriesDigest, keptAnnotations, mergeRestored, seriesRecord } from '../src/imaging/usePetStudies';
+import { comparisonTracer, sameTracer } from '../src/imaging/petTracer';
 import { sphereOf } from '../src/imaging/voi';
 import type { Annotation, Series, Volume } from '../src/model';
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { patientDigest, priorRecord, readPetStudies, sameSeriesRecord, storedAcquisition, uidDigest, withPetSeries, withSeriesMoved, withStudyGlucose, type PetSeriesRecord, type PetStudyRecords } from '../src/domain/petStudies';
+import { isKept, patientDigest, priorRecord, readPetStudies, sameSeriesRecord, storedAcquisition, uidDigest, withPetSeries, withSeriesMoved, withStudyGlucose, type PetSeriesRecord, type PetStudyRecords } from '../src/domain/petStudies';
 
 const study = 'a'.repeat(64), series = 'b'.repeat(64), other = 'c'.repeat(64);
 const liver: PetSeriesRecord = { references: { liver: { center: [-80, -10, -218], radius: 15 } } };
+const lesion: Annotation = { id: 'drawn', type: 'sphere', label: 'L9', points: [[0, 0, 0], [5, 0, 0]], plane: 'axial', slice: 0 };
 
 describe('PET study records kept on this computer', () => {
   it('know studies and series only by a SHA-256 digest of their UIDs', async () => {
@@ -76,6 +78,144 @@ describe('PET study records kept on this computer', () => {
     const joined = withSeriesMoved(withPetSeries(earlier, key.study, key.series, { references: {}, acquisition }, 2, key), from, key, 3, key);
     assert.deepEqual(joined[key.study].series[key.series], { ...old, acquisition });
     assert.equal(joined[from.study], undefined);
+  });
+
+  it('keeps a study whose Turkish letters were misread in the place earlier builds gave it, and finds it as a prior', async () => {
+    // The same series as those builds read it, as it is read now, and in a copy whose text is in Unicode.
+    const then: Series = { ...joinedPet, patientName: 'ÞAÐDIÇ^Ýnci Iþýk Tuð', patientKey: 'd'.repeat(64), previousPetId: 'old-reconstruction' };
+    const now: Series = { ...then, patientName: 'ŞAĞDIÇ^İnci Işık Tuğ', patientKey: 'f'.repeat(64), keptPatientKey: then.patientKey };
+    const earlier = await petStorageKeys(then), key = await petStorageKeys(now), copy = await petStorageKeys({ ...now, id: 'unicode-reconstruction', keptPatientKey: undefined });
+    assert.deepEqual(key, { ...earlier, joinedPatient: now.patientKey, joinedStudy: copy.study });
+    assert.deepEqual([copy.patient, copy.joinedPatient], [now.patientKey, undefined]);
+    // Before issuer-aware keys the patient was a digest of the ID and the name as read.
+    assert.equal(key.previousPatient, await uidDigest('P1\u0000ÞAÐDIÇ^ÝNCI IÞÝK TUÐ'));
+    const measured = (name: string): PetSeriesRecord => ({ ...liver, tracer: 'fdg', lesions: [{ name, center: [0, 0, 0], radius: 5 }] });
+    // The lesion that a later study in each set, and one those builds read, is compared with.
+    const priors = (records: PetStudyRecords) => [key, copy, earlier].map(of =>
+      priorRecord(readPetStudies(JSON.stringify(records)), of.patient, '20010101', 'fdg', false, of.joinedPatient)?.series.lesions?.[0].name);
+    const stored = withPetSeries({}, earlier.study, earlier.series, measured('L1'), 1, earlier);
+    assert.deepEqual(priors(stored), ['L1', undefined, 'L1']);
+    assert.equal(isKept(stored, earlier, measured('L1')), true);
+    assert.equal(isKept(stored, key, measured('L1')), false, 'the digest as read now is still to be kept');
+    assert.equal(isKept(stored, { ...key, series: copy.series }, { references: {} }), false, 'whichever of its series is opened');
+    assert.equal(isKept({}, key, { references: {} }), true, 'nothing to keep');
+    // Kept again, it is found from either set, and still by those builds.
+    const again = withPetSeries(stored, key.study, key.series, measured('L1'), 2, key);
+    assert.deepEqual(priors(again), ['L1', 'L1', 'L1']);
+    assert.equal(isKept(again, key, measured('L1')), true);
+    const { joinedPatient, joinedStudy } = withStudyGlucose(again, key.study, 6, 3)[key.study];
+    assert.deepEqual([joinedPatient, joinedStudy], [now.patientKey, copy.study]);
+    // Opened from both copies the study has a record for each: a later study finds the one of its own set.
+    const both = withPetSeries(again, copy.study, copy.series, measured('L2'), 3, copy);
+    assert.deepEqual(priors(both), ['L1', 'L2', 'L1']);
+    // A glucose typed for one copy counts for one that has none, but not one typed for another study of that day.
+    const glucose = (records: PetStudyRecords, preferMeasured = false) => [key, copy].map(of =>
+      priorRecord(readPetStudies(JSON.stringify(records)), of.patient, '20010101', 'fdg', preferMeasured, of.joinedPatient)?.glucose);
+    const typed = withStudyGlucose(both, key.study, 12, 4, key), another = await petStorageKeys({ ...now, studyUid: '1.2.9' });
+    assert.deepEqual([both, typed, withStudyGlucose(typed, copy.study, 6, 5, copy)].map(records => glucose(records)), [[undefined, undefined], [12, 12], [12, 6]]);
+    assert.deepEqual(glucose(withStudyGlucose(both, another.study, 7, 4, another)), [undefined, undefined]);
+    // One typed in those builds counts for the other copy once the study was opened in this one: until then it can be another study's.
+    const old = withStudyGlucose(withPetSeries({}, copy.study, copy.series, measured('L2'), 1, copy), earlier.study, 12, 2, earlier);
+    assert.deepEqual([old, withStudyGlucose(old, key.study, 12, 3, key)].map(records => glucose(records, true)), [[undefined, undefined], [12, 12]]);
+    // A more recent study counts whatever its set. Of two on one day neither does: then the latest of its own set.
+    const later = withPetSeries(both, await uidDigest('later'), copy.series, measured('L3'), 4, { ...copy, date: '20000601' });
+    assert.deepEqual(priors(later), ['L3', 'L3', 'L1']);
+    assert.deepEqual(priors(withPetSeries(later, await uidDigest('that day'), copy.series, measured('L4'), 5, { ...copy, date: '20000601' })), ['L1', undefined, 'L1']);
+    // Those builds misread a tracer's name too, which is compared where it has no code. They kept it in capitals.
+    const tracer = (name: string) => comparisonTracer({ tracer: name });
+    for (const [kept, misread, name, another] of [['ÝYOT-124', 'Ýyot-124', 'İyot-124', 'İyot-123'], ['BAKÝR-64', 'Bakýr-64', 'Bakır-64', 'Bakır-61']]) {
+      const records = withPetSeries({}, earlier.study, earlier.series, { ...measured('L1'), tracer: kept }, 1, earlier);
+      const found = (current: string): string | undefined => priorRecord(records, key.patient, '20010101', tracer(current), false, key.joinedPatient)?.date;
+      assert.deepEqual([misread, name, another].map(found), ['20000101', '20000101', undefined]);
+      assert.deepEqual([misread, another].map(current => sameTracer(tracer(current), tracer(name))), [true, false]);
+    }
+    const unnamed = withPetSeries({}, earlier.study, earlier.series, measured('L1'), 1, { date: earlier.date });
+    assert.deepEqual(priors(unnamed), [undefined, undefined, undefined], 'a study without a patient is no one\'s prior');
+  });
+
+  it('compares a PET with the patient\'s earlier study in another character set, open or only kept', async () => {
+    const unicode = { ...joinedPet, petAcquisition: { tracer: 'Bakır-64' } } as Series, latin5: Series = { ...unicode, keptPatientKey: 'd'.repeat(64) };
+    const stranger: Series = { ...unicode, patientKey: 'e'.repeat(64) };
+    for (const [first, second] of [[latin5, unicode], [unicode, latin5], [latin5, latin5], [stranger, latin5], [latin5, stranger]]) {
+      const next: Series = { ...second, id: 'next-reconstruction', studyUid: '1.2.4', studyDate: '20010101' };
+      const keys = new Map(await Promise.all([first, next].map(async item => [item.id, await petStorageKeys(item)] as const))), key = keys.get(first.id)!;
+      const kept = withPetSeries({}, key.study, key.series, { ...liver, tracer: 'BAKÝR-64', acquisition: { uptakeSeconds: 3600 } }, 1, key);
+      const expected = first.patientKey === second.patientKey ? '20000101' : undefined;
+      assert.deepEqual([first, null].map(live => comparedPrior(kept, keys, next, live)?.date), [expected, expected]);
+      // Once the PET has a lesion, the latest study with one goes before a later study without.
+      const measured = withPetSeries(kept, await uidDigest('earlier'), key.series, { ...liver, tracer: 'BAKÝR-64', lesions: [{ name: 'L1', center: [0, 0, 0], radius: 5 }] }, 1,
+        { patient: key.patient, joinedPatient: key.joinedPatient, date: '19990101' });
+      assert.deepEqual([{}, { [next.id]: [lesion] }].map(drawn => comparedPrior(measured, keys, next, null, drawn)?.date), [expected, expected && '19990101']);
+    }
+  });
+
+  it('lists what was kept of the closed copy of the earlier study that is open', async () => {
+    const unicode = { ...joinedPet, petAcquisition: { tracer: 'FDG' } } as Series, latin5: Series = { ...unicode, keptPatientKey: 'd'.repeat(64) };
+    const measured = (name: string): PetSeriesRecord => ({ ...liver, tracer: 'fdg', lesions: [{ name, center: [0, 0, 0], radius: 5 }], acquisition: { reconstruction: 'TOF' } });
+    const unmeasured: PetSeriesRecord = { references: {}, tracer: 'fdg', acquisition: { uptakeSeconds: 3600 } };
+    type Keys = Awaited<ReturnType<typeof petStorageKeys>>;
+    const keep = (records: PetStudyRecords, key: Keys, record: PetSeriesRecord, glucose?: number, series = key.series) => {
+      const next = withPetSeries(records, key.study, series, record, 1, key);
+      return glucose === undefined ? next : withStudyGlucose(next, key.study, glucose, 1, key);
+    };
+    for (const [open, closed] of [[latin5, unicode], [unicode, latin5]]) for (const set of [open, closed]) {
+      const next: Series = { ...set, id: 'next-reconstruction', studyUid: '1.2.4', studyDate: '20010101' };
+      const keys = new Map(await Promise.all([open, next].map(async item => [item.id, await petStorageKeys(item)] as const)));
+      const own = keys.get(open.id)!, other = await petStorageKeys(closed);
+      const prior = (records: PetStudyRecords, drawn = [next]) => comparedPrior(records, keys, next, open, Object.fromEntries(drawn.map(item => [item.id, [lesion]])));
+      // The lesion listed, the glucose, and whether they come from the closed copy.
+      const found = (records: PetStudyRecords, drawn?: Series[]) => { const kept = prior(records, drawn); return kept && [kept.series.lesions?.[0].name, kept.glucose, kept.copy]; };
+      const acquired = keep({}, own, unmeasured), both = keep(keep(acquired, other, measured('L1'), 6.1), other, unmeasured, undefined, 'b'.repeat(64));
+      assert.deepEqual([both, withStudyGlucose(both, own.study, 5.2, 2, own)].map(records => found(records)), [['L1', 6.1, true], ['L1', 5.2, true]]);
+      assert.deepEqual(prior(both)!.series.acquisition, { reconstruction: 'TOF' }, 'the series it was measured on, not the open one');
+      // No earlier lesion is listed before the later PET has one, or where one is drawn on the open study and could not be kept.
+      for (const drawn of [[], [next, open]]) assert.deepEqual([found(both, drawn), prior(both, drawn)!.series.acquisition], [[undefined, 6.1, undefined], unmeasured.acquisition]);
+      // The open study's own lesions go first.
+      const marked = keep(both, own, measured('L2'));
+      assert.deepEqual([marked, withStudyGlucose(marked, own.study, 5.2, 2, own)].map(records => found(records)), [['L2', 6.1, undefined], ['L2', 5.2, undefined]]);
+      // Without a lesion on either, its own record stands, if there is one.
+      const unmarked = keep({}, other, unmeasured, 6.1);
+      assert.deepEqual([unmarked, keep(unmarked, own, { ...liver, tracer: 'fdg' })].map(records => [found(records), prior(records)!.series.references]),
+        [[[undefined, 6.1, undefined], {}], [[undefined, 6.1, undefined], liver.references]]);
+      assert.equal(prior(withStudyGlucose({}, own.study, 5.2, 1, own)), null);
+      // Another reconstruction of the open study, another study of that day, another patient's and another day's are not looked at.
+      const nothing = [undefined, undefined, undefined], day = await petStorageKeys({ ...closed, studyUid: '1.2.9' });
+      const stranger = await petStorageKeys({ ...closed, patientKey: 'e'.repeat(64), ...(closed.keptPatientKey ? { keptPatientKey: 'c'.repeat(64) } : {}) });
+      assert.deepEqual(found(keep(acquired, own, measured('L3'), undefined, 'e'.repeat(64))), nothing);
+      for (const key of [day, stranger]) assert.deepEqual(found(keep(acquired, key, measured('L3'), 7)), nothing);
+      // Earlier builds kept a misread copy without the digests of now: its day tells, and only for a later study in its set.
+      const before = (key: Keys): Keys => ({ ...key, joinedPatient: undefined, joinedStudy: undefined }), byDay = closed.keptPatientKey && set.keptPatientKey;
+      assert.deepEqual(found(keep(acquired, before(other), measured('L1'), 6.1)), closed.keptPatientKey && !byDay ? nothing : ['L1', 6.1, true]);
+      assert.deepEqual(found(keep(acquired, before(day), measured('L3'), 7)), byDay ? ['L3', 7, true] : nothing);
+      for (const key of [before(stranger), { ...before(day), date: '19991231' }]) assert.deepEqual(found(keep(acquired, key, measured('L3'), 7)), nothing);
+      const two = (record: PetSeriesRecord) => found(keep(keep(acquired, before(other), record, 6.1), before(day), unmeasured, 7));
+      assert.deepEqual(two(unmeasured), [undefined, closed.keptPatientKey ? undefined : 6.1, undefined], 'two of that day with a glucose each');
+      assert.deepEqual(two(measured('L1')), closed.keptPatientKey && !byDay ? nothing : ['L1', 6.1, true]);
+    }
+  });
+
+  it('never takes the glucose typed for another study of that day', async () => {
+    // Two studies of one day: `a` in Unicode, and `b`, which an earlier build kept from ISO_IR 148. The later study is in that set too.
+    const a = { ...joinedPet, petAcquisition: { tracer: 'FDG' } } as Series, latin5: Series = { ...a, keptPatientKey: 'd'.repeat(64) };
+    const next: Series = { ...latin5, id: 'next-reconstruction', studyUid: '1.2.4', studyDate: '20010101' };
+    const keys = new Map(await Promise.all([a, next].map(async item => [item.id, await petStorageKeys(item)] as const)));
+    const keyA = keys.get(a.id)!, { joinedPatient: _patient, joinedStudy: _study, ...keyB } = await petStorageKeys({ ...latin5, studyUid: '1.2.9' });
+    const measured = (name: string): PetSeriesRecord => ({ ...liver, tracer: 'fdg', lesions: [{ name, center: [0, 0, 0], radius: 5 }] });
+    const unmeasured = (tracer: string): PetSeriesRecord => ({ references: {}, tracer, acquisition: { uptakeSeconds: 3600 } });
+    const found = (records: PetStudyRecords, live: Series | null, drawn: Series[] = [next]) => {
+      const kept = comparedPrior(readPetStudies(JSON.stringify(records)), keys, next, live, Object.fromEntries(drawn.map(item => [item.id, [lesion]])));
+      return kept && [kept.series.lesions?.[0].name, kept.glucose];
+    };
+    const lesionInA = withPetSeries({}, keyA.study, keyA.series, measured('A'), 1, keyA);
+    // Typed for `b`, whichever its tracer: not for `a`, open or only kept.
+    for (const tracer of ['fdg', 'psma']) {
+      const records = withStudyGlucose(withPetSeries(lesionInA, keyB.study, keyB.series, unmeasured(tracer), 1, keyB), keyB.study, 12, 1, keyB);
+      assert.deepEqual(found(records, a, [next, a]), ['A', undefined], tracer);
+    }
+    assert.deepEqual(found(withStudyGlucose(lesionInA, keyB.study, 12, 1, keyB), null), ['A', undefined]);
+    // Typed for `a`: not for the lesion of `b`, which has its own or none.
+    const lesionInB = withPetSeries(withStudyGlucose({}, keyA.study, 5, 1, keyA), keyB.study, keyB.series, measured('B'), 1, keyB);
+    assert.deepEqual([lesionInB, withStudyGlucose(lesionInB, keyB.study, 12, 1, keyB)].map(records => found(records, a)), [['B', undefined], ['B', 12]]);
   });
 
   it('keeps the limit on kept studies once the moves are done, and moves nothing it cannot write', async () => {

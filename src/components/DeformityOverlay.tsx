@@ -68,6 +68,7 @@ type ActiveDrag =
  * it go on the plan it was taken from. A cancelled gesture, or one ended by a switch of plan, puts the suggestion back
  * where the model put it, or restores the pre-drag state of the dragged plan (or marker) if nothing else changed it. */
 function finish(held: ActiveDrag, settle: boolean) {
+  deformity.setMovingLandmark(false);
   if (held.mode === 'handle' && held.moved && held.handle.kind === 'suggestion') {
     const handle = held.handle, from = held.from;
     deformity.change(held.key, current => settle && current.active === held.plan ? settleMoved(current, handle.name, handle.index)
@@ -347,6 +348,7 @@ export function PlanDrawing({ volume, view, size, mapping }: Props) {
     const rawPoint = pixelAt(local(event));
     if (held.mode === 'handle') {
       const point = held.inverseParent ? moved(held.inverseParent, rawPoint, plan.mm) : rawPoint;
+      if (held.handle.kind === 'landmark') deformity.setMovingLandmark(true);
       applyDragChange(held, current => moveHandle(current, held.handle, point));
       return;
     }

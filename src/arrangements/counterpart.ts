@@ -7,9 +7,10 @@ import type { Series } from '../model';
 import { ctContrast } from '../domain/clinical';
 import { acquiredPlane } from '../imaging/geometry';
 import { sequenceGuess } from '../ui/seriesNames';
+import { comparableText } from '../domain/patient';
 
 /** A description as it is compared: case, runs of spaces and underscores make no difference. */
-const words = (text: string) => text.trim().toUpperCase().replace(/[\s_]+/g, ' ');
+const words = (text: string) => comparableText(text).toUpperCase().replace(/[\s_]+/g, ' ');
 /** Slice thickness as recorded, else the distance between slices. It only ranks candidates; it is never shown. */
 const thickness = (item: Series) => item.sliceThickness ?? item.spacing[2];
 /** Two stored windows of one look: a lung reconstruction is stored with a lung window, a soft-tissue one with its own. */
@@ -91,13 +92,14 @@ function samePart(a: Series, b: Series): boolean {
  *   record, its name and its place in its study (`ctContrast`); where that is not told for one of the two, contrast
  *   counts neither for nor against the pair.
  * - Anything else: only a series of the same description.
- * `session` is every loaded series: a CT's contrast state depends on the other series of its study.
+ * `session` is every loaded series: a CT's contrast state depends on the other series of its study, and the b = 0 part
+ * of a diffusion series is told by its other parts.
  */
 export function counterpart(anchor: Series, item: Series, session: readonly Series[] = [anchor, item]): number[] | null {
   if (anchor.segmentation || item.segmentation || anchor.modality !== item.modality || anchor.canReconstruct !== item.canReconstruct || !samePart(anchor, item)) return null;
   const sameWords = Number(Boolean(words(anchor.description)) && words(anchor.description) === words(item.description));
   if (anchor.modality === 'MR') {
-    const a = sequenceGuess(anchor), b = sequenceGuess(item);
+    const a = sequenceGuess(anchor, undefined, session), b = sequenceGuess(item, undefined, session);
     if (!a || !b) return !a && !b && sameWords && acquiredPlane(anchor) === acquiredPlane(item) ? [1] : null;
     if (a.role !== b.role || a.plane !== b.plane) return null;
     return [sameWords, -Math.abs((anchor.diffusionBValue ?? 0) - (item.diffusionBValue ?? 0)), -Math.abs(thickness(anchor) - thickness(item))];
