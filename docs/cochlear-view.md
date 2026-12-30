@@ -6,8 +6,12 @@ inner ear and VEAcom measures the cochlea on that outline ([The inner ear in 3D]
 
 It is a research feature, off by default. To turn it on, open the display panel (the side panel button at the top right)
 and tick **Cochlea measurement** under **Research**. VEAcom then says once that it is a research feature, not for
-clinical use, and the rows appear at once. The choice is kept with the other workspace settings, for this user on this
-computer, from one start to the next. With it off, VEAcom is unchanged.
+clinical use, and the rows join the temporal-bone checklist at once, as its last group. Whenever they come into the list
+shown, the list goes down to them and the bar under it shows Cochlea A until a row is picked. A checklist showing the
+sinus list does not change. A CT whose descriptions name no checklist starts on the temporal-bone list while the feature
+is on, where it otherwise starts on the sinus list; once the reader has marked, measured or chosen anything in it, it
+stays on the list it is on. The switch is kept with the other workspace settings, for this user on this computer, from
+one start to the next. With it off, VEAcom is unchanged.
 
 Code: `src/imaging/cochlea.ts` (formulas), `src/ui/cochleaReading.ts` and `src/components/CochleaReadout.tsx` (the
 readout), the `cochleaA` and `cochleaB` calipers in `src/imaging/calipers.ts`, `src/ui/research.ts` (the switch, a workspace setting). Check:
@@ -35,7 +39,8 @@ window. In VEAcom that is the three-plane MPR:
    be measured, such as one whose two points were moved onto each other, says Unavailable in its side's cell and does
    not count as measured. Its label on the image says why, and so does the copy when the row's other side is measured.
 
-   Turning the feature off ends a caliper under way for one of these rows.
+   Turning the feature off ends a caliper under way for one of these rows. Turning it on ends one under way for a row
+   of the sinus list where that turns the checklist to the temporal-bone list.
 
 An arrangement cannot do steps 1 to 3. A pane's plane in an arrangement is axial, coronal or sagittal, never tilted. The
 tilt handles exist only in the three-plane MPR, and an arranged screen leaves it. A tilt written into data would be a guess

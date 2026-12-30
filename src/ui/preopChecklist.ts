@@ -40,7 +40,9 @@ export interface SliceNote { seriesId: string; slice: number; shown: string; pla
   caliper?: CaliperNote }
 /** Where each finding was seen, per item and side (`both` for an item with one answer). */
 export type Notes = Partial<Record<string, Partial<Record<Side, SliceNote>>>>;
-export interface ChecklistState { kind: ChecklistKind; answers: Answers; notes: Notes }
+export interface ChecklistState { kind: ChecklistKind; answers: Answers; notes: Notes;
+  /** The reader chose the list: it then stays, whatever the descriptions of the series shown name. */
+  chosen?: boolean }
 
 /** Present, absent, not assessable: the default answers of a finding. */
 export const FINDING: Array<{ value: string } & Words> = [
@@ -139,6 +141,13 @@ export function checklistKind(series: Series | undefined): ChecklistKind | null 
   if (/\bpns\b|sinus|sinuz|paranaz|paranas|sinonaz|maksillofas/.test(text)) return 'pns';
   if (/temporal|kulak|mastoid|\biac\b|\bear\b|petroz|koklea|cochlea/.test(text)) return 'temporal';
   return null;
+}
+
+/** The list a CT's checklist starts on: the one its descriptions name. When they name none, the sinus list, or the
+ * temporal-bone list when the cochlea rows are wanted (`cochlea`): the research feature is on, or a caliper measured
+ * one of them. They are only in that list. */
+export function startingKind(series: Series | undefined, cochlea: boolean): ChecklistKind {
+  return checklistKind(series) ?? (cochlea ? 'temporal' : 'pns');
 }
 
 // A tilted plane's name in the summary, as the interface writes it (planeLower.* in src/i18n).

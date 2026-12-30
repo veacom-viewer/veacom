@@ -1,7 +1,8 @@
 const path = require('node:path');
 const { extractFile } = require('@electron/asar');
+const { checkSchema } = require('../telemetry/crashes/check-schema.cjs');
 
-module.exports = ({ appOutDir, packager }) => {
+module.exports = async ({ appOutDir, packager }) => {
   const archive = path.join(packager.getResourcesDir(appOutDir), 'app.asar');
   let config;
   try {
@@ -13,4 +14,5 @@ module.exports = ({ appOutDir, packager }) => {
       typeof config.token !== 'string' || config.token.length < 16 || /\s/.test(config.token)) {
     throw new Error('Release package has an invalid telemetry config. Run telemetry/write-endpoint.sh before packaging.');
   }
+  await checkSchema(extractFile(archive, 'electron/crash-schema.cjs'));
 };
