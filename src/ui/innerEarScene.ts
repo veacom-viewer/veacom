@@ -8,6 +8,7 @@
 import * as THREE from 'three';
 import type { CochleaScene } from '../imaging/cochleaScene';
 import type { Vec3 } from '../model';
+import type { SceneLabelAnchor, SceneLayer } from './scene3d/sceneLayer';
 
 /** The estimate colour: what is estimated, not measured, is drawn in it. It is the theme's --warning, the caution colour
  * that marks an estimate ("≈") everywhere else in the readout. */
@@ -145,5 +146,47 @@ export function innerEarDrawing(surface: { positions: Float32Array; normals: Flo
       shell.renderOrder = glass ? 2 : 0;
     },
     dispose() { for (const item of owned) item.dispose(); },
+  };
+}
+
+/** Longest inner-ear label length (EN or TR) used for anti-overlap label boxing. */
+const INNER_EAR_LABEL_CHARS: Partial<Record<string, number>> = { roundWindow: 22, A: 11, B: 11 };
+
+export interface InnerEarSceneLayer extends SceneLayer {
+  setGlass: (glass: boolean) => void;
+}
+
+/** Adapts an `InnerEarDrawing` into a pluggable `SceneLayer` hosted by VolumeView's `SceneLayerRegistry`. */
+export function innerEarLayer(
+  drawing: InnerEarDrawing,
+  options: { boneOpacity: number; glass: boolean; visible?: boolean },
+): InnerEarSceneLayer {
+  let isGlass = options.glass;
+  drawing.setGlass(isGlass);
+  return {
+    id: 'inner-ear',
+    group: drawing.group,
+    visible: options.visible ?? true,
+    boneOpacity: options.boneOpacity,
+    setGlass(next: boolean) {
+      isGlass = next;
+      drawing.setGlass(next);
+    },
+    labels(): readonly SceneLabelAnchor[] {
+      const { anchors } = drawing;
+      const entries: Array<[string, Vec3 | null | undefined]> = [
+        ['roundWindow', anchors.roundWindow],
+        ['A', anchors.A],
+        ['B', anchors.B],
+        ...WALL_MARKS.map((degrees): [string, Vec3 | undefined] => [`wall${degrees}`, anchors.wall[degrees]]),
+      ];
+      const out: SceneLabelAnchor[] = [];
+      for (const [key, point] of entries) {
+        if (!point || (!isGlass && (key === 'A' || key === 'B'))) continue;
+        out.push({ key, point, charCount: INNER_EAR_LABEL_CHARS[key] ?? 5 });
+      }
+      return out;
+    },
+    dispose: () => drawing.dispose(),
   };
 }

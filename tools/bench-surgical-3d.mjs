@@ -7,9 +7,16 @@ import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
+import * as THREE from 'three';
 import { HU, lowerLimbPhantom } from './fixtures/make-lowerlimb-ct.mjs';
 import { extractStl, fullCrop } from '../src/imaging/volume3d.ts';
 import { marchingTetrahedra } from '../src/imaging/innerEarMesh.ts';
+import {
+  add3, applyRigid3, composeRigid3, dist3, dot3, evaluateSegmentTree, helicalAxis, invertRigid3, quatToAxisAngle,
+  rigid3AboutPivot, scale3, sub3, unit3,
+} from '../src/imaging/surgical/se3.ts';
+import { sliceCylinderWithMpr, sliceMeshWithMpr } from '../src/imaging/surgical/mprSlice.ts';
+import { disposeObject3D, SceneLayerRegistry } from '../src/ui/scene3d/sceneLayer.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BUDGETS_PATH = path.join(HERE, 'surgical-3d-budgets.json');
@@ -510,11 +517,119 @@ export async function runSurgical3dBenchmarks(options = {}) {
     `${diaphysis.shape.join('×')} grid -> ${topo.triangleCount.toLocaleString()} welded tris`,
   );
 
-  // 4. Upcoming milestone gates tracked explicitly on the scorecard.
-  record('Bench 1', 'SE(3) chain & 3D helical CORA accuracy', 'PENDING', null, budgets.accuracy.helicalAxisPositionMm, 'mm', 'Unlocked in Step 1');
+  // 4. Step 1 Bench 1: SE(3) 6-cut chain round-trip & 3D helical CORA recovery.
+  {
+    const nodes = [
+      { id: 'seg0', parentId: null, localMotion: rigid3AboutPivot([-130, 5, 290], [0.2, 0.9, 0.3], 8.5, [1.2, -0.8, 0.5]) },
+      { id: 'seg1', parentId: 'seg0', localMotion: rigid3AboutPivot([-135, 10, 240], [-0.4, 0.8, -0.2], -11.2, [-0.5, 1.4, -1.1]) },
+      { id: 'seg2', parentId: 'seg1', localMotion: rigid3AboutPivot([-132, 12, 190], [0.7, -0.5, 0.4], 14.3, [2.0, 0.3, -0.7]) },
+      { id: 'seg3', parentId: 'seg2', localMotion: rigid3AboutPivot([-128, 8, 140], [0.1, 0.2, 0.95], -19.7, [-1.8, 0.9, 2.2]) },
+      { id: 'seg4', parentId: 'seg3', localMotion: rigid3AboutPivot([-120, 4, 80], [-0.8, 0.3, 0.5], 6.4, [0.4, -2.1, 1.0]) },
+      { id: 'seg5', parentId: 'seg4', localMotion: rigid3AboutPivot([-110, 0, 10], [0.3, -0.7, -0.6], -9.8, [1.5, 1.1, -0.6]) },
+    ];
+    const tree = evaluateSegmentTree(nodes);
+    const total = tree.get('seg5').total;
+    const roundTrip = composeRigid3(invertRigid3(total), total);
+    const probe = [-95, 18, -380];
+    const posErrMm = dist3(applyRigid3(roundTrip, probe), probe);
+    const angErrDeg = quatToAxisAngle(roundTrip.rotation).angleDeg;
+
+    const trueAxis = unit3([0.35, -0.78, 0.51]);
+    const truePivot = [-131.5, 14.2, 198.4];
+    const trueAngle = 23.75;
+    const truePitch = 4.6;
+    const screw = rigid3AboutPivot(truePivot, trueAxis, trueAngle, scale3(trueAxis, truePitch));
+    // Supply a genuinely off-axis reference (> 20 mm from the screw line) so the solver must recover its projection.
+    const offAxisRef = add3(truePivot, [37.4, -29.1, 18.6]);
+    const expectedPoint = add3(truePivot, scale3(trueAxis, dot3(sub3(offAxisRef, truePivot), trueAxis)));
+    const recovered = helicalAxis(screw, offAxisRef);
+    const axisPosErr = dist3(recovered.point, expectedPoint);
+    const axisAngErr = Math.abs(recovered.angleDeg - trueAngle);
+    const pitchErr = Math.abs(recovered.pitchMm - truePitch);
+
+    const se3Ok = dist3(offAxisRef, expectedPoint) > 20
+      && posErrMm < budgets.accuracy.se3RoundTripMm
+      && angErrDeg < budgets.accuracy.se3RoundTripDeg
+      && axisPosErr < budgets.accuracy.helicalAxisPositionMm
+      && axisAngErr < budgets.accuracy.helicalAxisAngleDeg
+      && pitchErr < budgets.accuracy.helicalAxisPositionMm;
+    record(
+      'Bench 1', 'SE(3) chain & 3D helical CORA accuracy',
+      se3Ok ? 'PASS' : 'FAIL',
+      Number(Math.max(posErrMm, axisPosErr).toExponential(2)), budgets.accuracy.helicalAxisPositionMm, 'mm',
+      `6-cut roundtrip ${posErrMm.toExponential(1)} mm / ${angErrDeg.toExponential(1)}°, CORA err ${axisPosErr.toExponential(1)} mm / ${axisAngErr.toExponential(1)}°`,
+    );
+  }
+
+  // 5. Step 1 Bench 1/3: 2D MPR cross-section analytical cylinder accuracy & live 215k-tri mesh slicing.
+  {
+    const tiltRad = 30 * Math.PI / 180;
+    const cylAxis = [Math.sin(tiltRad), 0, Math.cos(tiltRad)];
+    const cylPrim = {
+      id: 'nail', kind: 'cylinder',
+      a: [-100 * cylAxis[0], 0, -100 * cylAxis[2]],
+      b: [100 * cylAxis[0], 0, 100 * cylAxis[2]],
+      radiusMm: 5.0, color: '#4dff8b',
+    };
+    const axialPlane = { center: [0, 0, 0], u: [1, 0, 0], v: [0, 1, 0], normal: [0, 0, 1], widthMm: 300, heightMm: 300, step: 1, slices: 1, minNormal: 0 };
+    const ellipse = sliceCylinderWithMpr(cylPrim, axialPlane, 96);
+    const maxX = ellipse ? Math.max(...ellipse.points.map(p => Math.abs(p[0]))) : 0;
+    const maxY = ellipse ? Math.max(...ellipse.points.map(p => Math.abs(p[1]))) : 0;
+    const expectedMajor = 5.0 / Math.cos(tiltRad);
+    const ellipseErr = Math.max(Math.abs(maxX - expectedMajor), Math.abs(maxY - 5.0));
+
+    // Slice the actual 215k-tri right femoral diaphysis mesh at z = 200 mm -> expects both outer & inner closed loops!
+    const midFemurPlane = { center: [-130, 0, 200], u: [1, 0, 0], v: [0, 1, 0], normal: [0, 0, 1], widthMm: 200, heightMm: 200, step: 1, slices: 1, minNormal: 0 };
+    const tSlice0 = performance.now();
+    const meshContours = sliceMeshWithMpr(surface.positions, surface.indices, midFemurPlane, { id: 'femur', color: '#ffcc00' });
+    const sliceMs = Number((performance.now() - tSlice0).toFixed(2));
+    const closedLoops = meshContours.filter(c => c.kind === 'polygon' && c.points.length >= 16);
+
+    const mprOk = ellipseErr < 1e-6 && closedLoops.length === 2 && sliceMs < 50;
+    record(
+      'Bench 1', '2D MPR cross-section (oblique IM nail & dual-shell mesh)',
+      mprOk ? 'PASS' : 'FAIL',
+      sliceMs, 50, 'ms',
+      `ellipse err ${ellipseErr.toExponential(1)} mm; ${topo.triangleCount.toLocaleString()}-tri mesh -> ${closedLoops.length} closed loops in ${sliceMs} ms`,
+    );
+  }
+
+  // 6. Step 1 Bench 3: SceneLayer GPU resource disposal (0 leaks across 20 mount/replace/dispose cycles).
+  {
+    const registry = new SceneLayerRegistry(new THREE.Vector3(0, 0, 0), [0.025, 0.035, 0.045]);
+    let allocated = 0, disposed = 0;
+    const track = obj => {
+      allocated++;
+      const orig = obj.dispose.bind(obj);
+      obj.dispose = () => { disposed++; orig(); };
+      return obj;
+    };
+    for (let cycle = 0; cycle < 20; cycle++) {
+      const group = new THREE.Group();
+      const geo = track(new THREE.BoxGeometry(10, 10, 10));
+      const tex = track(new THREE.DataTexture(new Uint8Array(16), 2, 2));
+      const mat = track(new THREE.MeshStandardMaterial({ map: tex }));
+      group.add(new THREE.Mesh(geo, mat));
+      registry.setLayer({
+        id: 'stress-layer', group, visible: true, boneOpacity: 0.3,
+        dispose: () => { disposeObject3D(group); },
+      });
+      registry.updateLayer('stress-layer', { visible: cycle % 2 === 0, boneOpacity: 0.5 });
+    }
+    registry.dispose();
+    const leaked = allocated - disposed;
+    record(
+      'Bench 3', 'SceneLayer GPU disposal (20 mount/replace/dispose cycles)',
+      leaked === budgets.render.gpuBufferLeakAfter20Cycles ? 'PASS' : 'FAIL',
+      leaked, budgets.render.gpuBufferLeakAfter20Cycles, 'leaks',
+      `${disposed}/${allocated} geometries/materials/textures disposed cleanly`,
+    );
+  }
+
+  // 7. Upcoming milestone gates tracked explicitly on the scorecard.
   record('Bench 1', '3D anteversion, torsion, slope & TT-TG accuracy', 'PENDING', null, budgets.accuracy.alignmentAngleDeg, '°', 'Unlocked in Step 2');
   record('Bench 2', 'Rust Native vs WASM dual-shell + BVH + plane-split', 'PENDING', null, budgets.latencyMs.planeSplitAndCap120k.native, 'ms', 'Unlocked in Step 3');
-  record('Bench 3', '60 fps 3D gizmo drag + 3-pane MPR sync & 0 GPU leaks', 'PENDING', null, budgets.render.dragCpuFrameP95DesktopMs, 'ms', 'Unlocked in Step 1/2/4');
+  record('Bench 3', '60 fps 3D gizmo drag + 3-pane MPR sync frame time', 'PENDING', null, budgets.render.dragCpuFrameP95DesktopMs, 'ms', 'Unlocked in Step 2/4');
   record('Bench 4', 'Full 512×512×910 CT incremental kernel memory ceiling', 'PENDING', null, budgets.memoryMb.incrementalNativeRss, 'MB', 'Unlocked in Step 3');
   record('Bench 5', 'Native Rust vs Browser WASM numerical parity', 'PENDING', null, budgets.parity.nativeVsWasmMaxDelta, 'delta', 'Unlocked in Step 3');
   record('Bench 6', 'Ortho 3D click budgets, unaided lock & STL header privacy', 'PENDING', null, budgets.ux.stlHeaderIdentifiersAllowed, 'leaks', 'Unlocked in Step 2/4/5');

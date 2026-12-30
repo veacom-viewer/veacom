@@ -68,6 +68,7 @@ declare module 'three' {
     invert(): this;
     determinant(): number;
     multiplyMatrices(a: Matrix4, b: Matrix4): this;
+    fromArray(array: ArrayLike<number>, offset?: number): this;
   }
 
   export class Raycaster {
@@ -93,6 +94,7 @@ declare module 'three' {
     add(...objects: Object3D[]): this;
     remove(...objects: Object3D[]): this;
     lookAt(vector: Vector3): void;
+    traverse(callback: (object: Object3D) => void): void;
     updateMatrixWorld(force?: boolean): void;
   }
 
@@ -127,13 +129,21 @@ declare module 'three' {
 
   export class BufferAttribute {
     constructor(array: Float32Array | Uint32Array | Uint16Array | Int8Array, itemSize: number, normalized?: boolean);
+    array: ArrayLike<number>;
   }
 
   export class BufferGeometry {
+    attributes: Record<string, BufferAttribute>;
+    index: BufferAttribute | null;
     setAttribute(name: string, attribute: BufferAttribute): this;
     setIndex(index: BufferAttribute | number[] | null): this;
+    setFromPoints(points: Vector3[]): this;
     computeVertexNormals(): void;
     dispose(): void;
+  }
+
+  export class BoxGeometry extends BufferGeometry {
+    constructor(width?: number, height?: number, depth?: number);
   }
 
   export class PlaneGeometry extends BufferGeometry {
@@ -173,6 +183,7 @@ declare module 'three' {
 
   export interface MeshStandardMaterialParameters {
     color?: number | Color;
+    map?: Texture | null;
     roughness?: number;
     metalness?: number;
     emissive?: number | Color;
@@ -188,11 +199,16 @@ declare module 'three' {
     constructor(parameters?: MeshStandardMaterialParameters);
   }
 
+  export class LineBasicMaterial extends Material {
+    constructor(parameters?: { color?: number | Color; transparent?: boolean; opacity?: number });
+  }
+
   export interface IUniform<T = unknown> {
     value: T;
   }
 
   export class ShaderMaterial extends Material {
+    uniforms: Record<string, IUniform>;
     constructor(parameters?: {
       glslVersion?: string | null;
       uniforms?: Record<string, IUniform>;
@@ -204,8 +220,21 @@ declare module 'three' {
   }
 
   export class Mesh extends Object3D {
-    constructor(geometry?: BufferGeometry, material?: Material);
-    material: Material;
+    constructor(geometry?: BufferGeometry, material?: Material | Material[]);
+    geometry: BufferGeometry;
+    material: Material | Material[];
+  }
+
+  export class Line extends Object3D {
+    constructor(geometry?: BufferGeometry, material?: Material | Material[]);
+    geometry: BufferGeometry;
+    material: Material | Material[];
+  }
+
+  export class Points extends Object3D {
+    constructor(geometry?: BufferGeometry, material?: Material | Material[]);
+    geometry: BufferGeometry;
+    material: Material | Material[];
   }
 
   export class Texture {
@@ -217,6 +246,10 @@ declare module 'three' {
     unpackAlignment: number;
     set needsUpdate(value: boolean);
     dispose(): void;
+  }
+
+  export class DataTexture extends Texture {
+    constructor(data?: ArrayBufferView | null, width?: number, height?: number);
   }
 
   export class Data3DTexture extends Texture {
