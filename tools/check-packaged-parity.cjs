@@ -147,6 +147,8 @@ async function checkMpr(page, output) {
   const { windowCenter, windowWidth } = (await state(page)).view;
   assert.deepEqual([windowCenter, windowWidth], [500, 1000], '3200 HU outside this plane must not widen its range');
   await page.evaluate(() => window.__VEACOM_TEST__.setTool('rectangle'));
+  // The test hook's tool change reaches the panes and the toolbar in one later render, and a pane drops a drag that began with the previous tool.
+  await page.locator('[data-testid="tool-measure"][aria-pressed="true"]').waitFor();
   const box = await coronal.boundingBox(), cx = box.x + box.width / 2, cy = box.y + box.height / 2;
   await page.mouse.move(cx - box.width * .17, cy - box.width * .13);
   await page.mouse.down(); await page.mouse.move(cx + box.width * .17, cy + box.width * .13, { steps: 4 }); await page.mouse.up();
