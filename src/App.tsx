@@ -679,9 +679,13 @@ export default function App() {
     if (show3d) setShow3d(false);
     if (showFusion) setShowFusion(false);
   }
-  // 3D shows the active pane's volume while the toolbar and the series list wait. Closing or emptying that pane beside
-  // 3D leaves it nothing to show and no Close button, so 3D closes with the pane.
-  if (show3d && !activeVolume) setShow3d(false);
+  // 3D shows the active pane's volume while the toolbar and the series list wait. Once no pane has a volume 3D can draw,
+  // it has nothing to show and no Close button, so it closes. It stays open while only the active pane has none: pressing
+  // an empty pane's Close button makes that pane active first, and another pane still has its volume.
+  if (show3d && !slots.some(slot => {
+    const volume = volumeForSlot(slot);
+    return volume && volume.sourceFrameIndex === undefined && !volume.series.sourceFramesOnly;
+  })) setShow3d(false);
   const cineCount = activeVolume ? Math.max(1, sliceCount(activeVolume.series, activeSlot.view)) : 1;
   const fileTiming = activeVolume && usesSourceFrames(activeVolume.series, activeSlot.view) ? activeVolume.series.cine : undefined;
   if (playing && fileTiming?.slices.length === 1) setPlaying(false);

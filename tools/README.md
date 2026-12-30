@@ -109,7 +109,7 @@ profile, saved, and switched off in the display panel). Before anything pages, i
 series as a video with the export window's defaults: the video's first slice is then the one the pane
 opened on. It then sends the window the status of a department beta that found a newer release: the notice
 appears, Don't show again keeps it away for that release, and a newer release shows it again. On a CT the assessment button opens the pre-op checklist, which the smoke test budgets.
-Last, it opens 3D and closes the only pane beside it: 3D closes too, the toolbar answers again and the
+Last, it opens 3D beside an empty pane and closes that pane, which leaves 3D open. It then closes the only pane left: 3D closes too, the toolbar answers again and the
 series goes back into the pane from the list.
 `check-click-budget.cjs` runs the canonical tasks on the
 synthetic CT, including a scripted "wanted view" (lung window at mid-chest) and answering the whole sinus

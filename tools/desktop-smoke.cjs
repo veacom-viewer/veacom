@@ -368,8 +368,19 @@ async function main() {
       await page.waitForFunction(() => document.querySelectorAll('canvas[data-renderer]').length === 1);
     }
     const seriesBeside3d = (await page.evaluate(() => window.__VEACOM_TEST__.state())).activeSeriesId;
+    // An empty pane beside 3D closes at its button and leaves 3D open: pressing the button makes that pane active first.
+    await page.getByTestId('tool-layout').click();
+    await page.locator('[data-layout="1x2"]').click();
+    const loadedPane = page.locator(`[data-testid="viewport-cell"][data-series-id="${seriesBeside3d}"]`);
+    const emptyPane = page.locator('[data-testid="viewport-cell"][data-series-id=""]');
+    await emptyPane.waitFor();
+    await loadedPane.locator('.viewport-header').click();
     await page.getByTestId('tool-3d').click();
     await page.getByTestId('volume-view').waitFor();
+    await emptyPane.getByTestId('viewport-close').click();
+    await emptyPane.waitFor({ state: 'detached' });
+    await page.getByTestId('volume-view').waitFor();
+    check('Closing an empty pane beside 3D leaves 3D open');
     await page.getByTestId('viewport-close').click();
     await page.getByTestId('volume-view').waitFor({ state: 'detached' });
     assert.equal(await page.locator('.workspace.beside-3d, .toolbar-region[inert], .series-browser-slot[inert]').count(), 0, 'Nothing waits for a 3D view that has closed.');
