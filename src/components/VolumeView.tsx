@@ -5,13 +5,15 @@ import type { Annotation, Plane, Vec3, ViewState, Volume, VolumeViewProps } from
 import { segmentationTexture, type SegmentationTexture } from '../imaging/segmentation';
 import { storedUnit } from '../imaging/annotations';
 import Viewport from './Viewport';
-import { getPlaneFrame, isProjection, screenMapping, screenToWorld, sliceAtWorld, sliceCount, sourceFrameSeries, worldToScreen, type PlaneFrame } from '../imaging/geometry';
+import { getPlaneFrame, isProjection, screenMapping, screenToWorld, sliceAtWorld, sliceCount, sourceFrameSeries, worldToScreen } from '../imaging/geometry';
 import {
   carveSphere, createPaddingMask, extractStlAsync, fullCrop, indexToPatient, patientToIndex,
   pickSurface, restoreCarve, annotationToVoiKey, buildVoiMaskAsync, buildVisibleRegionMaskAsync, interpolateVoiOutline,
   type CropBounds, type VoiSelection, type VoiKey,
 } from '../imaging/volume3d';
 import { buildDisplayVolume, coarseGrid, downsampleLabelSubbox, fullToDisplayCoord, syncDisplayMaskBox } from '../imaging/volumeBricks';
+import { cutAway, sliceCut, type SliceCut, type SlicePlane } from '../imaging/sliceCut';
+import { renderedView } from '../imaging/viewState';
 import { MAX_SEGMENT_COLORS, rayMarchFragment, rayMarchVertex } from '../imaging/volumeRayMarch';
 import { residencyManager } from '../domain/residencyManager';
 import { LoaderCircle, X } from './icons';
@@ -30,9 +32,6 @@ import { ease } from '../ui/cameraView';
 type InteractionMode = 'orbit' | 'burr' | 'pick';
 type Stroke = Uint32Array[];
 interface Marker { x: number; y: number; visible: boolean; outsideCrop: boolean; }
-/** The view cut at a slice, in patient mm: a point of the slice, the unit direction in which the view goes on, and the values
- * drawn black and white on the cut. */
-interface SliceCut { point: Vec3; away: Vec3; window: [number, number] }
 interface SurgerySession {
   mask: Uint8Array;
   crop: CropBounds;
@@ -63,8 +62,8 @@ interface SurgerySession {
 }
 /** A word placed beside the inner ear's drawing, in canvas pixels. */
 interface EarLabel { key: string; x: number; y: number }
-/** Where a frame is seen from: the camera's place, and the way back from the picture into the volume. */
-interface Eye { position: THREE.Vector3; inverse: THREE.Matrix4 }
+/** Where a frame is seen from: the camera's place, and the way back from the picture into the volume. And what it is cut at. */
+interface Eye { position: THREE.Vector3; inverse: THREE.Matrix4; cut: SliceCut | null }
 /** The research inner-ear model in this view: not run, running, waiting for the reader to pick an ear, failed with a
  * reason, or drawn (and shown or hidden). */
 type InnerEarState = { phase: 'idle' } | { phase: 'running'; stage: InnerEarStage; ears?: Ears } | { phase: 'choosing'; ears: Ears }
@@ -102,16 +101,7 @@ function affineFor(volume: Volume, center: THREE.Vector3) {
   );
 }
 
-/** Where a slice lies: its middle and the way it faces. */
-type SlicePlane = Pick<PlaneFrame, 'center' | 'normal'>;
 const samePlane = (a: SlicePlane, b: SlicePlane) => [0, 1, 2].every(axis => a.center[axis] === b.center[axis] && a.normal[axis] === b.normal[axis]);
-
-/** The view cut at a slice, in the greys of the pane that shows it: what lies behind the slice as the pane sees it stays,
- * or what lies in front of it. */
-function sliceCut({ center, normal }: SlicePlane, { windowCenter, windowWidth, inverted }: ViewState, side: 'behind' | 'front'): SliceCut {
-  const [black, white] = [windowCenter - windowWidth / 2, windowCenter + windowWidth / 2];
-  return { point: center, away: side === 'behind' ? normal : normal.map(value => -value) as Vec3, window: inverted ? [white, black] : [black, white] };
-}
 
 function voxelDiagonal(volume: Volume) {
   const matrix = affineFor(volume, new THREE.Vector3(...volume.series.origin));
@@ -307,7 +297,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
   if (cutSide && pane && (cutAt?.marks !== marks || !samePlane(cutAt.pane, pane))) {
     setCutAt({ plane: cutAt && cutAt.marks !== marks ? cutAt.plane : pane, pane, marks });
   }
-  const cut = cutSide && cutAt && pane && initialView ? sliceCut(cutAt.plane, initialView, cutSide) : null;
+  const cut = cutSide && cutAt && pane && initialView ? sliceCut(cutAt.plane, renderedView(volume, initialView), cutSide, volume.series) : null;
   const segmentTexture = segmentations?.length ? segmentationTexture(volume.series, segmentations) : null;
   const legend = (segmentations ?? []).flatMap(overlay => segmentTexture && overlay.labels ? overlay.labels.segments : []);
   const canRender = volume.series.canReconstruct && (volume.series.components ?? 1) === 1;
@@ -473,7 +463,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         uLabels: { value: null as THREE.Data3DTexture | null }, uHasLabels: { value: false },
         uLabelMin: { value: new THREE.Vector3() }, uLabelSize: { value: new THREE.Vector3(1, 1, 1) },
         uLabelColors: { value: Array.from({ length: MAX_SEGMENT_COLORS }, () => new THREE.Vector3()) },
-        uCutPlane: { value: [0, 0, 1, 0] }, uCutWindow: { value: [0, 1] },
+        uCutPlane: { value: [0, 0, 1, 0] }, uCutWindow: { value: [0, 1, 0, 0] },
       };
       function showSegmentations(texture: SegmentationTexture | null) {
         labelTexture?.dispose();
@@ -536,7 +526,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
       let stroke: Stroke | null = null, strokeDepth: number | null = null, strokeBytes = 0;
       const inverseViewProjection = new THREE.Matrix4();
       const indexToWorld = worldToIndex.clone().invert();
-      let sliced: SliceCut | null = null;
+      // The cut asked for, and the one in the last frame: the view stays whole until the cut's shaders are ready.
+      let sliced: SliceCut | null = null, drawnCut: SliceCut | null = null;
       const worldPoint = new THREE.Vector3();
       let renderWidth = 0, renderHeight = 0, renderRatio = 0;
 
@@ -557,7 +548,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         if (!point) { setMarker(previous => previous.visible ? { ...previous, visible: false } : previous); return; }
         const index = patientToIndex(volume.series, point);
         const outsideCrop = index.some((v, axis) => v < session.crop.min[axis] - 0.5 || v > session.crop.max[axis] + 0.5)
-          || mask[(Math.round(index[2]) * dimensions[1] + Math.round(index[1])) * dimensions[0] + Math.round(index[0])] === 2;
+          || mask[(Math.round(index[2]) * dimensions[1] + Math.round(index[1])) * dimensions[0] + Math.round(index[0])] === 2
+          || (drawnCut !== null && cutAway(drawnCut, point));
         worldPoint.set(...point).sub(center).project(camera);
         const next = { x: (worldPoint.x + 1) * width / 2, y: (1 - worldPoint.y) * height / 2,
           visible: !outsideCrop && worldPoint.z >= -1 && worldPoint.z <= 1 && Math.abs(worldPoint.x) < 1 && Math.abs(worldPoint.y) < 1, outsideCrop };
@@ -601,9 +593,9 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         const material = interactive || !compiled.has(atRest) ? moving : atRest;
         if (drawing.disposed || !renderer || !compiled.has(material)) return;
         if (gpuBusy()) { drawing.requestId = requestAnimationFrame(render); return; }
-        quad.material = material;
+        quad.material = material; drawnCut = atRest === whole.atRest ? null : sliced;
         try { drawFrame(renderer); } catch (caught) { setError(errorMessage(caught)); }
-        seenFrom.before = seenFrom.last; seenFrom.last = { position: camera.position.clone(), inverse: inverseViewProjection.clone() };
+        seenFrom.before = seenFrom.last; seenFrom.last = { position: camera.position.clone(), inverse: inverseViewProjection.clone(), cut: drawnCut };
         pace.sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); pace.sentAt = performance.now(); pace.moving = interactive; pace.late = false;
         gl.flush();
       }
@@ -853,10 +845,11 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         return { origin: origin.toArray(), direction: direction.toArray() };
       }
 
-      /** The surface a ray meets first, in what the cut leaves of the view. */
+      /** The surface a ray meets first, in what the cut leaves of the picture on screen. */
       function surfaceOn({ origin, direction }: { origin: Vec3; direction: Vec3 }, maskValue?: number) {
-        const along = (vector: Vec3) => sliced ? vector.reduce((sum, value, axis) => sum + value * sliced!.away[axis], 0) : 0;
-        const side = sliced ? along(origin) - along(sliced.point) : 0, rate = along(direction);
+        const { cut } = onScreen()!;
+        const along = (vector: Vec3) => cut ? vector.reduce((sum, value, axis) => sum + value * cut.away[axis], 0) : 0;
+        const side = cut ? along(origin) - along(cut.point) : 0, rate = along(direction);
         const from = rate > 0 ? Math.max(0, -side / rate) : 0, to = rate < 0 ? -side / rate : side < 0 && rate === 0 ? -1 : Infinity;
         const start = origin.map((value, axis) => value + direction[axis] * from) as Vec3;
         const hit = pickSurface(volume, start, direction, session.threshold, session.crop, mask, maskValue);
@@ -878,7 +871,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         if (hit.distance > strokeDepth + brushRadius) return true;
         const reach = Math.min(hit.distance, strokeDepth) + brushRadius * 0.5;
         const centerPoint = ray.origin.map((n, axis) => n + ray.direction[axis] * reach) as Vec3;
-        const changed = carveSphere(volume, mask, centerPoint, brushRadius, session.crop);
+        const changed = carveSphere(volume, mask, centerPoint, brushRadius, session.crop, onScreen()!.cut);
         if (changed.length) {
           if (strokeBytes + changed.byteLength > 32 * 1024 * 1024) {
             restoreCarve(mask, changed); setStatus(t('view3d.strokeLimit')); return true;
@@ -1259,6 +1252,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         <span data-tooltip={rendererName || undefined} tabIndex={rendererName ? 0 : undefined}>{status || (rendererName || error ? '' : t('view3d.initializing'))}</span>
         {displayLevel && <span data-display-level={displayLevel}>{t('view3d.displayDownsampled', { level: displayLevel })}</span>}
         {!!selectionLabel && <span>{selectionLabel}</span>}
+        {cut?.plain && <span>{t('view3d.cutPlain')}</span>}
         <span style={{ marginLeft: 'auto' }} data-testid="volume-removed" data-removed-voxels={removedCount}>{t('view3d.removed', { count: removedCount.toLocaleString() })}</span>
       </div>
     </>}

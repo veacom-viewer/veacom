@@ -1902,6 +1902,7 @@ export const tr: Record<keyof typeof en, string> = {
   'view3d.visibleRegionButton': 'Pencerede görünen bölge',
   'view3d.cut': 'Kesitten kes',
   'view3d.cutSide': 'Diğer yarı',
+  'view3d.cutPlain': 'Kesim gri tonlarda, pencerenin renk paleti veya VOI LUT’u olmadan',
   'view3d.clearSelection': 'Seçimi temizle',
   'view3d.extractingButton': 'Çıkarılıyor…',
   'view3d.exportStl': 'STL olarak kaydet',

@@ -1,5 +1,7 @@
 // The 3D view's ray march (components/VolumeView.tsx): the shaders of one quad that fills the canvas.
 
+import { cutGrey } from './sliceCut';
+
 /** Colours a shown segmentation's labels can take; 0 is no label. */
 export const MAX_SEGMENT_COLORS = 64;
 
@@ -54,9 +56,14 @@ export const rayMarchFragment = ({ sampler, largest, filtered, cut }: RayMarchRe
   uniform vec3 uLabelSize;
   uniform vec3 uLabelColors[${MAX_SEGMENT_COLORS}];${cut ? `
   // The view cut at a slice: what stays has a positive distance to this plane (display voxels), and the slice itself shows
-  // on the cut in greys from the first of these values to the second, where the view shows what is there.
+  // on the cut in its pane's greys (SliceCut's window), where the view shows what is there.
   uniform vec4 uCutPlane;
-  uniform vec2 uCutWindow;` : ''}
+  uniform vec4 uCutWindow;
+  float cutGrey(float value) {
+    float center = uCutWindow.x, width = uCutWindow.y, curve = uCutWindow.z;
+    float grey = ${cutGrey};
+    return uCutWindow.w > 0.5 ? 1.0 - grey : grey;
+  }` : ''}
   in vec2 vNdc;
   out vec4 outColor;
 
@@ -152,7 +159,7 @@ export const rayMarchFragment = ({ sampler, largest, filtered, cut }: RayMarchRe
       if (!(masked && hiddenAt(p, padded)) && !(uHasLabels && labelAt(ivec3(floor(p + 0.5))) > 0)) {
         float value = padded ? valueBesidePadding(p) : valueAt(p);
         accumulated.a = smoothstep(thresholdFloor, uThreshold + 0.25 * uRamp, value);
-        accumulated.rgb = vec3(clamp((value - uCutWindow.x) / (uCutWindow.y - uCutWindow.x), 0.0, 1.0)) * accumulated.a;
+        accumulated.rgb = vec3(cutGrey(value)) * accumulated.a;
       }
     }` : ''}
     for (int i = 0; i < 2048; i++) {

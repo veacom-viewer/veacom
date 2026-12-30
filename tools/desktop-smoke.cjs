@@ -456,6 +456,26 @@ async function main() {
     const moved = (await linkedPoint()).slices.flatMap((slice, index) => slice === unlinked.slices[index] ? [] : [index]);
     const active = await page.locator('.viewport-cell').evaluateAll(cells => cells.findIndex(cell => cell.classList.contains('is-active')));
     assert.deepEqual(moved, [active], 'A point marked in 3D moves the active one of unlinked panes alone.');
+    // The view stays whole until the cut's shaders are ready, held back here, and a click marks what the whole view shows:
+    // bone in front of the slice. The cut then takes that point away, and its marker with it; the other half shows both.
+    await page.evaluate(() => {
+      const gpu = WebGL2RenderingContext.prototype, { getProgramParameter } = gpu, COMPLETION_STATUS_KHR = 0x91b1;
+      gpu.getProgramParameter = function (program, name) { return name !== COMPLETION_STATUS_KHR && getProgramParameter.call(this, program, name); };
+      window.__compiled = () => { gpu.getProgramParameter = getProgramParameter; };
+    });
+    const cutSlice = (await linkedPoint()).slices[active];
+    await cutButton.click();
+    await volumeDrawn();
+    await volumeShows('the whole volume while the cut compiles', ({ surface, cut }) => surface.share > 0.1 && cut.share === 0);
+    await pointAt(center);
+    assert((await linkedPoint()).slices[active] < cutSlice, 'A click before the cut is drawn marks the bone on screen.');
+    await markerStands(true, center);
+    await page.evaluate(() => window.__compiled());
+    await volumeShows('the cut once it is compiled', ({ cut }) => cut.share > 0.01);
+    const marker = page.getByTestId('volume-linked-marker');
+    await marker.waitFor({ state: 'detached' });
+    await otherHalf.click();
+    await marker.waitFor();
     await page.getByTestId('volume-close').click();
     await closed3d();
     await link(true);

@@ -516,6 +516,22 @@ describe('virtual burr', () => {
     assert.throws(() => carveSphere(volume, mask, [2, 2, 2], 2, { min: [-1, 0, 0], max: [4, 4, 4] }), { message: /crop/ });
     assert.deepEqual(mask, before);
   });
+
+  it('takes the voxels of the half that a cut shows, and those the cut goes through', () => {
+    const volume = makeVolume([9, 9, 9], () => 1200), center: Vec3 = [4, 4, 4];
+    const carved = (away: Vec3, point = center) => [...carveSphere(volume, new Uint8Array(volume.data.length), center, 3, fullCrop(volume), { point, away })]
+      .map(index => [index % 9, Math.floor(index / 9) % 9, Math.floor(index / 81)]);
+    const whole = carveSphere(volume, new Uint8Array(volume.data.length), center, 3, fullCrop(volume)).length;
+    const up = carved([0, 0, 1]), down = carved([0, 0, -1]);
+    assert.deepEqual([Math.min(...up.map(([, , z]) => z)), Math.max(...up.map(([, , z]) => z))], [4, 7]);
+    assert.deepEqual([Math.min(...down.map(([, , z]) => z)), Math.max(...down.map(([, , z]) => z))], [1, 4]);
+    assert.equal(up.length + down.length - up.filter(([, , z]) => z === 4).length, whole);
+    // An oblique cut leaves part of a voxel in view when its middle lies up to half its extent behind.
+    const middles = carved([0, Math.SQRT1_2, Math.SQRT1_2]).map(([, y, z]) => y + z - 8);
+    assert.equal(Math.min(...middles), 0);
+    const between = carved([0, Math.SQRT1_2, Math.SQRT1_2], [4, 4.25, 4.25]).map(([, y, z]) => y + z - 8);
+    assert.equal(Math.min(...between), 0);
+  });
 });
 
 function readTriangles(buffer: ArrayBuffer): { normal: Vec3; vertices: Vec3[] }[] {
