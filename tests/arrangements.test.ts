@@ -133,6 +133,8 @@ describe('the rules arrangements replace keep their behaviour', () => {
     assert.equal(match(BUILTIN_ARRANGEMENTS, 'pick', { series: [...parts, adc], picked: [adc], panes: 2 })!.roles.dwi.id, 'part-b1000');
     assert.equal(match(BUILTIN_ARRANGEMENTS, 'pick', { series: [parts[0], adc], picked: [parts[0]], panes: 2 }), null, 'alone it is not known to be diffusion');
     assert.equal(findRole({ sequence: 'dwi' }, [parts[0], adc, parts[1]], adc)?.id, 'part-b0', 'the first of the diffusion parts listed, where no rank is asked for');
+    const protonDensity = mr('pdwi', 'dwi', { diffusionBValue: undefined, imageType: 'ORIGINAL\\PRIMARY\\OTHER', description: 'PDWI SAG FS', repetitionTime: 3000, echoTime: 30 });
+    assert.equal(match(BUILTIN_ARRANGEMENTS, 'pick', { series: [protonDensity, adc], picked: [adc], panes: 2 }), null, 'proton density (PDWI) is not taken for diffusion');
   });
   it('several series picked together: 2 → 1×2, 3 → 1×3, 4 → 2×2, 5–6 → 2×3, at most six, the first picked first', () => {
     const items = Array.from({ length: 7 }, (_, index) => series({ id: `s${index}` }));

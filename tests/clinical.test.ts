@@ -175,6 +175,8 @@ describe('contrast phase and MR acquisition metadata', () => {
     // Outside the timing of T1 FLAIR a short-echo inversion recovery is not called T1.
     for (const other of [{ repetitionTime: 5000 }, { inversionTime: 1800, repetitionTime: 4100 }, { inversionTime: 400 }, { repetitionTime: 1400 }, { echoTime: 35 }, { echoTime: undefined }])
       assert.equal(inferSequence({ ...t1Flair, ...other }).role, null, JSON.stringify(other));
+    // Echo-planar with that timing is arterial spin labelling.
+    assert.equal(inferSequence({ ...t1Flair, scanningSequence: 'EP', repetitionTime: 3100, echoTime: 14, inversionTime: 1500 }).role, null);
     // Gradient echoes with an inversion are a mixed family (T1 mapping, late enhancement): the timing names none of them.
     assert.equal(inferSequence({ ...t1Flair, scanningSequence: 'GR\\IR' }).role, null);
     assert.equal(inferSequence({ ...t1Flair, repetitionTime: 9000, echoTime: 120, inversionTime: 2500, description: 'AX T1 FLAIR' }).role, 'flair', 'timing that is FLAIR stays FLAIR');
@@ -428,7 +430,12 @@ describe('sequence and summary handling', () => {
       'AX DİFÜZYON', 'AKSIYEL DIFUZYON', 'ep2d-advdiff-3Scan-4bval_spair_std_CALC_BVAL', 'ep2d_diff_tra', 'DWI b1000', 'resolve_diff_tra_TRACEW'])
       assert.equal(named(description), 'dwi', description);
     // Siemens names every echo-planar sequence ep2d: perfusion and functional series are not diffusion.
-    for (const description of ['ep2d_perf BOLUS', 'ep2d_bold_moco', 'ep2d_fid_basic_bold']) assert.notEqual(named(description), 'dwi', description);
+    for (const description of ['ep2d_perf BOLUS', 'ep2d_bold_moco', 'ep2d_fid_basic_bold']) {
+      assert.notEqual(named(description), 'dwi', description);
+      assert.equal(named(description, { scanningSequence: 'EP', repetitionTime: 3000, echoTime: 60, sequenceName: '*epfid2d1_64' }), null, description);
+    }
+    // PDWI is proton-density weighting.
+    for (const description of ['PDWI SAG FS', 'SAG_PDWI_SPAIR']) assert.equal(named(description, { echoTime: 30 }), null, description);
     // Words that only look like one: bandwidth, a field map, a flip angle, a subtraction.
     for (const description of ['AX T2 BW 250', 'B1 map 800', 'AX T2 FSE', 'SUB 1000']) assert.equal(named(description), 't2', description);
     // A map computed from the tensor is not a diffusion-weighted image, whatever series it was computed from.
@@ -467,12 +474,19 @@ describe('sequence and summary handling', () => {
     for (const description of ['AX T1 POST FOSSA', 'T1 POST. FOSSA', 'AX T1 POST OP', 'T1 post-operative', 'T1 PHASE CONTRAST', 'T1 phase-contrast'])
       assert.equal(t1({ description }), 't1', description);
     for (const description of ['AX T1 POST FOSSA +C', 'AX T1 POST OP POST GAD', 'AX T1 POST', 'T1 POSTCONTRAST', 'T1 contrast']) assert.equal(t1({ description }), 't1c', description);
+    // After a phase of enhancement "phase contrast" is the agent, not the flow technique.
+    for (const description of ['AX T1 FS PORTAL VENOUS PHASE CONTRAST', 'T1 LATE PHASE CONTRAST', 'T1 MULTIPHASE CONTRAST']) assert.equal(t1({ description }), 't1c', description);
+    // A flow series that no name calls T1 stays unnamed.
+    assert.equal(t1({ description: 'PHASE CONTRAST AORTA', scanningSequence: 'GR', mrAcquisitionType: '2D', repetitionTime: 40, echoTime: 3, flipAngle: 25 }), null);
+    // Turkish, in capitals and with the dotless ı.
+    for (const description of ['T1 KONTRASTSIZ', 'T1 kontrastsız']) assert.equal(t1({ description, contrastBolusAgent: 'Gadovist' }), 't1', description);
+    for (const description of ['T1 KONTRASTLI', 'T1 kontrastlı']) assert.equal(t1({ description }), 't1c', description);
     // An agent or route element that says none was given records no contrast.
-    for (const none of ['NONE', 'none', 'NO', 'N', 'N/A', '0', '-', ' NONE ']) {
+    for (const none of ['NONE', 'none', 'NO', 'N', 'N/A', '0', '-', ' NONE ', 'NO CONTRAST', 'NONE GIVEN', 'W/O', 'without contrast', 'KONTRASTSIZ', 'kontrastsız']) {
       assert.equal(t1({ contrastBolusAgent: none }), 't1', `agent ${none}`);
       assert.equal(t1({ contrastBolusRoute: none }), 't1', `route ${none}`);
     }
-    for (const agent of ['Gadovist', 'NONIONIC', 'Gd', 'YES', '1']) assert.equal(t1({ contrastBolusAgent: agent }), 't1c', agent);
+    for (const agent of ['Gadovist', 'NONIONIC', 'NON-IONIC', 'Gd', 'YES', '1']) assert.equal(t1({ contrastBolusAgent: agent }), 't1c', agent);
     assert.equal(t1({ contrastBolusAgent: 'NONE', contrastBolusRoute: 'IV' }), 't1c');
   });
   it('finds regions using aliases and Turkish dotted or dotless i', () => {

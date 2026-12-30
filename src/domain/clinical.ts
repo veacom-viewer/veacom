@@ -192,15 +192,19 @@ export function parseAge(value?: string | null): number | null {
 export interface SequenceChoice { role: SequenceRole | null; bValue: number | null; basis: string; }
 const beforeContrastName = /\bpre\b|pre[- ]?(c|gd|gad|cont)|\bnon\b|non[- ]?c|\bno[- ]?(?:cont|gad|gd\b)|kontrastsiz|\bwo\b|w\/o|without/;
 const afterContrastName = /\+\s*c\b|\bc\s*\+|\bpost\b|post[- ]?(c|gd|gad|cont)|gado|\bgd\b|kontrastli|contrast/;
-/** Words that hold "contrast" or "post" and say nothing of a contrast agent: phase contrast is a flow technique, "post
- * fossa" a place and "post op" a time. */
-const notAboutContrast = /phase[- ]?contrast|\bpost\.?[- ]?(?:fossa|op(?:erat\w*)?)\b/g;
+// Phase contrast is a flow technique. After a phase of enhancement ("portal venous phase contrast") the words mean the
+// contrast agent.
+const phaseContrastName = /(?<!(?:arterial|venous|portal|delayed|late|equilibrium|multi)[- ]?)phase[- ]?contrast/;
+/** Words that hold "contrast" or "post" and say nothing of a contrast agent: phase contrast, "post fossa" (a place) and
+ * "post op" (a time). */
+const notAboutContrast = new RegExp(`${phaseContrastName.source}|\\bpost\\.?[- ]?(?:fossa|op(?:erat\\w*)?)\\b`, 'g');
 /** Whether a Contrast/Bolus Agent or Route value names something that was given: some systems record that none was
- * as text in the same element ("NONE", "NO"). */
-const recordsContrast = (value: string | undefined) => !!value?.trim() && !/^(?:n|no|non|none|nil|n\/?a|yok|0|-+)$/i.test(value.trim());
+ * as text in the same element ("NONE", "NO CONTRAST"). */
+const recordsContrast = (value: string | undefined) => !!value?.trim() && !/^(?:n|non|nil|n\/?a|yok|0|-+|no(?:ne)?(?:[- ]?(?:contrast|given))?|not given|(?:w\/?o|without)(?: contrast)?|kontrasts[iı]z)$/i.test(value.trim());
 const localizerName = /locali[sz]er|scout|survey|scano|\bloc\b|3[- ]?plane|planlama/;
-// A Turkish capital dotted I lower-cases to "i" and a combining dot, which is dropped.
-const nameText = (...names: (string | undefined)[]) => names.filter(Boolean).join(' ').toLowerCase().replaceAll('i\u0307', 'i').replaceAll('_', ' ');
+// A Turkish capital dotted I lower-cases to "i" and a combining dot, which is dropped. The dotless ı is read as i, which
+// is what a capital I lower-cases to here: "KONTRASTSIZ" and "kontrastsız" are one word.
+const nameText = (...names: (string | undefined)[]) => names.filter(Boolean).join(' ').toLowerCase().replaceAll('i\u0307', 'i').replaceAll('ı', 'i').replaceAll('_', ' ');
 // A Siemens product sequence name starts with "*" ("*tse2d1_13"). The star is left out: after a name that ends in "T2"
 // it would read as "T2 *".
 const sequenceText = (series: Series) => nameText(series.description, series.protocolName, series.sequenceName?.replace(/^\*/, ''));
@@ -236,9 +240,12 @@ function physicsKind(series: Series, translate = t): MrKind | null {
   if (inverted && ti >= 1300 && tr >= 4000 && te >= 60) return kind('flair');
   if (inverted && ti >= 80 && ti <= 300) return kind('stir');
   // T1-weighted inversion recovery: 3D (MPRAGE and the like, whose inversion time reaches 1,800 ms at 7 T), and the
-  // spin echo with a short echo time that vendors call T1 FLAIR or T1 dark-fluid.
+  // spin echo with a short echo time that vendors call T1 FLAIR or T1 dark-fluid. An echo-planar series with this timing
+  // is arterial spin labelling.
   if (inverted && threeD && ti > 300 && (ti < 1400 || (gradient && ti < 1800))) return kind('t1');
-  if (inverted && !gradient && ti >= 500 && ti <= 1700 && tr >= 1500 && tr < 4500 && te > 0 && te < 30) return kind('t1');
+  if (inverted && !gradient && !scanning.includes('EP') && ti >= 500 && ti <= 1700 && tr >= 1500 && tr < 4500 && te > 0 && te < 30) return kind('t1');
+  // Siemens' gradient-echo EPI ("epfid2d1_64") is functional or perfusion imaging, not T2-weighted.
+  if (/epfid/.test(name)) return kind(null);
   if (/swi/.test(name) || /\bSWI\b/.test(series.imageType ?? '')) return kind(null);
   if (gradient) {
     if (/tof|angio|\bmra/.test(name)) return kind(null);
@@ -258,7 +265,8 @@ function physicsKind(series: Series, translate = t): MrKind | null {
 }
 // Names of a diffusion series that are read from its own description only (see mrKind): DWI and DTI behind a vendor's
 // one-letter prefix or with a suffix glued on (eDWI, sDWI, DWIBS), the Turkish word, and a b-value alone ("sB1000").
-const diffusionName = /(?<![a-z])[a-z]?dwi|(?<![a-z])[a-z]?dti\b|dif+[uü]zyon|\bs?b[- ]?\d{3,4}\b/;
+// PDWI is proton-density weighting.
+const diffusionName = /(?<![a-z])(?!pdwi)[a-z]?dwi|(?<![a-z])[a-z]?dti\b|dif+[uü]zyon|\bs?b[- ]?\d{3,4}\b/;
 // A map computed from the diffusion tensor is not a diffusion-weighted image.
 const tensorMapName = /(?:^|[\s-])(?:col)?fa\b|tensor/;
 // Names of an angiography or a venography, read from the series' own description only.
@@ -290,7 +298,8 @@ function mrKind(series: Series, translate = t, session: readonly Series[] = [ser
   if (/DIFFUSION|TRACE/.test(imageType) || acquisitionContrast === 'DIFFUSION' || (series.diffusionBValue ?? 0) > 0 || diffusionBaseline(series, session)) return kind('dwi', translate('clinical.basis.diffusionMetadata'));
   if (/\bdwi\b|diffusion|\b(?:adv)?diff\b|\btrace\b/.test(name) || (diffusionName.test(own) && !tensorMapName.test(own))) return kind('dwi', translate('clinical.basis.nameVerify'));
   if (acquisitionContrast === 'MIXED') return kind(null, translate('clinical.basis.mixedAcquisition'));
-  if (/t2\s*\*|t2star|\bswi\b|\btof\b|\bmra\b|angio|\bpd\b|perfusion/.test(name) || angiographyName.test(own) || codedAngiography(series)) return kind(null, translate('clinical.basis.notUsed'));
+  if (/t2\s*\*|t2star|\bswi\b|\btof\b|\bmra\b|angio|\bpd\b|perfusion/.test(name) || angiographyName.test(own) || codedAngiography(series)
+    || (phaseContrastName.test(own) && !/\bt1/.test(own))) return kind(null, translate('clinical.basis.notUsed'));
   const physical = physicsKind(series, translate);
   if (physical && (physical.role === null || ['ssfp', 'flair', 'stir'].includes(physical.role))) return physical;
   // "T1 FLAIR" is T1-weighted: the name does not make a series whose timing is T1 a FLAIR.
