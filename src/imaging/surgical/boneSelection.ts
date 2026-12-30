@@ -1,6 +1,7 @@
 import { t } from '../../i18n';
 import type { Vec3, Volume } from '../../model';
 import { boneComponentsAsync, type BoneComponent } from './boneComponents';
+import { extent, findLegBone, meetsAtKnee, shaftPeers } from './legBones';
 import type { MeshCrop } from './meshCodec';
 import type { Ortho3dLandmarkKey, Ortho3dLandmarks, Ortho3dSide } from './ortho3d';
 import type { OsteotomyBone } from './osteotomy3d';
@@ -14,27 +15,8 @@ const boneLandmarks: Record<OsteotomyBone, readonly Ortho3dLandmarkKey[]> = {
     'plafondLateral', 'medialMalleolus'],
 };
 
-function extent(c: BoneComponent, axis: number): number {
-  return c.boundsMax[axis] - c.boundsMin[axis];
-}
-
 function missingLandmarks(): Error {
   return new Error(t('ortho3d.ost.identifyBone'));
-}
-
-// Two shaft segments on one leg end near the same joint. DICOM LPS +Z is superior.
-function meetsAtKnee(upper: BoneComponent, lower: BoneComponent): boolean {
-  const shorter = Math.min(extent(upper, 2), extent(lower, 2));
-  const gap = upper.boundsMin[2] - lower.boundsMax[2];
-  if (shorter < 60 || Math.abs(gap) > Math.min(55, shorter / 4)) return false;
-  return [0, 1].every(axis => upper.boundsMin[axis] <= lower.boundsMax[axis]
-    && lower.boundsMin[axis] <= upper.boundsMax[axis]);
-}
-
-function shaftPeers(a: BoneComponent, b: BoneComponent): boolean {
-  const height = Math.max(extent(a, 2), extent(b, 2));
-  const overlap = Math.min(a.boundsMax[2], b.boundsMax[2]) - Math.max(a.boundsMin[2], b.boundsMin[2]);
-  return overlap > height * 0.65 && Math.min(a.count, b.count) >= 0.40 * Math.max(a.count, b.count);
 }
 
 // A homologous pair must be separate in LPS X, cover the same longitudinal interval, and be
@@ -62,11 +44,21 @@ function fromLandmarks(candidates: BoneComponent[], resolution: number, requireU
   return ranked[0].component;
 }
 
+function regionOf(component: BoneComponent, full: MeshCrop): { crop: MeshCrop; componentSeed: Vec3 } {
+  return {
+    componentSeed: component.seed,
+    crop: {
+      min: component.indexMin.map(x => Math.max(0, x - 1)) as Vec3,
+      max: component.indexMax.map((x, i) => Math.min(full.max[i], x + 1)) as Vec3,
+    },
+  };
+}
+
 /** Identify a single cortical component in decoded HU, then bound its actual occupied source voxels.
  * Side-specific landmarks can identify a unilateral study without a laterality tag. */
 export async function selectOsteotomyBone(volume: Volume, side: Ortho3dSide, bone: OsteotomyBone,
   landmarks: Ortho3dLandmarks, thresholdHu: number, isCurrent?: () => boolean,
-): Promise<{ crop: MeshCrop; componentSeed: Vec3 }> {
+): Promise<{ crop: MeshCrop; componentSeed: Vec3; thresholdHu: number }> {
   const { series } = volume;
   const sides = (series.laterality ?? '').toUpperCase().split('\\');
   const bilateral = sides.includes('B') || (sides.includes('L') && sides.includes('R'));
@@ -81,6 +73,9 @@ export async function selectOsteotomyBone(volume: Volume, side: Ortho3dSide, bon
 
   const points = boneLandmarks[bone].flatMap(key => landmarks[key] ? [landmarks[key]] : []);
   const full: MeshCrop = { min: [0, 0, 0], max: series.dimensions.map(d => d - 1) as Vec3 };
+  // Placed landmarks name the bone, so a found bone that lies away from them is not used.
+  const found = unilateral ? null : await findLegBone(volume, side, bone, thresholdHu, points, isCurrent);
+  if (found) return { ...regionOf(found.component, full), thresholdHu: found.thresholdHu };
   if (!points.length && !namedBone && !parts.some(p => ['LOWEREXTREMITY', 'LOWERLIMB', 'LEG'].includes(p))
     && !(hasFemur && hasTibia)) throw missingLandmarks();
   const all = await boneComponentsAsync(volume, thresholdHu, full, points, 16, isCurrent);
@@ -118,11 +113,5 @@ export async function selectOsteotomyBone(volume: Volume, side: Ortho3dSide, bon
     selected = larger;
   }
 
-  return {
-    componentSeed: selected.seed,
-    crop: {
-      min: selected.indexMin.map(x => Math.max(0, x - 1)) as Vec3,
-      max: selected.indexMax.map((x, i) => Math.min(full.max[i], x + 1)) as Vec3,
-    },
-  };
+  return { ...regionOf(selected, full), thresholdHu };
 }

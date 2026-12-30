@@ -12,9 +12,10 @@ import {
   type Ortho3dLandmarkKey, type Ortho3dMeasurements, type Ortho3dMetricKey,
   type Ortho3dSide, type Ortho3dWorkflow,
 } from '../imaging/surgical/ortho3d';
+import { suggestOrtho3dLandmarks } from '../imaging/surgical/autoLandmarks';
 import {
   applyOrtho3dClearLandmark, applyOrtho3dClearSphere, applyOrtho3dDragCommit, applyOrtho3dPoint, applyOrtho3dReset,
-  applyOrtho3dUndo, assessOrtho3dSphere, createInitialOrtho3dDrafts, isSurfacePickedPoint, landmarkSpecOf,
+  applyOrtho3dSuggestions, applyOrtho3dUndo, assessOrtho3dSphere, createInitialOrtho3dDrafts, isSurfacePickedPoint, landmarkSpecOf,
   nextUnplacedLandmark, reconcileDraftForWorkflow, workflowSupportsSphere,
   type Ortho3dDrafts, type Ortho3dPlaceSource, type Ortho3dSideDraft,
 } from '../ui/scene3d/ortho3dDraft';
@@ -99,11 +100,15 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
   const [statusMessage, setStatusMessage] = useState('');
   const [osteotomyMessage, setOsteotomyMessage] = useState('');
 
+  const [findingSide, setFindingSide] = useState<Ortho3dSide | null>(null);
+
   const layerRef = useRef<Ortho3dSceneLayer | null>(null);
+  const suggestRun = useRef(0);
+  const suggestedOnce = useRef<Partial<Record<Ortho3dSide, boolean>>>({});
   const liveReadoutRef = useRef<HTMLDivElement>(null);
 
   const draft = drafts[side];
-  const { landmarks, armed, sphereMode, sphereSamples, history } = draft;
+  const { landmarks, armed, sphereMode, sphereSamples, suggested, history } = draft;
   const sphereAssessment = assessOrtho3dSphere(sphereSamples);
   const sphereFit = sphereAssessment.fit;
   const measurements = computeOrtho3dMeasurements(side, landmarks);
@@ -135,6 +140,35 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
     onCrosshairChange(point, source === 'surface-3d');
     return true;
   };
+
+  const suggestPoints = async () => {
+    const run = ++suggestRun.current;
+    const isCurrent = () => run === suggestRun.current;
+    setFindingSide(side);
+    setStatusMessage('');
+    try {
+      const points = await suggestOrtho3dLandmarks(volume, side, isCurrent);
+      if (!isCurrent()) return;
+      suggestedOnce.current[side] = true;
+      if (Object.keys(points).length) {
+        abortActiveDrag();
+        setDrafts(prev => ({ ...prev, [side]: applyOrtho3dSuggestions(prev[side], workflow, points) }));
+      } else setStatusMessage(t('ortho3d.suggestNone'));
+    } catch (error) {
+      if (!isCurrent()) return;
+      setStatusMessage(t('ortho3d.suggestFailed', { reason: error instanceof Error ? error.message : String(error) }));
+    }
+    setFindingSide(null);
+  };
+  // Runs by itself once per side, and only while the user has placed nothing there.
+  const suggestAutomatically = useEffectEvent(() => {
+    if (volume.series.modality === 'CT' && !suggestedOnce.current[side] && !history.length) void suggestPoints();
+  });
+  useEffect(() => {
+    if (sceneReady && stage === 'alignment') suggestAutomatically();
+    return () => { suggestRun.current += 1; setFindingSide(null); };
+  }, [sceneReady, stage, side]);
+
   const handleSurfacePlace = useEffectEvent((point: Vec3) => placePoint(point, 'surface-3d'));
   const initialBoneOpacity = useEffectEvent(() => (boneDimmed ? 0.65 : 1));
 
@@ -256,7 +290,7 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
     const metricNames = Object.fromEntries(
       METRIC_ORDER.map(key => [key, t(METRIC_I18N[key])]),
     ) as Record<Ortho3dMetricKey, string>;
-    const text = formatOrtho3dSummary(measurements, {
+    const summary = formatOrtho3dSummary(measurements, {
       header: t('ortho3d.title'),
       sideName: t(side === 'R' ? 'ortho3d.right' : 'ortho3d.left'),
       metricNames,
@@ -268,6 +302,7 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
       axialReferenceLabel: t('ortho3d.refAxial'),
       emptyNotice: t('ortho3d.emptySummary'),
     });
+    const text = suggested.length ? `${summary}\n${t('ortho3d.suggestDone', { count: suggested.length })}` : summary;
     try {
       await navigator.clipboard.writeText(text);
       setStatusMessage(t('ortho3d.copied'));
@@ -370,6 +405,10 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
 
     <div ref={liveReadoutRef} className="ortho3d-live" data-testid="ortho3d-live-readout" aria-live="polite" />
 
+    {(findingSide === side || suggested.length > 0) && <p className="field-help" role="status">
+      {findingSide === side ? t('ortho3d.suggestRunning') : t('ortho3d.suggestDone', { count: suggested.length })}
+    </p>}
+
     <section>
       <h3>{t('ortho3d.measurements')}</h3>
       <table className="ortho3d-table" data-testid="ortho3d-values">
@@ -417,6 +456,10 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
     <section>
       <div className="ortho3d-row">
         <h3>{t('ortho3d.landmarksCount', { placed: placedCount, total: visibleSpecs.length })}</h3>
+        {volume.series.modality === 'CT' && placedCount < visibleSpecs.length && <button type="button" className="secondary-button compact" data-action="ortho3d-suggest"
+          disabled={findingSide !== null || !sceneReady} onClick={() => void suggestPoints()}>
+          {t('ortho3d.suggest')}
+        </button>}
         <button type="button" className="secondary-button compact" data-action="ortho3d-place-crosshair"
           disabled={!crosshair || (!armed && !sphereMode)} onClick={() => {
             if (!crosshair) return;
@@ -463,6 +506,7 @@ export function Ortho3dPanel({ volume, sessionRef, sceneReady, crosshair, crossh
               {t(LANDMARK_I18N[spec.id])}
             </button>
             <span className="ortho3d-lm-actions">
+              {suggested.includes(spec.id) && <span className="ortho3d-tag">{t('ortho3d.suggested')}</span>}
               {placed && <button type="button" className="ortho3d-link" data-action="ortho3d-focus" onClick={() => focusLandmark(spec.id)}>{t('ortho3d.go')}</button>}
               {placed && <button type="button" className="ortho3d-link" data-action="ortho3d-clear-landmark" onClick={() => clearLandmark(spec.id)}>{t('ortho3d.clear')}</button>}
             </span>
