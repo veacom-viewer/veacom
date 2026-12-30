@@ -158,6 +158,7 @@ export const en = {
   'common.cancel': 'Cancel',
 
   'notice.updateAvailable': 'VEAcom {version} is available. Open Help → Updates to review it.',
+  'notice.updateHide': "Don't show again",
   'notice.noDicomFound': 'No supported DICOM images were found in this selection.',
   'notice.desktopToOpen': 'Open VEAcom Desktop to choose local study files.',
   'notice.dropNeedsDesktop': 'Dropping local studies requires VEAcom Desktop.',

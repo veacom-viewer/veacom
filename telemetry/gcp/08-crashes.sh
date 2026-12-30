@@ -29,18 +29,14 @@ exclude_requests crash-requests "$service"
 exclude_requests crash-storage-requests "$storage"
 
 collector_sa="otel-collector@$PROJECT.iam.gserviceaccount.com"
-config="$root/telemetry/collector/crashes.yaml"
-if g secrets describe otel-crashes-config >/dev/null 2>&1; then
-  g secrets versions add otel-crashes-config --data-file="$config" >/dev/null
-else
-  g secrets create otel-crashes-config --replication-policy=user-managed --locations="$REGION" --data-file="$config" >/dev/null
-fi
+config_version=$(publish_config otel-crashes-config "$root/telemetry/collector/crashes.yaml")
 g secrets add-iam-policy-binding otel-crashes-config --member="serviceAccount:$collector_sa" --role=roles/secretmanager.secretAccessor >/dev/null
 g run deploy "$storage" --image="$COLLECTOR_IMAGE" --region="$REGION" --service-account="$collector_sa" \
   --invoker-iam-check --no-allow-unauthenticated --port=8080 --cpu=1 --memory=512Mi --min-instances=0 --max-instances=1 \
   --network=veacom-net --subnet=veacom-london --vpc-egress=private-ranges-only \
-  --set-secrets="CH_PASSWORD=ch-collector-password:latest,/etc/otelcol/crashes.yaml=otel-crashes-config:latest" \
+  --set-secrets="CH_PASSWORD=ch-collector-password:latest,/etc/otelcol/crashes.yaml=otel-crashes-config:$config_version" \
   --args=--config=/etc/otelcol/crashes.yaml --labels=app=veacom,purpose=crashes --quiet
+route_latest "$storage"
 g run services add-iam-policy-binding "$storage" --region="$REGION" --member="serviceAccount:$sa" --role=roles/run.invoker >/dev/null
 storage_url=$(g run services describe "$storage" --region="$REGION" --format='value(status.url)')
 
@@ -48,7 +44,8 @@ storage_url=$(g run services describe "$storage" --region="$REGION" --format='va
 g run deploy "$service" --region="$REGION" --source="$stage" --service-account="$sa" --allow-unauthenticated \
   --port=8080 --cpu=1 --memory=256Mi --min-instances=0 --max-instances=1 --concurrency=20 --timeout=15 \
   --clear-secrets --set-env-vars="CRASH_STORAGE_URL=$storage_url" --labels=app=veacom,purpose=crashes --quiet
-g run services update-traffic "$service" --region="$REGION" --to-latest --quiet
+route_latest "$service"
+node "$root/telemetry/crashes/check-schema.cjs"
 
 # Earlier intake revisions read the public collector token. The new revision only invokes private storage.
 if g secrets get-iam-policy ingest-token --format=json | python3 -c '
