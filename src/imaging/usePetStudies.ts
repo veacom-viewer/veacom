@@ -3,7 +3,7 @@
 // saved only after whatever was kept for it has been put back, so the first render after an import cannot overwrite it.
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import type { Annotation, Series, Volume } from '../model';
-import { copiesGlucose, copiesOf, isKept, patientDigest, patientNow, PET_STUDIES_STORAGE, priorRecord, readPetStudies, REFERENCE_ROLES, sameSeriesRecord, storedAcquisition, uidDigest, withinStudyLimit, withPetSeries,
+import { copiesGlucose, copiesOf, isKept, keptThatDay, patientDigest, patientNow, PET_STUDIES_STORAGE, priorRecord, readPetStudies, REFERENCE_ROLES, sameSeriesRecord, storedAcquisition, uidDigest, withinStudyLimit, withPetSeries,
   withSeriesMoved, withStudyGlucose, type KeptPrior, type PetSeriesRecord, type PetStudyRecords, type StoredLesion } from '../domain/petStudies';
 import { misreadTurkish } from '../domain/patient';
 import { sliceAtWorld } from './geometry';
@@ -131,10 +131,12 @@ export function comparedPrior(records: PetStudyRecords | null, keys: ReadonlyMap
   if (!live) return priorRecord(records, key.patient, key.date, tracer, marked(item), key.joinedPatient);
   const prior = keys.get(live.id), study = prior && records[prior.study], record = prior && study?.series[prior.series];
   if (!prior || patientNow(prior) !== patientNow(key)) return null;
-  const open = record && sameTracer(record.tracer, tracer) ? record : null, copies = copiesOf(records, prior, key), typed = copiesGlucose(copies);
-  const copy = !marked(item) || marked(live) || open?.lesions?.length ? null : priorRecord(copies, key.patient, key.date, tracer, true, key.joinedPatient);
-  if (copy?.series.lesions?.length) return { ...copy, glucose: study?.glucose ?? copy.glucose, copy: true };
-  return open || typed !== undefined ? { date: live.studyDate, series: open ?? { references: {} }, glucose: study?.glucose ?? typed } : null;
+  const open = record && sameTracer(record.tracer, tracer) ? record : null, copies = copiesOf(records, prior), typed = copiesGlucose(copies), glucose = study?.glucose;
+  // The glucose typed for the open study goes with its copies, not with another study of that day.
+  const own = glucose === undefined ? copies : Object.fromEntries(Object.entries(copies).map(([digest, copy]) => [digest, { ...copy, glucose }]));
+  const copy = !marked(item) || marked(live) || open?.lesions?.length ? null : priorRecord({ ...keptThatDay(records, prior, key), ...own }, key.patient, key.date, tracer, true, key.joinedPatient);
+  if (copy?.series.lesions?.length) return { ...copy, copy: true };
+  return open || typed !== undefined ? { date: live.studyDate, series: open ?? { references: {} }, glucose: glucose ?? typed } : null;
 }
 
 /** Keep edits made during restoration. A display name is never a lesion identifier. */

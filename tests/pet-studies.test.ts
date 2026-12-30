@@ -114,9 +114,9 @@ describe('PET study records kept on this computer', () => {
     const typed = withStudyGlucose(both, key.study, 12, 4, key), another = await petStorageKeys({ ...now, studyUid: '1.2.9' });
     assert.deepEqual([both, typed, withStudyGlucose(typed, copy.study, 6, 5, copy)].map(records => glucose(records)), [[undefined, undefined], [12, 12], [12, 6]]);
     assert.deepEqual(glucose(withStudyGlucose(both, another.study, 7, 4, another)), [undefined, undefined]);
-    // One that those builds kept is known by its day, for a later study in its set.
-    const old = withPetSeries({}, copy.study, copy.series, measured('L2'), 1, copy);
-    assert.deepEqual(glucose(withStudyGlucose(old, earlier.study, 12, 2, earlier), true), [12, undefined]);
+    // One typed in those builds counts for the other copy once the study was opened in this one: until then it can be another study's.
+    const old = withStudyGlucose(withPetSeries({}, copy.study, copy.series, measured('L2'), 1, copy), earlier.study, 12, 2, earlier);
+    assert.deepEqual([old, withStudyGlucose(old, key.study, 12, 3, key)].map(records => glucose(records, true)), [[undefined, undefined], [12, 12]]);
     // A more recent study counts whatever its set. Of two on one day neither does: then the latest of its own set.
     const later = withPetSeries(both, await uidDigest('later'), copy.series, measured('L3'), 4, { ...copy, date: '20000601' });
     assert.deepEqual(priors(later), ['L3', 'L3', 'L1']);
@@ -192,6 +192,30 @@ describe('PET study records kept on this computer', () => {
       assert.deepEqual(two(unmeasured), [undefined, closed.keptPatientKey ? undefined : 6.1, undefined], 'two of that day with a glucose each');
       assert.deepEqual(two(measured('L1')), closed.keptPatientKey && !byDay ? nothing : ['L1', 6.1, true]);
     }
+  });
+
+  it('never takes the glucose typed for another study of that day', async () => {
+    // Two studies of one day: `a` in Unicode, and `b`, which an earlier build kept from ISO_IR 148. The later study is in that set too.
+    const a = { ...joinedPet, petAcquisition: { tracer: 'FDG' } } as Series, latin5: Series = { ...a, keptPatientKey: 'd'.repeat(64) };
+    const next: Series = { ...latin5, id: 'next-reconstruction', studyUid: '1.2.4', studyDate: '20010101' };
+    const keys = new Map(await Promise.all([a, next].map(async item => [item.id, await petStorageKeys(item)] as const)));
+    const keyA = keys.get(a.id)!, { joinedPatient: _patient, joinedStudy: _study, ...keyB } = await petStorageKeys({ ...latin5, studyUid: '1.2.9' });
+    const measured = (name: string): PetSeriesRecord => ({ ...liver, tracer: 'fdg', lesions: [{ name, center: [0, 0, 0], radius: 5 }] });
+    const unmeasured = (tracer: string): PetSeriesRecord => ({ references: {}, tracer, acquisition: { uptakeSeconds: 3600 } });
+    const found = (records: PetStudyRecords, live: Series | null, drawn: Series[] = [next]) => {
+      const kept = comparedPrior(readPetStudies(JSON.stringify(records)), keys, next, live, Object.fromEntries(drawn.map(item => [item.id, [lesion]])));
+      return kept && [kept.series.lesions?.[0].name, kept.glucose];
+    };
+    const lesionInA = withPetSeries({}, keyA.study, keyA.series, measured('A'), 1, keyA);
+    // Typed for `b`, whichever its tracer: not for `a`, open or only kept.
+    for (const tracer of ['fdg', 'psma']) {
+      const records = withStudyGlucose(withPetSeries(lesionInA, keyB.study, keyB.series, unmeasured(tracer), 1, keyB), keyB.study, 12, 1, keyB);
+      assert.deepEqual(found(records, a, [next, a]), ['A', undefined], tracer);
+    }
+    assert.deepEqual(found(withStudyGlucose(lesionInA, keyB.study, 12, 1, keyB), null), ['A', undefined]);
+    // Typed for `a`: not for the lesion of `b`, which has its own or none.
+    const lesionInB = withPetSeries(withStudyGlucose({}, keyA.study, 5, 1, keyA), keyB.study, keyB.series, measured('B'), 1, keyB);
+    assert.deepEqual([lesionInB, withStudyGlucose(lesionInB, keyB.study, 12, 1, keyB)].map(records => found(records, a)), [['B', undefined], ['B', 12]]);
   });
 
   it('keeps the limit on kept studies once the moves are done, and moves nothing it cannot write', async () => {

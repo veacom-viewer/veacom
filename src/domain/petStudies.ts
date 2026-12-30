@@ -237,11 +237,16 @@ const canonical = (record: PetSeriesRecord) => ({ liver: record.references.liver
  * earlier study is open, and `series` is not of it but of its closed copy in another character set. */
 export interface KeptPrior { date: string; series: PetSeriesRecord; glucose?: number; copy?: true }
 
-/** What is kept of a study's copies in other character sets, for the later study `reader`: they have one digest as the
- * letters are read now. Earlier builds kept a misread copy without it. There, in `reader`'s own set, the day tells. */
-export function copiesOf(records: PetStudyRecords, key: { study: string } & FoundBy, reader: FoundBy): PetStudyRecords {
+/** What is kept of a study's copies in other character sets: they have one digest as the letters are read now. */
+export function copiesOf(records: PetStudyRecords, key: { study: string } & FoundBy): PetStudyRecords {
   return Object.fromEntries(Object.entries(records).filter(([study, other]) => other.date === key.date && other.patient !== key.patient
-    && ((other.joinedStudy ?? study) === (key.joinedStudy ?? key.study) || (reader.joinedPatient && other.patient === reader.patient && !other.joinedStudy))));
+    && (other.joinedStudy ?? study) === (key.joinedStudy ?? key.study)));
+}
+/** What earlier builds kept, without that digest, of the day of `key` in the own set of `reader`, a later study: a copy of
+ * the study or another one of that day. Each has its own glucose alone: one typed for another study is not its own. */
+export function keptThatDay(records: PetStudyRecords, key: FoundBy, reader: FoundBy): PetStudyRecords {
+  return Object.fromEntries(Object.entries(records).filter(([, other]) => reader.joinedPatient && other.date === key.date && other.patient !== key.patient
+    && other.patient === reader.patient && !other.joinedStudy));
 }
 /** The blood glucose typed for `copies`, where they agree. */
 export function copiesGlucose(copies: PetStudyRecords): number | undefined {
@@ -271,7 +276,7 @@ export function priorRecord(records: PetStudyRecords, patient: string | undefine
   // A study opened from two copies whose text is in different sets has a record for each: the one in this study's stands.
   const found = matches.length > 1 ? latest(eligible.filter(prior => records[prior.study].patient === patient)) : matches;
   if (found.length !== 1) return null;
-  const { study, ...prior } = found[0], glucose = records[study].glucose ?? copiesGlucose(copiesOf(records, { ...records[study], study }, reader));
+  const { study, ...prior } = found[0], glucose = records[study].glucose ?? copiesGlucose(copiesOf(records, { ...records[study], study }));
   return { ...prior, ...(glucose !== undefined ? { glucose } : {}) };
 }
 

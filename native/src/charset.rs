@@ -25,8 +25,8 @@ const LETTERS: [(char, char); 6] = [
     ('þ', 'ş'),
 ];
 
-/// Whether the text of `obj` is in ISO_IR 148: by the set it names, or where it names none by `outer`, for an item
-/// that of the dataset it is in (PS3.3 C.12.1.1.2).
+/// Whether the text of `obj` is in ISO_IR 148: by the set it names (PS3.3 C.12.1.1.2), or where it names none by
+/// `outer`, for an item that of the dataset it is in (PS3.5 7.5.3).
 pub fn in_latin5(obj: &InMemDicomObject, outer: bool) -> bool {
     let Some(sets) = obj.get(SPECIFIC_CHARACTER_SET) else {
         return outer;
