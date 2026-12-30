@@ -201,6 +201,9 @@ export type EngineRequest =
   | { id: number; op: 'sample'; seriesId: string; revision: number; operation: string; seed?: { bytes: Uint8Array; pixelType: string; catalogRevision?: number } }
   // The research cochlea measurement on the outline the page's model drew (src/model.ts, `cochlea`), as JSON.
   | { id: number; op: 'cochlea'; request: string }
+  // Surgical 3D mesh extraction, smoothing/decimation, plane-split, centerline, BVH SDF, STL export, and cache release.
+  | { id: number; op: 'surgicalMesh'; meshOp: 'extract'; seriesId: string; options: string; catalogRevision?: number }
+  | { id: number; op: 'surgicalMesh'; meshOp: 'smoothDecimate' | 'split' | 'centerline' | 'sdf' | 'stl' | 'release'; request: string }
   // `reviewed`: the catalog revision of each series whose pixels the reader reviewed (a full cleanup needs it).
   | { id: number; op: 'export'; ids: string[]; frame?: number; options: { anonymize: boolean; full?: boolean; dicomdir: boolean; decompress?: boolean }; reviewed: Record<string, number> };
 
@@ -368,6 +371,37 @@ async function answer(data: EngineRequest): Promise<void> {
         break;
       }
       case 'cochlea': value = JSON.parse(engine.measureCochlea(data.request)); break;
+      case 'surgicalMesh': {
+        const transferable = (bytes: Uint8Array): Transferable[] => (
+          bytes.byteLength > 0 && bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+            ? [bytes.buffer]
+            : []
+        );
+        if (data.meshOp === 'extract') {
+          const reply = engine.meshExtractSeries(data.seriesId, data.options, data.catalogRevision) as { meta: string; bytes: Uint8Array };
+          value = reply;
+          transfer = transferable(reply.bytes);
+        } else if (data.meshOp === 'smoothDecimate') {
+          const reply = engine.meshSmoothDecimate(data.request) as { meta: string; bytes: Uint8Array };
+          value = reply;
+          transfer = transferable(reply.bytes);
+        } else if (data.meshOp === 'split') {
+          const reply = engine.meshSplit(data.request) as { meta: string; bytes: Uint8Array };
+          value = reply;
+          transfer = transferable(reply.bytes);
+        } else if (data.meshOp === 'centerline') {
+          value = JSON.parse(engine.meshCenterline(data.request));
+        } else if (data.meshOp === 'sdf') {
+          value = JSON.parse(engine.meshSdf(data.request));
+        } else if (data.meshOp === 'stl') {
+          const stlBytes = engine.meshStl(data.request);
+          value = stlBytes;
+          transfer = transferable(stlBytes);
+        } else {
+          value = JSON.parse(engine.meshRelease(data.request));
+        }
+        break;
+      }
       case 'export': {
         const exported = engine.exportDicom(data.ids, data.frame, JSON.stringify(data.options), JSON.stringify(data.reviewed)) as { result: string; files: { name: string; bytes: Uint8Array }[] };
         value = { result: JSON.parse(exported.result), files: exported.files };

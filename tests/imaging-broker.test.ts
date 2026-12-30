@@ -167,6 +167,20 @@ describe('main-only imaging broker', () => {
     await assert.rejects(f.broker.removeSeries(['study'], 0), { message: /Invalid series request\./ });
     f.broker.dispose();
   });
+  it('discards a mesh reply if the source revision changes during extraction', async () => {
+    const f = fixture(), extracted = deferred<Response>();
+    let catalogRevision = 7;
+    f.request.mock.mockImplementation(async op => op === 'meshExtract' ? extracted.promise
+      : Response.json({ series: [{ ...image, sourceRevision: 1, catalogRevision }] }));
+    await f.broker.listSeries();
+    const pending = f.broker.surgicalMesh({ op: 'extract', generation: 1, seriesId: image.id, sourceRevision: 1, options: {} });
+    assert.deepEqual(f.calls().at(-1), ['meshExtract', { seriesId: image.id, sourceRevision: 1, catalogRevision }]);
+    catalogRevision++;
+    await f.broker.listSeries();
+    extracted.resolve(new Response(new Uint8Array(4)));
+    await assert.rejects(pending, /not open/);
+    f.broker.dispose();
+  });
   it('measures a cochlea outline only on a bounded grid with a mask that fills it, and checks the answer', async () => {
     const f = fixture();
     const answer = { frame: { origin: [0, 0, 0], x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1], r_rw: 5, ccw: true },

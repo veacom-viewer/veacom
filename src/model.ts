@@ -445,6 +445,8 @@ export interface DesktopBridge {
   /** The research cochlea measurement on an inner-ear outline (native/src/cochlea/request.rs): the frame, the outer wall
    *  and the measures, as the 3D scene takes them (imaging/cochleaScene.ts). */
   cochlea(request: { generation: number; shape: [number, number, number]; affine: number[][]; mask: string; roundWindow: Vec3; apex: Vec3 }): Promise<import('./imaging/cochleaScene').SceneInputs>;
+  /** Rust/WASM 3D surgical mesh kernel bridge (native/src/mesh/service.rs and web/engine/src/api.rs). */
+  surgicalMesh?(request: import('./imaging/surgical/meshCodec').SurgicalMeshBridgeRequest): Promise<unknown>;
   getTags(seriesId: string, generation: number, frame?: number, revision?: number): Promise<Record<string, unknown>[]>;
   removeSeries(ids: string[], generation: number): Promise<{ removed: number; remaining?: number }>;
   getPixels(request: { seriesId: string; generation: number; index?: number; revision?: number }): Promise<{ url: string; generation: number }>;

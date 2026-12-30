@@ -1,5 +1,11 @@
 import type { BridgeFeature, CoreState, DesktopBridge, ImportResult, PlannedPreview, PlannedSeries, Series, Volume, PixelArray, EngineRegistration, Vec3 } from './model';
 import type { SceneInputs } from './imaging/cochleaScene';
+import {
+  parseExtractReply, parseSmoothDecimateReply, parseSplitReply,
+  type CanalCenterline, type FramedMeshTransportReply, type MeshCenterlineOptions, type MeshExtractOptions,
+  type MeshExtractResult, type MeshReleaseOptions, type MeshReleaseResult, type MeshSdfOptions, type MeshSdfResult,
+  type MeshSmoothDecimateOptions, type MeshSmoothDecimateResult, type MeshSplitOptions, type MeshSplitResult,
+} from './imaging/surgical/meshCodec';
 import { t } from './i18n';
 import { coreErrorText } from './i18n/core';
 import { takePixels } from './imaging/pixelHandoff';
@@ -130,6 +136,61 @@ export async function measureCochlea(engineGeneration: number | undefined, outli
   outline.mask.forEach((inside, index) => { if (inside) packed[index >> 3] |= 0x80 >> (index & 7); });
   const mask = Array.from(packed, byte => byte.toString(16).padStart(2, '0')).join('');
   return brokerRequest((bridge, generation) => bridge.cochlea({ generation, shape: outline.shape, affine: outline.affine, mask, roundWindow: outline.roundWindow, apex: outline.apex }), engineGeneration);
+}
+
+async function callSurgicalMesh<T>(
+  engineGeneration: number | undefined,
+  build: (generation: number) => import('./imaging/surgical/meshCodec').SurgicalMeshBridgeRequest,
+): Promise<T> {
+  return brokerRequest((bridge, generation) => {
+    if (!bridge.surgicalMesh) throw new Error('Surgical mesh engine is unavailable.');
+    return bridge.surgicalMesh(build(generation)) as Promise<T>;
+  }, engineGeneration);
+}
+
+/** Extracts watertight dual-shell periosteal + endosteal meshes from a loaded CT series in Rust/WASM. */
+export async function extractSurgicalDualShell(series: Series, options: MeshExtractOptions = {}): Promise<MeshExtractResult> {
+  const frame = await callSurgicalMesh<FramedMeshTransportReply>(series.engineGeneration, generation => ({
+    op: 'extract',
+    generation,
+    seriesId: series.id,
+    ...(series.sourceRevision !== undefined ? { sourceRevision: series.sourceRevision } : {}),
+    ...(series.catalogRevision !== undefined ? { catalogRevision: series.catalogRevision } : {}),
+    options,
+  }));
+  return parseExtractReply(frame);
+}
+
+/** Runs bounded Taubin smoothing and/or topology-preserving QEM decimation on a cached surgical mesh handle. */
+export async function smoothDecimateSurgicalMesh(engineGeneration: number | undefined, request: MeshSmoothDecimateOptions): Promise<MeshSmoothDecimateResult> {
+  const frame = await callSurgicalMesh<FramedMeshTransportReply>(engineGeneration, generation => ({ op: 'smoothDecimate', generation, request }));
+  return parseSmoothDecimateReply(frame);
+}
+
+/** Splits a cached surgical mesh by a 3D plane with watertight annular hole-bridging capping. */
+export async function splitSurgicalMesh(engineGeneration: number | undefined, request: MeshSplitOptions): Promise<MeshSplitResult> {
+  const frame = await callSurgicalMesh<FramedMeshTransportReply>(engineGeneration, generation => ({ op: 'split', generation, request }));
+  return parseSplitReply(frame);
+}
+
+/** Extracts the medullary canal centerline and exact 3D inscribed radius profile from a cached endosteal mesh handle. */
+export async function extractCanalCenterline(engineGeneration: number | undefined, request: MeshCenterlineOptions): Promise<CanalCenterline> {
+  return callSurgicalMesh<CanalCenterline>(engineGeneration, generation => ({ op: 'centerline', generation, request }));
+}
+
+/** Evaluates exact 3D BVH signed distances for a batch of patient-mm query points against a cached mesh handle. */
+export async function querySurgicalMeshSdf(engineGeneration: number | undefined, request: MeshSdfOptions): Promise<MeshSdfResult> {
+  return callSurgicalMesh<MeshSdfResult>(engineGeneration, generation => ({ op: 'sdf', generation, request }));
+}
+
+/** Encodes a cached surgical mesh into a strictly de-identified little-endian binary STL buffer. */
+export async function exportSurgicalMeshStl(engineGeneration: number | undefined, handle: number): Promise<Uint8Array> {
+  return callSurgicalMesh<Uint8Array>(engineGeneration, generation => ({ op: 'stl', generation, handle }));
+}
+
+/** Releases cached surgical mesh handles and their BVHs back to baseline memory. */
+export async function releaseSurgicalMeshes(engineGeneration: number | undefined, request: MeshReleaseOptions): Promise<MeshReleaseResult> {
+  return callSurgicalMesh<MeshReleaseResult>(engineGeneration, generation => ({ op: 'release', generation, request }));
 }
 /** Lays `moving` over `fixed`, two series of one engine, without changing either (native/src/registration.rs). */
 export async function registerSeries(fixed: Series, moving: Series): Promise<EngineRegistration> {
