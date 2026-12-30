@@ -11,7 +11,7 @@ import {
   clipFragmentProximal, coraCut, fragmentFor, insertFragmentVertex, MAX_OSTEOTOMIES, moved, paleyRule,
   removeFragmentVertex, simulateMany, type CutSimulation, type MultiSimulation, type Osteotomy,
 } from '../imaging/deformity/osteotomy';
-import { DEFAULT_AUTOPLAN_RULES, kneeJointLineObliquity, simulatedKneeJointLineObliquity } from '../imaging/deformity/autoplan';
+import { autoPlanOsteotomy, DEFAULT_AUTOPLAN_RULES, kneeJointLineObliquity, simulatedKneeJointLineObliquity, type AutoPlanOptions, type AutoPlanResult } from '../imaging/deformity/autoplan';
 import { CONTOUR_MAXIMUM, CONTOUR_MINIMUM, isContour, LANDMARKS, type LandmarkName } from '../imaging/deformity/landmarks';
 import { dot, isIdentityRigid, type Point } from '../imaging/deformity/plane';
 import type { KneePoseV3 } from '../imaging/deformity/poseV3';
@@ -76,6 +76,22 @@ export function planView(film: FilmPlans, series: Series, plan: LegPlan = active
     film, plan, mm, lateral, askRight, input, leg, cora, steps: malalignmentTest(leg), simulation,
     rules, rule: selected >= 0 ? rules[selected] ?? null : null, jloBefore, jloAfter, plateauRimExtensionSpanRatio,
   };
+}
+
+let lastAutoPlan: { points: LegPlan['points']; sigmaMm: AutoPlanOptions['sigmaMm']; cortices: AutoPlanOptions['tibialCortices']; rest: string; result: AutoPlanResult } | null = null;
+
+/**
+ * The auto-plan of a view, kept until something it is worked out from changes. Its stability sampling takes about half a
+ * second and does not depend on the reader's cuts, so dragging a cut or fragment must not run it again on every move.
+ * The points, uncertainties and cortices are replaced, never edited, when they change, so they compare by identity.
+ */
+export function autoPlanFor(view: PlanView, options: AutoPlanOptions): AutoPlanResult {
+  const { points, ...input } = view.input, { sigmaMm, tibialCortices, ...others } = options;
+  const rest = JSON.stringify([input, others]);
+  if (lastAutoPlan && lastAutoPlan.points === points && lastAutoPlan.sigmaMm === sigmaMm && lastAutoPlan.cortices === tibialCortices && lastAutoPlan.rest === rest) return lastAutoPlan.result;
+  const result = autoPlanOsteotomy(view.input, view.leg, view.cora, options);
+  lastAutoPlan = { points, sigmaMm, cortices: tibialCortices, rest, result };
+  return result;
 }
 
 /**

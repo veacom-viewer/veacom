@@ -700,6 +700,7 @@ export const en = {
   'deformity.autoplan.outcome.noLimits': 'No strategy within limits',
   'deformity.autoplan.stabilityShare': '{pct}% {label}',
   'deformity.autoplan.stabilityLine': 'Landmark stability: {breakdown}',
+  'deformity.autoplan.stabilityPending': 'Landmark stability is worked out when you let go of the point.',
   'deformity.autoplan.why': 'Decision trace ({version})',
   'deformity.autoplan.limits': 'Guardrail limits',
   'deformity.autoplan.limitsReset': 'Reset limits',
