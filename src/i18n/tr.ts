@@ -703,6 +703,7 @@ export const tr: Record<keyof typeof en, string> = {
   'deformity.autoplan.outcome.noLimits': 'Sınırlar içinde strateji yok',
   'deformity.autoplan.stabilityShare': '%{pct} {label}',
   'deformity.autoplan.stabilityLine': 'İşaret kararlılığı: {breakdown}',
+  'deformity.autoplan.stabilityPending': 'İşaret kararlılığı, işareti bıraktığınızda hesaplanır.',
   'deformity.autoplan.why': 'Karar izi ({version})',
   'deformity.autoplan.limits': 'Koruma sınırları',
   'deformity.autoplan.limitsReset': 'Sınırları sıfırla',

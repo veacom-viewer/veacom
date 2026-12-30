@@ -85,6 +85,8 @@ export interface DeformityState {
   editCutout: boolean;
   /** Whether calibrated planning guides (wedge mm scale & shaft axes) are drawn over the radiograph. */
   showGuides: boolean;
+  /** A placed landmark is being dragged: the auto-plan leaves out its slow stability sampling until it is let go. */
+  movingLandmark: boolean;
   /** Chosen auto-plan target WBL percentage per plan id (shared between panel controls and on-film marker). */
   targetWblByPlan: Readonly<Record<string, number>>;
 }
@@ -93,7 +95,7 @@ export { filmKey };
 export interface FilmSelection { seriesId: string; key: string }
 
 let state: DeformityState = {
-  open: false, films: {}, placing: null, simulate: true, editCutout: false, showGuides: false, targetWblByPlan: {},
+  open: false, films: {}, placing: null, simulate: true, editCutout: false, showGuides: false, movingLandmark: false, targetWblByPlan: {},
 };
 const listeners = new Set<() => void>();
 let rememberHook: ((calibration?: FilmSelection) => void) | null = null;
@@ -113,6 +115,7 @@ export const deformity = {
   setSimulate(simulate: boolean) { set({ ...state, simulate }); },
   setEditCutout(editCutout: boolean) { set({ ...state, editCutout }); },
   setShowGuides(showGuides: boolean) { set({ ...state, showGuides }); },
+  setMovingLandmark(movingLandmark: boolean) { if (state.movingLandmark !== movingLandmark) set({ ...state, movingLandmark }); },
   setTargetWbl(planId: string, percent: number) {
     if (state.targetWblByPlan[planId] === percent) return;
     set({ ...state, targetWblByPlan: { ...state.targetWblByPlan, [planId]: percent } });

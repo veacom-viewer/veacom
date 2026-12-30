@@ -14,7 +14,7 @@ import { NORMALS, type ValueKey } from '../imaging/deformity/normals';
 import { fitCircle, distance } from '../imaging/deformity/plane';
 import { coraPlaceable, MAX_OSTEOTOMIES, solveAngleMany, type Osteotomy, type Target } from '../imaging/deformity/osteotomy';
 import {
-  AUTOPLAN_RULE_SPECS, autoPlanOsteotomy, DEFAULT_AUTOPLAN_LIMITS, defaultTargetWbl, KNEE_CENTRE_CONVENTIONS,
+  AUTOPLAN_RULE_SPECS, DEFAULT_AUTOPLAN_LIMITS, defaultTargetWbl, KNEE_CENTRE_CONVENTIONS,
   PLATEAU_WIDTH_DEFINITION, WBL_PRESET_SPECS, type AutoPlanLimits, type DecisionOutcome, type DecisionStability,
   type GuardCode, type StrategyCandidate,
 } from '../imaging/deformity/autoplan';
@@ -23,7 +23,7 @@ import { resolveKneePoseV3, type KneePoseV3 } from '../imaging/deformity/poseV3'
 import { UNCHECKED } from '../imaging/deformity/suggest';
 import { activeCutIndex, activePlan, deformity, filmKey, newPlan, useDeformity, type FilmPlans, type Marker } from '../ui/deformityStore';
 import {
-  acceptSuggestions, addCoraCut, applyAutoPlan, clearSuggestions, fromUnchecked, hasModelPlateauPoints, imageSideOnScreen, nextLandmark, planView,
+  acceptSuggestions, addCoraCut, applyAutoPlan, autoPlanFor, clearSuggestions, fromUnchecked, hasModelPlateauPoints, imageSideOnScreen, nextLandmark, planView,
   removeOsteotomy, resetCutFragment, resetCutShifts, selectOsteotomy, setKneeCentreConvention, uncheckedAsSuggested,
   updateOsteotomy, withSuggestions, type PlanView,
 } from '../ui/deformityPlan';
@@ -176,10 +176,11 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
   const activeLimits: AutoPlanLimits = { ...DEFAULT_AUTOPLAN_LIMITS, ...customLimits };
   const hasCustomLimits = Object.keys(customLimits).length > 0;
   const uncheckedLandmarks = view ? LANDMARKS.filter(name => uncheckedAsSuggested(view.plan, name)) : [];
-  const autoplan = view && !suggestionsOff ? autoPlanOsteotomy(view.input, view.leg, view.cora, {
+  const stabilityPending = Boolean(state.movingLandmark && view?.plan.sigmaMm);
+  const autoplan = view && !suggestionsOff ? autoPlanFor(view, {
     targetWblPercent: targetWbl,
     compensateJlca,
-    sigmaMm: view.plan.sigmaMm,
+    sigmaMm: stabilityPending ? undefined : view.plan.sigmaMm,
     uncheckedLandmarks,
     limits: customLimits,
     rules: { plateauRimExtensionSpanRatio: view.plateauRimExtensionSpanRatio },
@@ -720,6 +721,7 @@ export function DeformityPanel({ volume, slice, view: paneView, onClose, heading
         </label>}
         {autoplan.status === 'no_strategy_within_limits' && <p className="deformity-caution" role="note" data-testid="deformity-autoplan-no-limits">
           {t('deformity.autoplan.noLimits')}</p>}
+        {stabilityPending && <p className="deformity-note" role="note" data-testid="deformity-autoplan-stability" data-pending>{t('deformity.autoplan.stabilityPending')}</p>}
         {autoplan.stability && (autoplan.borderline ? <p className="deformity-autoplan-borderline" role="note" data-testid="deformity-autoplan-borderline">
           <span className="deformity-badge is-warn">{t('deformity.autoplan.borderline')}</span>
           <span>{stabilitySummary(autoplan.stability, t)}</span>
