@@ -275,11 +275,13 @@ async function main() {
       check('MPR lines drag their planes, turn square from any pane, and follow paging');
     }
 
-    await budget.task('open-3d', () => page.getByTestId('tool-3d').click(), { until: async () => {
+    const opened3d = async () => {
       await page.getByTestId('volume-view').waitFor();
       await page.getByTestId('volume-3d-canvas').waitFor();
       await page.waitForFunction(() => document.querySelector('[data-testid="volume-3d-canvas"]')?.dataset.renderer);
-    } });
+    };
+    const closed3d = () => page.getByTestId('volume-view').waitFor({ state: 'detached' });
+    await budget.task('open-3d', () => page.getByTestId('tool-3d').click(), { until: opened3d });
     await screenshot('after-3d.png');
     const volumeCanvas = await page.getByTestId('volume-3d-canvas').boundingBox();
     // What the view shows below its hint: the phantom's bone, whose surface is drawn redder than blue, and the bone on a cut,
@@ -310,14 +312,79 @@ async function main() {
       const box = document.querySelector('[data-testid="volume-linked-marker"]')?.getBoundingClientRect();
       return box && Math.hypot(box.x + box.width / 2 - x, box.y + box.height / 2 - y) < 8 === near;
     }, { near, x, y });
+    // Until the last picture of the view is on screen: the GPU may be at one frame, with one more waiting for it.
+    const volumeDrawn = () => page.evaluate(async () => {
+      const gl = document.querySelector('[data-testid="volume-3d-canvas"]').getContext('webgl2'), frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      for (let i = 0; i < 2; i++) {
+        await frame(); await frame();
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+        while (gl.getSyncParameter(sync, gl.SYNC_STATUS) === gl.UNSIGNALED) await frame();
+        gl.deleteSync(sync);
+      }
+    });
     const unmarked = await linkedPoint();
     await page.mouse.move(...center); await page.mouse.down(); await page.mouse.move(center[0] + 40, center[1], { steps: 4 }); await page.mouse.up();
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    assert.deepEqual(await linkedPoint(), unmarked, 'Turning the view marks no point.');
+    await page.mouse.move(...center); await page.mouse.down(); await page.keyboard.down('Shift'); await page.mouse.up(); await page.keyboard.up('Shift');
+    await volumeDrawn();
+    assert.deepEqual(await linkedPoint(), unmarked, 'Neither turning the view nor a click that ends with Shift marks a point.');
     await budget.task('3d-pick', () => page.mouse.click(...center), { until: () => markerStands(true, center) });
     assert.notDeepEqual((await linkedPoint()).slices, unmarked.slices, 'The panes go to the slices of a point marked in 3D.');
+    // A click marks what the picture on screen shows there, also when a zoom before it is not drawn yet: its frame is held.
     const beside = [center[0] - 30, center[1] + 30];
+    const pointAt = async place => { await page.mouse.click(...place); return (await linkedPoint()).crosshair; };
+    const zoom = (deltaY, held = false) => page.evaluate(({ deltaY, held }) => {
+      const frame = window.requestAnimationFrame, waiting = [];
+      if (held) window.requestAnimationFrame = run => { waiting.push(run); return -1; };
+      window.__drawHeld = () => { window.requestAnimationFrame = frame; for (const run of waiting) requestAnimationFrame(run); };
+      document.querySelector('[data-testid="volume-3d-canvas"]').dispatchEvent(new WheelEvent('wheel', { deltaY, cancelable: true }));
+    }, { deltaY, held });
+    // From its next frame on the GPU says that it is still at it, until __gpuDone.
+    const holdGpu = () => page.evaluate(() => {
+      const gpu = WebGL2RenderingContext.prototype, { fenceSync, getSyncParameter } = gpu;
+      window.__gpuHeld = false;
+      window.__gpuDone = () => Object.assign(gpu, { fenceSync, getSyncParameter });
+      gpu.fenceSync = function (...args) { window.__gpuHeld = true; gpu.getSyncParameter = function () { return this.UNSIGNALED; }; return fenceSync.apply(this, args); };
+    });
+    const seen = await pointAt(beside);
+    assert.notDeepEqual(await pointAt(center), seen, 'Another point is marked in between.');
+    await volumeDrawn();
+    await zoom(-300, true);
+    assert.deepEqual(await pointAt(beside), seen, 'A click before the zoomed view is drawn marks the point on screen.');
+    await page.evaluate(() => window.__drawHeld());
+    await volumeDrawn();
+    const near = await pointAt(beside);
+    assert.notDeepEqual(near, seen, 'The zoomed view shows another point there.');
+    await pointAt(center);
+    await volumeDrawn();
+    await holdGpu();
+    await zoom(300);
+    await page.waitForFunction(() => window.__gpuHeld);
+    assert.deepEqual(await pointAt(beside), near, 'A click while the GPU is at the next view marks the point on screen.');
+    await page.evaluate(() => window.__gpuDone());
+    await volumeDrawn();
     await page.getByTestId('volume-mode-pick').click();
+    // A held press that ends in the frame of its last move, and one right after it: all in one task, so no frame runs in between.
+    const press = async (...steps) => {
+      await page.evaluate(async steps => {
+        const canvas = document.querySelector('[data-testid="volume-3d-canvas"]'), frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+        for (const [type, clientX, clientY] of steps) {
+          if (type === 'orbit') document.querySelector('[data-testid="volume-mode-orbit"]').click();
+          else canvas.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX, clientY }));
+        }
+        await frame(); await frame();
+      }, steps);
+      return (await linkedPoint()).crosshair;
+    };
+    const dragged = [['pointerdown', ...center], ['pointermove', ...beside], ['pointerup', ...beside]];
+    const ended = await press(['pointerdown', ...beside], ['pointerup', ...beside]);
+    assert.deepEqual(await press(...dragged), ended, 'A held press marks the point it ends at.');
+    assert.notDeepEqual(await press(...dragged, ['pointerdown', ...center]), ended, 'A press right after it marks its own point.');
+    await press(['pointerup', ...center]);
+    const [down, move, up] = dragged;
+    assert.deepEqual(await press(down, ['pointermove', ...center], up), ended, 'A held press that ends beside its last move marks the point it ends at.');
+    const pressed = await press(['pointerdown', ...center], ['pointerup', ...center]);
+    assert.deepEqual(await press(down, move, ['orbit'], up), pressed, 'A held press marks nothing more once the mode has changed.');
     await page.mouse.click(...beside);
     await markerStands(true, beside);
     await page.evaluate(() => window.__VEACOM_TEST__.setTool('crosshair'));
@@ -368,7 +435,31 @@ async function main() {
     await budget.task('burr-undo', () => page.locator('[data-testid="volume-undo"][data-undo-count="1"]').click(),
       { until: () => page.waitForFunction(() => document.querySelector('[data-testid="volume-removed"]')?.dataset.removedVoxels === '0') });
     check('Burr undo restores the volume');
-    await budget.task('close-3d', () => page.getByTestId('volume-close').click(), { until: () => page.getByTestId('volume-view').waitFor({ state: 'detached' }) });
+    await budget.task('close-3d', () => page.getByTestId('volume-close').click(), { until: closed3d });
+    // Beside unlinked panes, a point marked in 3D brings its slice up in the active one alone, and the burr's place in none.
+    const link = async linked => { await page.getByTestId('tool-link').click(); await page.waitForFunction(linked => window.__VEACOM_TEST__.state().linked === linked, linked); };
+    await link(false);
+    const unlinked = await linkedPoint();
+    await holdGpu();
+    await page.getByTestId('tool-3d').click();
+    await page.waitForFunction(() => window.__gpuHeld);
+    await page.getByTestId('volume-view').locator('.centered-loading').waitFor({ state: 'detached' });
+    await pointAt(center);
+    assert.deepEqual(await linkedPoint(), unlinked, 'A click before the first picture is on screen marks nothing.');
+    await page.evaluate(() => window.__gpuDone());
+    await opened3d();
+    await page.getByTestId('volume-mode-burr').click();
+    assert.notDeepEqual(await pointAt(beside), unlinked.crosshair, 'The linked point goes with the burr.');
+    assert.deepEqual((await linkedPoint()).slices, unlinked.slices, 'The burr leaves unlinked panes on their slices.');
+    await page.getByTestId('volume-mode-orbit').click();
+    await pointAt(beside);
+    const moved = (await linkedPoint()).slices.flatMap((slice, index) => slice === unlinked.slices[index] ? [] : [index]);
+    const active = await page.locator('.viewport-cell').evaluateAll(cells => cells.findIndex(cell => cell.classList.contains('is-active')));
+    assert.deepEqual(moved, [active], 'A point marked in 3D moves the active one of unlinked panes alone.');
+    await page.getByTestId('volume-close').click();
+    await closed3d();
+    await link(true);
+    check('Beside unlinked panes a point marked in 3D moves the active one, and the burr none');
     // On a CT the assessment button opens the pre-op checklist; the MR assessment is checked by check-click-budget.cjs.
     await budget.task('checklist-open', () => page.getByTestId('tool-assessment').click(), { until: () => page.getByTestId('preop-checklist').waitFor() });
     await screenshot('after-checklist.png');
