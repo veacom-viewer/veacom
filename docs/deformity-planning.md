@@ -262,6 +262,8 @@ write beside the films; other browsers download each plan instead.
   plan: the next press saves it as it is.
 - Nothing else is written: moving to another film keeps the plan in memory, as for any film, and autosave still waits
   for the approvals above.
+- **A study code**, typed once, adds two controls: Save study file, and on the desktop Share results. Both hand over
+  the folder's saved plans rebuilt from named fields only (docs/deformity-labels.md, "Sharing with a study").
 
 ## Platforms
 

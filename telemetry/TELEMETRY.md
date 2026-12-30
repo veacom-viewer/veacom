@@ -54,6 +54,15 @@ For an existing installation, use the release checkout and its Node version.
 
 The deployment scripts pin collector configs by secret version and check that the newest ready revision serves all traffic. If an intake that relies on the public collector must be restored, first restore the previous public collector configuration and the intake’s access to the ingest token.
 
+## Plans shared with a study
+
+Not telemetry, and kept off its path: a reader who holds a study code may send the plans of a folder they labelled
+(docs/deformity-labels.md, "Sharing with a study"). They go to a separate service, `veacom-study-intake`
+(telemetry/study-intake, deployed by `gcp/10-study-intake.sh`), which rebuilds each plan from a whitelist and writes it
+into the private bucket `veacom-platform-study-submissions`. Nothing of it reaches the collector, ClickHouse or the
+crash intake, and the usage timings still carry no plan, landmark or value. The service keeps no request log and can
+neither read nor list what it stored. Reading the bucket is for the study's owner, by their own Google Cloud login.
+
 ## Querying it (agents)
 
 1. Open the tunnel and leave it running: `telemetry/tunnel.sh` (localhost:18123).

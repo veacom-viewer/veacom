@@ -379,7 +379,9 @@ app.whenReady().then(async () => {
   require('./cochlea-model.cjs').registerCochleaModel({ handle, userData: app.getPath('userData') });
   require('./example-ears.cjs').registerExampleEars({ handle, userData: app.getPath('userData') });
   // A folder of films to label: main keeps the paths, and writes a plan only beside its film (label-folder.cjs).
-  require('./label-folder.cjs').registerLabelFolder({ handle, dialog, getWindow: () => window, authorize: paths => imaging.authorizeImportPaths(paths), t });
+  const labelFolder = require('./label-folder.cjs');
+  labelFolder.registerLabelFolder({ handle, dialog, getWindow: () => window, authorize: paths => imaging.authorizeImportPaths(paths), t,
+    endpoint: labelFolder.studyEndpoint(app.isPackaged, process.env) });
   const media = require('./media.cjs');
   disposeMedia = media.registerMediaHandlers({
     handle, getWindow: () => window, exportFolder, recordExport, sweepFolder, cancelStaging: cancelEngineExports,

@@ -2,7 +2,7 @@
 // film shown and the state of each film's plan file, previous and next, the run's settings, and Save and next, the only
 // control that writes a plan. Opening a film puts the plan file beside it on the film; one that does not open is never
 // replaced.
-import { useEffect, useEffectEvent, useRef } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import type { Volume } from '../model';
 import { sourceFrameSeries } from '../imaging/geometry';
 import { projectionOf, type FilmCalibration } from '../imaging/radiograph';
@@ -10,6 +10,7 @@ import type { Side } from '../imaging/deformity/measure';
 import { deformity, filmKey } from '../ui/deformityStore';
 import { parsePlanFile, planFile } from '../ui/deformityFile';
 import { labelQueue, planState, sidesFor, useLabelQueue } from '../ui/labelQueue';
+import { parseStudyCode, sharedPlans, storeStudyCode, storedStudyCode, studyFile } from '../ui/studyShare';
 import { errorMessage, type MessageKey } from '../i18n';
 import { useTranslation } from '../i18n/react';
 import { ChevronLeft, ChevronRight } from './icons';
@@ -70,7 +71,9 @@ export function LabelQueue({ volume, slice, planOpen, longLeg, hidePatientData, 
   const folderOpen = Boolean(folder);
   useEffect(() => {
     if (!folderOpen) return;
-    const inWorkArea = (target: EventTarget | null) => target instanceof Element && Boolean(target.closest('.viewport-cell, .label-queue-column, .deformity-panel'));
+    // Typing a study code or pressing its buttons is not work on the film, so it adds no active seconds.
+    const inWorkArea = (target: EventTarget | null) => target instanceof Element && !target.closest('.label-queue-study')
+      && Boolean(target.closest('.viewport-cell, .label-queue-column, .deformity-panel'));
     const onPointer = (event: Event) => { if (inWorkArea(event.target)) labelQueue.recordActivity(); };
     const onKey = (event: Event) => {
       if (inWorkArea(event.target) || event.target === document.body || event.target === document.documentElement) labelQueue.recordActivity();
@@ -94,6 +97,7 @@ export function LabelQueue({ volume, slice, planOpen, longLeg, hidePatientData, 
   useEffect(() => { if (hidePatientData) labelQueue.say(null); }, [hidePatientData]);
   // Save and next disables itself while the next film opens: focus comes back to it once that film's plan file is read,
   // if focus was lost meanwhile (not where the reader has put it since).
+  const [codeText, setCodeText] = useState(storedStudyCode);
   const save = useRef<HTMLButtonElement>(null), refocus = useRef(false);
   useEffect(() => {
     if (!refocus.current || queue.busy || queue.loaded?.index !== queue.index) return;
@@ -109,7 +113,8 @@ export function LabelQueue({ volume, slice, planOpen, longLeg, hidePatientData, 
   const named = (name: string, hidden: MessageKey) => hidePatientData ? t(hidden) : name;
   // Why Save and next waits, if it does.
   // A plan file holds one plan for one frame: a file of several frames is not labelled here.
-  const why = queue.busy ? t('label.opening') : !shown || !planOpen ? t('label.notShown') : volume && volume.series.dimensions[2] > 1 ? t('label.multiFrame')
+  const busyText = queue.busyLabel ?? t('label.opening');
+  const why = queue.busy ? busyText : !shown || !planOpen ? t('label.notShown') : volume && volume.series.dimensions[2] > 1 ? t('label.multiFrame')
     : refused ? t('label.refused', { reason: refused }) : queue.loaded?.index !== index ? t('label.opening') : null;
   const noPlan = !longLeg && !queue.busy && shown, reason = Boolean(why) && !refused && !queue.busy && !noPlan;
   const go = (next: number) => { refocus.current = false; labelQueue.say(null); onGo(next); };
@@ -147,6 +152,43 @@ export function LabelQueue({ volume, slice, planOpen, longLeg, hidePatientData, 
     }
     if (index + 1 < total) onGo(index + 1);
   };
+  // Sharing with a study: nothing is offered until a study code is typed, and nothing leaves without a press.
+  const trimmedCode = codeText.trim();
+  const code = parseStudyCode(codeText);
+  const saveStudy = async () => {
+    if (!code || !labelQueue.begin(t('label.studySaving'))) return;
+    const same = () => labelQueue.get().folder?.token === folder.token;
+    let status: string | null;
+    try {
+      // An unreadable plan file is passed as empty text so sharedPlans counts it in `left`, matching share().
+      const { plans, refused: left } = await sharedPlans(code, folder.films.map(film => film.unreadable ? '' : film.plan));
+      if (!plans.length) {
+        status = t('label.studyNone');
+      } else {
+        const file = studyFile(code, plans);
+        const saved = await window.veacom?.saveFile(file.name, file.text);
+        status = saved ? t(left ? 'label.studySavedSome' : 'label.studySaved', { count: plans.length, left, file: file.name }) : null;
+      }
+    } catch (error) {
+      status = t('label.failed', { reason: errorMessage(error) });
+    }
+    if (same()) { labelQueue.end(status); labelQueue.resumeTiming(index); }
+  };
+  const shareStudy = async () => {
+    const bridge = window.veacom?.labelFolder;
+    if (!code || !bridge?.share || !labelQueue.begin(t('label.studySharing'))) return;
+    const same = () => labelQueue.get().folder?.token === folder.token;
+    let status: string | null;
+    try {
+      const result = await bridge.share(folder.token, code.code);
+      if (result.rejected) status = t('label.studyRejected');
+      else if (!result.stored && !result.already && !result.failed && !result.refused) status = t('label.studyNone');
+      else status = t(result.failed || result.refused ? 'label.studySharedSome' : 'label.studyShared', { stored: result.stored, already: result.already, failed: result.failed, left: result.refused });
+    } catch (error) {
+      status = t('label.studyShareFailed', { reason: errorMessage(error) });
+    }
+    if (same()) { labelQueue.end(status); labelQueue.resumeTiming(index); }
+  };
   return <section className="label-queue" aria-label={t('label.title')} data-testid="label-queue" data-index={index} data-busy={queue.busy || undefined}>
     <header>
       <h2>{t('label.title')}</h2>
@@ -175,13 +217,30 @@ export function LabelQueue({ volume, slice, planOpen, longLeg, hidePatientData, 
         <button key={option.label} type="button" role="radio" aria-checked={queue.sides.join() === option.sides.join()} className="secondary-button compact" data-action="label-legs"
           onClick={() => labelQueue.setSides(option.sides)}>{t(option.label)}</button>)}</div>
     </div>
+    <div className="label-queue-study">
+      <label htmlFor="label-study-code">{t('label.studyCode')}</label>
+      <input id="label-study-code" type="text" autoComplete="off" autoCapitalize="characters" spellCheck={false} data-action="label-study-code" value={codeText}
+        aria-invalid={Boolean(trimmedCode && !code) || undefined}
+        aria-describedby={trimmedCode ? 'label-study-note' : undefined}
+        onChange={event => { setCodeText(event.target.value); storeStudyCode(parseStudyCode(event.target.value) ? event.target.value.trim() : ''); }} />
+      {trimmedCode && !code && <p className="label-queue-note" id="label-study-note">{t('label.studyCodeInvalid')}</p>}
+      {code && <>
+        <p className="label-queue-note" id="label-study-note" data-testid="label-study-note">{t('label.studyReady', { count: withPlan, study: code.study, site: code.site, reader: code.reader })}</p>
+        <div className="label-queue-actions">
+          <button type="button" className="secondary-button compact" data-action="label-study-save" disabled={queue.busy || !withPlan}
+            data-tooltip={!withPlan ? t('label.studyNone') : undefined} onClick={() => void saveStudy()}>{t('label.studySave')}</button>
+          {folder.shares && <button type="button" className="secondary-button compact" data-action="label-study-share" disabled={queue.busy || !withPlan}
+            data-tooltip={!withPlan ? t('label.studyNone') : undefined} onClick={() => void shareStudy()}>{t('label.studyShare')}</button>}
+        </div>
+      </>}
+    </div>
     {folder.writes === 'download' && <p className="label-queue-note" role="note">{t('label.downloads')}</p>}
     {refused && <p className="deformity-caution" role="status" id="label-refused" data-testid="label-refused">{t('label.refused', { reason: refused })}</p>}
     {noPlan && <p className="label-queue-note" role="note" id="label-no-plan">{t('label.noPlan')}</p>}
     {/* Why Save and next waits, as its description; the refusal or the note above says it already. */}
     {reason && <p className="label-queue-note" id="label-save-reason">{why}</p>}
     <div className="label-queue-actions">
-      <span className="label-queue-status" role="status" data-testid="label-status">{queue.busy ? t('label.opening') : queue.status ?? ''}</span>
+      <span className="label-queue-status" role="status" data-testid="label-status">{queue.busy ? busyText : queue.status ?? ''}</span>
       <button ref={save} type="button" className="primary-button compact" data-action="label-save-next" disabled={Boolean(why)}
         aria-describedby={reason ? 'label-save-reason' : refused ? 'label-refused' : noPlan ? 'label-no-plan' : undefined} onClick={() => void saveAndNext()}>{t('label.saveNext')}</button>
     </div>
