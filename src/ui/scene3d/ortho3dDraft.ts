@@ -15,6 +15,7 @@ export interface Ortho3dSnapshot {
   readonly sphereMode: boolean;
   readonly sphereSamples: readonly Vec3[];
   readonly hipFromSphere: boolean;
+  readonly suggested: readonly Ortho3dLandmarkKey[];
 }
 
 export interface Ortho3dSideDraft {
@@ -24,6 +25,8 @@ export interface Ortho3dSideDraft {
   readonly sphereSamples: readonly Vec3[];
   /** True when `landmarks.hipCentre` came from the current sphere fit rather than manual placement. */
   readonly hipFromSphere: boolean;
+  /** Landmarks placed automatically that the user has not moved or placed again. */
+  readonly suggested: readonly Ortho3dLandmarkKey[];
   readonly history: readonly Ortho3dSnapshot[];
 }
 
@@ -86,6 +89,7 @@ export function createEmptySideDraft(workflow: Ortho3dWorkflow = 'all'): Ortho3d
     sphereMode: false,
     sphereSamples: [],
     hipFromSphere: false,
+    suggested: [],
     history: [],
   };
 }
@@ -106,8 +110,26 @@ function pushSnapshot(draft: Ortho3dSideDraft): readonly Ortho3dSnapshot[] {
       sphereMode: draft.sphereMode,
       sphereSamples: draft.sphereSamples,
       hipFromSphere: draft.hipFromSphere,
+      suggested: draft.suggested,
     },
   ];
+}
+
+const without = (keys: readonly Ortho3dLandmarkKey[], key: Ortho3dLandmarkKey) => keys.filter(k => k !== key);
+
+/** Fills the landmarks that are still empty. A point the user has placed is never replaced. */
+export function applyOrtho3dSuggestions(draft: Ortho3dSideDraft, workflow: Ortho3dWorkflow, points: Ortho3dLandmarks): Ortho3dSideDraft {
+  const added = ORTHO3D_LANDMARK_SPECS.map(spec => spec.id).filter(id => points[id] && !draft.landmarks[id]);
+  if (!added.length) return draft;
+  const landmarks: Ortho3dLandmarks = { ...draft.landmarks };
+  for (const id of added) landmarks[id] = points[id];
+  return {
+    ...draft,
+    landmarks,
+    armed: draft.armed && !landmarks[draft.armed] ? draft.armed : nextUnplacedLandmark(workflow, landmarks),
+    suggested: [...draft.suggested, ...added],
+    history: pushSnapshot(draft),
+  };
 }
 
 export type SphereFitAssessment =
@@ -157,6 +179,7 @@ export function applyOrtho3dPoint(
         landmarks: nextLandmarks,
         sphereSamples: nextSamples,
         hipFromSphere: nextHipFromSphere,
+        suggested: nextLandmarks === draft.landmarks ? draft.suggested : without(draft.suggested, 'hipCentre'),
         history: pushSnapshot(draft),
       },
     };
@@ -178,6 +201,7 @@ export function applyOrtho3dPoint(
       sphereMode: clearSphere ? false : draft.sphereMode,
       sphereSamples: clearSphere ? [] : draft.sphereSamples,
       hipFromSphere: clearSphere ? false : draft.hipFromSphere,
+      suggested: without(draft.suggested, draft.armed),
       history: pushSnapshot(draft),
     },
   };
@@ -196,6 +220,7 @@ export function applyOrtho3dDragCommit(
     sphereMode: clearSphere ? false : draft.sphereMode,
     sphereSamples: clearSphere ? [] : draft.sphereSamples,
     hipFromSphere: clearSphere ? false : draft.hipFromSphere,
+    suggested: without(draft.suggested, key),
     history: pushSnapshot(draft),
   };
 }
@@ -212,6 +237,7 @@ export function applyOrtho3dClearLandmark(draft: Ortho3dSideDraft, key: Ortho3dL
     sphereMode: clearSphere ? false : draft.sphereMode,
     sphereSamples: clearSphere ? [] : draft.sphereSamples,
     hipFromSphere: clearSphere ? false : draft.hipFromSphere,
+    suggested: without(draft.suggested, key),
     history: pushSnapshot(draft),
   };
 }
@@ -243,6 +269,7 @@ export function applyOrtho3dUndo(draft: Ortho3dSideDraft, workflow: Ortho3dWorkf
     sphereMode: prev.sphereMode,
     sphereSamples: [...prev.sphereSamples],
     hipFromSphere: prev.hipFromSphere,
+    suggested: prev.suggested,
     history: draft.history.slice(0, -1),
   }, workflow);
 }
@@ -255,6 +282,7 @@ export function applyOrtho3dReset(draft: Ortho3dSideDraft, workflow: Ortho3dWork
     sphereMode: false,
     sphereSamples: [],
     hipFromSphere: false,
+    suggested: [],
     history: pushSnapshot(draft),
   };
 }

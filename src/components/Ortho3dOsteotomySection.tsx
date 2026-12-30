@@ -117,6 +117,13 @@ function orderCutsProximalFirst(cuts: readonly OsteotomyCutSpec[]): OsteotomyCut
   return [...cuts].sort((a, b) => b.origin[2] - a.origin[2]);
 }
 
+/** The corrections and position of two cuts; the contour is measured, not planned. */
+function isSameCut(a: OsteotomyCutSpec, b: OsteotomyCutSpec): boolean {
+  return JSON.stringify({ ...a, corticalContour: undefined }) === JSON.stringify({ ...b, corticalContour: undefined });
+}
+
+const DEFAULT_THRESHOLD_HU = 325;
+
 export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, stageActive, onPlanChange, side, landmarks, boneDimmed, onStatus }: {
   volume: Volume;
   sessionRef: RefObject<SurgerySession | null>;
@@ -132,16 +139,15 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, stageA
   const scopeKey = surgicalSceneKey(volume.series);
 
   const [bone, setBone] = useState<OsteotomyBone>('femur');
-  const [thresholdHu, setThresholdHu] = useState(325);
+  const [thresholdHu, setThresholdHu] = useState(DEFAULT_THRESHOLD_HU);
   const [busy, setBusy] = useState(false);
   const [errorText, setErrorText] = useState('');
   const [exporting, setExporting] = useState(false);
   const [extracted, setExtracted] = useState<ExtractedBoneSession | null>(null);
-  const hasPlan = extracted !== null || busy;
-  useEffect(() => { onPlanChange(hasPlan); }, [hasPlan, onPlanChange]);
   const [splitState, setSplitState] = useState<OsteotomyFragments | null>(null);
   const [cuts, setCuts] = useState<OsteotomyCutSpec[]>([]);
   const [selectedCutIndex, setSelectedCutIndex] = useState(0);
+  const [startingCut, setStartingCut] = useState<OsteotomyCutSpec | null>(null);
 
   const [hideUncutCt, setHideUncutCt] = useState(true);
   const [showGhost, setShowGhost] = useState(true);
@@ -149,6 +155,9 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, stageA
 
   const [solvedRpm, setRpmResult] = useState<RpmFeasibilityResult | null>(null);
   const [showNail, setShowNail] = useState(false);
+  // The bone and its first cut appear by themselves, so only a change to them is a plan the user could lose.
+  const hasPlan = extracted !== null && (showNail || cuts.length !== 1 || !startingCut || !isSameCut(cuts[0], startingCut));
+  useEffect(() => { onPlanChange(hasPlan); }, [hasPlan, onPlanChange]);
   const [nailSpecId, setNailSpecId] = useState(() => defaultNailForBone('femur').id);
   const [nailDiameterMm, setNailDiameterMm] = useState(() => defaultNailForBone('femur').defaultDiameterMm);
   const [nailEntry, setNailEntry] = useState<Vec3>([0, 0, 100]);
@@ -192,6 +201,7 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, stageA
     opEpochRef.current += 1;
     releaseTrackedHandles();
     setBone(nextBone);
+    setThresholdHu(DEFAULT_THRESHOLD_HU);
     setExtracted(null);
     setSplitState(null);
     setCuts([]);
@@ -274,8 +284,8 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, stageA
     try {
       const selection = await selectOsteotomyBone(volume, side, bone, landmarks, thresholdHu, () => epoch === opEpochRef.current);
       if (epoch !== opEpochRef.current) return;
+      setThresholdHu(selection.thresholdHu);
       const baseOpts = {
-        thresholdHu,
         ...selection,
         includeCortex: true,
         smoothMaxDispMm: 0.25,
@@ -373,6 +383,7 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, stageA
 
       const initialCut = makeDefaultCut('cut-1', boneSession, 0.5);
       setCuts([initialCut]);
+      setStartingCut(initialCut);
       setSelectedCutIndex(0);
       const split = await runSplits(boneSession, [initialCut], epoch);
       if (!split || epoch !== opEpochRef.current) return;
@@ -511,6 +522,12 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, stageA
       if (epoch === opEpochRef.current) setBusy(false);
     }
   };
+
+  // Extract each bone once without being asked; a failure waits for the button.
+  const extractAutomatically = useEffectEvent(() => { if (!extracted && !busy) void handleExtractBone(); });
+  useEffect(() => {
+    if (stageActive && sceneReady) extractAutomatically();
+  }, [stageActive, sceneReady, bone, scopeKey]);
 
   const handleCutPlaneLive = useEffectEvent((idx: number, origin: Vec3) => {
     if (liveDragRef.current) {
@@ -720,6 +737,7 @@ export function Ortho3dOsteotomySection({ volume, sessionRef, sceneReady, stageA
         <input type="range" min={100} max={900} step={25} value={thresholdHu} disabled={busy}
           data-action="ortho3d-ost-threshold" onChange={e => setThresholdHu(Number(e.target.value))} />
       </label>
+      {extracted && thresholdHu > DEFAULT_THRESHOLD_HU && <p className="field-help">{t('ortho3d.ost.thresholdHelp')}</p>}
       {extracted?.unsmoothed && <p className="field-help">{t('ortho3d.ost.unsmoothed')}</p>}
       {extracted && <div className="ortho3d-meta">
         <span>{t('ortho3d.ost.meshStats', {
