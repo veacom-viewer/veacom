@@ -362,7 +362,10 @@ async function main() {
     const press = async (...steps) => {
       await page.evaluate(async steps => {
         const canvas = document.querySelector('[data-testid="volume-3d-canvas"]'), frame = () => new Promise(resolve => requestAnimationFrame(resolve));
-        for (const [type, clientX, clientY] of steps) canvas.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX, clientY }));
+        for (const [type, clientX, clientY] of steps) {
+          if (type === 'orbit') document.querySelector('[data-testid="volume-mode-orbit"]').click();
+          else canvas.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX, clientY }));
+        }
         await frame(); await frame();
       }, steps);
       return (await linkedPoint()).crosshair;
@@ -372,6 +375,10 @@ async function main() {
     assert.deepEqual(await press(...dragged), ended, 'A held press marks the point it ends at.');
     assert.notDeepEqual(await press(...dragged, ['pointerdown', ...center]), ended, 'A press right after it marks its own point.');
     await press(['pointerup', ...center]);
+    const [down, move, up] = dragged;
+    assert.deepEqual(await press(down, ['pointermove', ...center], up), ended, 'A held press that ends beside its last move marks the point it ends at.');
+    const pressed = await press(['pointerdown', ...center], ['pointerup', ...center]);
+    assert.deepEqual(await press(down, move, ['orbit'], up), pressed, 'A held press marks nothing more once the mode has changed.');
     await page.mouse.click(...beside);
     await markerStands(true, beside);
     await page.evaluate(() => window.__VEACOM_TEST__.setTool('crosshair'));

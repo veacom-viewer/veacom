@@ -854,8 +854,9 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
         // While the view turns with the pointer, a still left click marks the point, as one in a pane does.
         const marked = event.type === 'pointerup' && gesture?.id === 'view3d-rotate' && !gesture.moved && !event.shiftKey && pointer.button === 0 && touchSurface(event, false);
-        // A pick still waiting for its frame is made where the press ends. Left waiting, it could run during the next press.
-        if (pickFrame && event.type === 'pointerup') touchSurface(event, false);
+        // A pick still waiting for its frame is made where the press ends, unless the mode has changed since. Left waiting, it
+        // could run during the next press.
+        if (pickFrame && event.type === 'pointerup' && session.mode === 'pick') touchSurface(event, false);
         cancelAnimationFrame(pickFrame); pickFrame = 0;
         pointer = null; finishStroke(); requestRender(false);
         // Without movement a rotation or pan is just a click; a pick or a burr touch is the action itself.
