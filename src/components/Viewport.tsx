@@ -174,7 +174,10 @@ class ViewportOverlayStore {
 }
 /** Sole owner of `svg[data-slice]`: mirrors `overlayStore` immediately only when the fast paging path skips
  * `setOverlayView`, and otherwise waits for React to commit `overlayView` so exports never pair slice N's
- * canvas with slice N-1's annotations, segmentations, or crosshair. */
+ * canvas with slice N-1's annotations, segmentations, or crosshair. Rendered after the svg, not inside it: React
+ * attaches the svg's ref only after its children's layout effects have run, so from inside, the first effect found no
+ * svg and the attribute stayed unset until the slice changed. A video or image export whose first slice is the one
+ * the pane opened on then waited for that slice and failed. */
 function SvgSliceSync({ store, committedSlice, svgRef }: {
   store: ViewportOverlayStore;
   committedSlice: number;
@@ -1419,7 +1422,6 @@ export function Viewport(props: ViewportProps) {
     {/* A deformity plan's simulated fragment (DeformityOverlay.tsx), over the image and under every drawing. */}
     {deformity.open && <Suspense fallback={null}><PlanLayers volume={props.volume} view={overlayView} size={dimensions} mapping={mapping} /></Suspense>}
     <svg ref={svgRef} data-testid="annotation-overlay" data-mode={overlayView.mode ?? 'mpr'} data-plane={overlayView.plane} data-series-id={props.volume.series.id} className="annotation-overlay" viewBox={`0 0 ${dimensions[0]} ${dimensions[1]}`} style={dimensions === UNMEASURED ? unmeasuredOverlayStyle : overlayStyle}>
-      <SvgSliceSync store={overlayStore} committedSlice={overlayView.slice} svgRef={svgRef} />
       {/* Segmentation masks (from main, #3) sit on the image, under every line, measurement and overlay text. */}
       {segmentationFrames.length > 0 && <g data-testid="segmentation-overlay" pointerEvents="none">
         {segmentationFrames.map(({ id, frame: mask }, index) => <g key={`${id}:${index}`} data-segmentation={id} data-segment={mask.segment} transform={maskTransform(mapping, mask)}>
@@ -1481,6 +1483,7 @@ export function Viewport(props: ViewportProps) {
         </>}
       </g>}
     </svg>
+    <SvgSliceSync store={overlayStore} committedSlice={overlayView.slice} svgRef={svgRef} />
     {readoutLines > 0 && <ValueReadout ref={readout} right={dimensions[0] - 14} bottom={dimensions[1] - 40} width={lowerWidth} fontFamily={fontFamily} />}
     {/* Under the top corner lines (18 px down, 16 px apart), so patient identity and the orientation letter stay readable. */}
     {props.caliper ? <div className="viewport-caliper" data-export-exclude style={{ top: Math.max(topLeft.length, topRight.length) ? 18 + Math.max(topLeft.length, topRight.length) * 16 + 4 : 12 }}>

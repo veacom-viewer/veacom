@@ -2,18 +2,18 @@
 
 The [first departmental beta](https://github.com/veacom-viewer/veacom-private/releases/tag/v0.1.0-beta.1) is a private prerelease tagged `v0.1.0-beta.1`. New releases use the [VEAcom releases page](https://github.com/veacom-viewer/veacom/releases). Subsequent betas use `0.1.0-beta.2`, `0.1.0-beta.3`, and so on.
 
-The first public release candidate was `0.1.0-beta.2`; the current public beta is `0.1.0-beta.4`. **Updates → Release page** opens the public releases page in the user's browser. Automatic update checks are off.
+The first public release candidate was `0.1.0-beta.2`; the current public beta is `0.1.0-beta.5`. **Updates → Release page** opens the public releases page in the user's browser. The betas cannot update themselves: they are unsigned, and the updater installs only an installer signed like the installed app. An installed beta still reads this repository's public release list once, a few seconds after it starts. When a newer release with an installer for its system is out, it says so in a notice and in **Updates**, whose **Release page** then opens that release. The notice's **Don't show again** hides it for that release; a newer release has a notice again. It downloads nothing, and when the list cannot be read it says nothing. Source builds do not read the list.
 
 ## Packaging
 
-The release configuration keeps the app identity `com.veacom.electron` and display name **VEAcom Electron**. Windows uses an interactive per-user installer. The departmental beta and public betas through `0.1.0-beta.4` ship without a publisher signature or macOS notarization. The release notes identify the unsigned builds and include `SHA256SUMS.txt`. The standard release configuration requires signing for subsequent releases.
+The release configuration keeps the app identity `com.veacom.electron` and display name **VEAcom Electron**. Windows uses an interactive per-user installer. The departmental beta and public betas through `0.1.0-beta.5` ship without a publisher signature or macOS notarization. The release notes identify the unsigned builds and include `SHA256SUMS.txt`. The standard release configuration requires signing for subsequent releases.
 
 | Target | Expected asset for the public beta |
 | --- | --- |
-| Windows x64 | `VEAcom-Electron-0.1.0-beta.4-win-x64-Installer.exe` |
-| macOS Apple Silicon | `VEAcom-Electron-0.1.0-beta.4-mac-arm64.dmg` |
+| Windows x64 | `VEAcom-Electron-0.1.0-beta.5-win-x64-Installer.exe` |
+| macOS Apple Silicon | `VEAcom-Electron-0.1.0-beta.5-mac-arm64.dmg` |
 
-Use `pnpm install --frozen-lockfile`, `pnpm run setup:runtime`, `pnpm run build:core`, and `pnpm run build:web`. Run `telemetry/write-endpoint.sh` before packaging. It reads the write-only ingest token from Google Secret Manager. The Windows release workflow uses the GitHub Actions secret `VEACOM_RELEASE_INGEST_TOKEN` on tags and when `keep_installer` is selected. Release builds check the config inside `app.asar` before making the installer. A successful Windows release job retains its tested installer as the `windows-installer-<commit>` artifact.
+Use `pnpm install --frozen-lockfile`, `pnpm run setup:runtime`, `pnpm run build:core`, and `pnpm run build:web`. Run `telemetry/write-endpoint.sh` before packaging. It reads the write-only ingest token from Google Secret Manager. The Windows release workflow uses the GitHub Actions secret `VEACOM_RELEASE_INGEST_TOKEN` on tags and when `keep_installer` is selected. Before making a release installer, packaging checks the usage config in `app.asar` and matches the packaged crash validator to the live intake. Run `node telemetry/crashes/check-schema.cjs` before building. If the validator has changed, follow the [crash storage rollout](../telemetry/TELEMETRY.md#deploying-crash-storage). The Windows job uploads `windows-installer-<commit>` only after the installed viewer delivers its lab reports with usage sharing off.
 
 On Windows, run `scripts/windows-runtime.ps1` for the packaged native runtime. electron-builder installs apart from the root: run `pnpm --dir packaging install --frozen-lockfile`, then, from the repository root, `node packaging/node_modules/electron-builder/cli.js --config electron-builder.release.cjs --win nsis --x64 --publish never` or `node packaging/node_modules/electron-builder/cli.js --config electron-builder.release.cjs --mac dmg --arm64 --publish never`, only with the approved signing setup. Verify the packaged viewer and signatures before attaching installers. Signing or publishing a release requires owner approval.
 

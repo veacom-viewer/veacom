@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { once } from 'node:events';
 import { afterEach, it } from 'node:test';
 const require = createRequire(import.meta.url);
 const { createServer } = require('../telemetry/crashes/server.cjs');
+const { checkSchema } = require('../telemetry/crashes/check-schema.cjs');
+const { ENDPOINT } = require('../electron/crash-reports.cjs');
+const validator = readFileSync(require.resolve('../electron/crash-schema.cjs'));
 const record = { id: 'a'.repeat(32), at: Date.now(), version:'1.2.3-beta.1', platform:'win32', arch:'x64', environment:'lab',
   process:'engine', reason:'signal', code:null, signal:'SIGABRT', recovery:'restarted' };
 const servers: ReturnType<typeof createServer>[] = [];
@@ -17,6 +21,29 @@ async function setup(upstream: typeof fetch, getToken = async (audience: string)
   return (body: unknown) => fetch(url, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
 }
 afterEach(async()=>{ for (const server of servers.splice(0)) { server.closeAllConnections(); await new Promise<void>(done=>server.close(done)); } });
+it('matches the release validator against the running intake without submitting a report', async () => {
+  let storageCalls = 0;
+  await setup(async () => { storageCalls++; return Response.json({}); });
+  const local = 'http://127.0.0.1:' + servers[0].address().port;
+  const request = (url: string, options: RequestInit) => {
+    assert.equal(url, ENDPOINT);
+    assert.equal(options.method, 'HEAD');
+    assert.equal(options.body, undefined);
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.credentials, 'omit');
+    return fetch(local + new URL(url).pathname, options);
+  };
+  await checkSchema(validator, request);
+  await assert.rejects(checkSchema(Buffer.from('different validator'), request), /08-crashes\.sh/);
+  assert.equal(storageCalls, 0);
+});
+it('blocks a release if the intake is old, unreachable or missing its validator digest', async () => {
+  for (const status of [200, 204, 404, 503]) {
+    await assert.rejects(checkSchema(validator, async () => new Response(null, { status })), /crash validator|schema check/i);
+  }
+  await assert.rejects(checkSchema(validator, async () => { throw new Error('offline'); }), /offline/);
+});
+
 it('accepts earlier report formats and constructs a fixed-shape trace for private storage',async()=>{
   let payload: any;
   const send = await setup(async (url, options)=>{
