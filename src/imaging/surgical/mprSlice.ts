@@ -212,7 +212,7 @@ export function sliceCylinderWithMpr(
 export function sliceMeshWithMpr(
   positions: Float32Array | Float64Array,
   indices: Uint32Array,
-  mpr: PlaneFrame,
+  mpr: Pick<PlaneFrame, 'center' | 'normal'>,
   options: { id: string; color: string; fill?: string; label?: string; transform?: Rigid3 },
 ): MprSliceContour[] {
   const n = unit3(mpr.normal);

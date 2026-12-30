@@ -391,7 +391,7 @@ export function fullRangeWindow(volume: Volume, sourceFrame?: number): { windowC
   return low > high ? null : { windowCenter: (low + high) / 2, windowWidth: Math.max(1, high - low) };
 }
 
-function segmentDistanceSquared(point: Vec3, start: Vec3, end: Vec3): number {
+export function segmentDistanceSquared(point: Vec3, start: Vec3, end: Vec3): number {
   const dx = end[0] - start[0], dy = end[1] - start[1], dz = end[2] - start[2];
   const px = point[0] - start[0], py = point[1] - start[1], pz = point[2] - start[2];
   const denominator = dx * dx + dy * dy + dz * dz;

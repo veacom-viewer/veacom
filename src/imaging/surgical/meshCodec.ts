@@ -31,6 +31,8 @@ export interface SurgicalTriMesh {
 export interface MeshExtractOptions {
   readonly thresholdHu?: number;
   readonly crop?: MeshCrop;
+  /** Source voxel inside the connected cortical component to extract. */
+  readonly componentSeed?: Vec3;
   readonly includeCortex?: boolean;
   readonly smoothIterations?: number;
   readonly smoothLambda?: number;

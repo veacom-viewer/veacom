@@ -71,6 +71,7 @@ export interface TrajectoryGizmoSpec {
   readonly label?: string;
   readonly labelColor?: string;
   readonly snapEndpoints?: boolean;
+  readonly showShaft?: boolean;
   readonly interactive?: boolean;
 }
 
@@ -390,8 +391,8 @@ function syncTrajectoryNode(node: TrajectoryNode, spec: TrajectoryGizmoSpec, hov
   const delta = sub3(spec.end, spec.start);
   const len = norm3(delta);
   const mid = scale3(add3(spec.start, spec.end), 0.5);
-  node.shaft.visible = len > 1e-6;
-  if (len > 1e-6) {
+  node.shaft.visible = spec.showShaft !== false && len > 1e-6;
+  if (node.shaft.visible) {
     const dir = new THREE.Vector3(delta[0] / len, delta[1] / len, delta[2] / len);
     node.shaft.position.set(mid[0], mid[1], mid[2]);
     node.shaft.quaternion.setFromUnitVectors(Y_AXIS, dir);

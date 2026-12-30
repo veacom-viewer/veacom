@@ -61,4 +61,10 @@ export function buildDiaphysisField(
   zMax?: number,
   padMm?: number,
 ): { field: Float32Array; shape: [number, number, number]; affine: number[][] };
+export const RPM_ORACLE: string;
+export const RPM_ORIGINAL: string;
+export const RPM_SURFACE: string;
+export const RPM_LATENCY: string;
+export const RPM_WORKLOAD: string;
+export const RPM_PARITY: string;
 export function runSurgical3dBenchmarks(options?: { preset?: PresetName; jsBaselineMultiplier?: number }): Promise<BenchmarkReport>;
