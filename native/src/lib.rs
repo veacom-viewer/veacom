@@ -19,6 +19,7 @@ mod archive_owner_windows;
 #[path = "archive_temp_memory.rs"]
 pub mod archive_temp;
 pub mod catalog;
+pub mod charset;
 pub mod cine;
 pub mod clock;
 // Not validated for clinical use: only the research `cochlea` operation reaches it.

@@ -97,6 +97,10 @@ export interface Series {
    * study, and a PET reconstruction's ID made with it. The PET measurements those builds kept are found by them. */
   studyScopedPatientKey?: string;
   studyScopedPetId?: string;
+  /** Where earlier builds misread Turkish letters of the patient: the key they made. `id` is still made with it,
+   * measurements are kept under it and studies are told apart by it (`studyKey`), so that what those builds kept
+   * stays in its place. */
+  keptPatientKey?: string;
   catalogRevision?: number;
   sourceRevision?: number;
   id: string; uid: string; studyUid: string; patientId: string; patientName: string;

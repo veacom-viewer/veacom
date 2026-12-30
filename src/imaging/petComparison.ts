@@ -1,7 +1,8 @@
 // Serial FDG PET QC. EANM v3 supplements 3 and 4 govern uptake time.
 // UPICT Oncology v2 §4.2.2 defines a significant fasting glucose change as >50% from baseline.
-import type { PetAcquisition } from '../model';
-import type { PetSeriesRecord } from '../domain/petStudies';
+import type { PetAcquisition, Series } from '../model';
+import { comparableText } from '../domain/patient';
+import type { KeptPrior, PetSeriesRecord } from '../domain/petStudies';
 import { t } from '../i18n';
 import { dicomDate, general } from '../ui/overlayCorners';
 import { glucoseText, studyGlucose, type StudyGlucose } from './glucose';
@@ -36,6 +37,13 @@ export function keptCompared(record: PetSeriesRecord, typed?: number): Compared 
     reconstruction: text(kept.reconstruction), glucose: studyGlucose({ glucose: kept.glucose }, typed) };
 }
 
+/** The prior a PET is compared with: the open one, with the glucose the reader typed for it, or else the kept one. What
+ * is kept of a closed copy of the open one goes first: its lesions are the ones listed. */
+export function priorCompared(open: Series | null, kept: KeptPrior | null, typed?: number): PetPrior | null {
+  if (open && !kept?.copy) return { date: open.studyDate, kept: false, acquisition: compared(open.petAcquisition, typed ?? kept?.glucose) };
+  return kept && { date: kept.date, kept: true, acquisition: keptCompared(kept.series, kept.glucose) };
+}
+
 export type ComparisonFlag = 'priorUptake' | 'priorScanner' | 'priorReconstruction' | 'priorGlucoseHigh' | 'priorGlucoseLow' | 'glucoseChange';
 
 /** Shared by both panels. A change in the readings or uptake tolerance shows the caution again. */
@@ -43,7 +51,10 @@ export const comparisonKey = (seriesId: string, prior: PetPrior, current: Compar
   JSON.stringify(['pet-comparison', seriesId, prior.date, prior.acquisition, current, limited]);
 
 /** Two recorded names alike but for case and spacing. */
-const alike = (a: string, b: string) => a.replace(/\s+/g, ' ').toUpperCase() === b.replace(/\s+/g, ' ').toUpperCase();
+function alike(a: string, b: string): boolean {
+  const plain = (text: string) => comparableText(text).replace(/\s+/g, ' ').toUpperCase();
+  return plain(a) === plain(b);
+}
 
 /** The limited-view tolerance applies to the follow-up, regardless of the prior's coverage. */
 export function comparisonFlags(current: Compared, prior: Compared, limited = false): ComparisonFlag[] {

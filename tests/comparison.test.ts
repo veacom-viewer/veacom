@@ -53,6 +53,9 @@ describe('the counterpart of a series in another study', () => {
     assert.ok(counterpart(unknown, earlier(unknown)));
     assert.equal(counterpart(unknown, earlier({ ...unknown, description: 'Site code 8' })), null);
     assert.equal(counterpart(unknown, earlier(t2)), null);
+    // One of the two studies names a set its text is not in, so its Turkish letters are read another way.
+    const turkish = { ...unknown, description: 'Göğüs ışın' };
+    assert.ok(counterpart(turkish, earlier({ ...turkish, description: 'GÖÐÜS_IÞIN' })));
   });
   it('for CT prefers the same contrast state, then the same name, the same stored look and the nearer thickness', () => {
     const soft = series({ id: 'soft', description: 'Abdomen 5.0 B31f', sliceThickness: 5 });
@@ -136,6 +139,14 @@ describe('the comparison screen', () => {
     const found = plan(t2, [...now, earlier(t1, '19991201'), earlier(t2, '19980301'), earlier(t2, '19970101')])!;
     assert.equal(found.arrangement.id, 'compare-prior');
     assert.equal(found.roles.prior.id, 't2@19980301');
+  });
+  it('takes, of two copies of the earlier study, the one whose file names the patient as the series\' own does', () => {
+    const misread = { keptPatientKey: 'misread' }, unicode = earlier(t2), latin5 = { ...unicode, ...misread, id: 'latin5' };
+    for (const copies of [[unicode, latin5], [latin5, unicode]]) {
+      assert.equal(plan(t2, [...now, ...copies])!.roles.prior.id, unicode.id);
+      assert.equal(plan({ ...t2, ...misread }, [...copies, { ...t2, ...misread }])!.roles.prior.id, latin5.id);
+    }
+    assert.equal(plan(t2, [...now, latin5])!.roles.prior.id, latin5.id, 'the only copy');
   });
   it('passes over a nearer study of another part of the body', () => {
     const brain = { ...t2, bodyPartExamined: 'BRAIN' };
@@ -222,6 +233,15 @@ describe('whether two series are of one patient', () => {
     assert.equal(patientMatch(one, { ...earlier(one), patientId: 'Q', patientKey: 'key-two' }), 'different');
     assert.equal(patientMatch(one, { ...earlier(one), patientName: 'Other', patientKey: 'key-two' }), 'different');
     assert.equal(patientMatch({ ...one, patientBirthDate: '19700101' }, { ...earlier(one), patientBirthDate: '19800101', patientKey: 'key-two' }), 'different');
+  });
+  it('takes both readings of a Turkish letter for the same one, as one of the two can name a set its text is not in', () => {
+    const turkish = { ...one, patientId: 'Ş1', patientName: 'ŞAĞDIÇ^İnci Işık Tuğ' }, misread = { ...earlier(one), patientId: 'Þ1', patientName: 'ÞAÐDIÇ^Ýnci Iþýk Tuð' };
+    assert.equal(patientMatch(turkish, misread), 'same');
+    // Keys that hold for one study alone tell nothing, and neither does the letter.
+    assert.equal(patientMatch(turkish, { ...misread, patientKey: 'key-two' }), 'unknown');
+    assert.equal(patientMatch(turkish, { ...misread, patientName: 'ÐAÐDIÇ^Ýnci Iþýk Tuð', patientKey: 'key-two' }), 'different');
+    // Without keys, the ID and the name in one study tell.
+    assert.equal(patientMatch({ ...turkish, patientKey: undefined }, { ...misread, studyUid: turkish.studyUid, patientKey: undefined }), 'same');
   });
   it('is unknown, never different, where the field that would tell is missing in one of them', () => {
     // The same name, but only one of the two records an ID: nothing says they are two patients.

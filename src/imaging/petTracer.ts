@@ -1,4 +1,5 @@
 import type { PetAcquisition } from '../model';
+import { comparableText } from '../domain/patient';
 
 /** FDG as identified by the radiopharmaceutical, never by the isotope or series description alone. */
 export function petTracer(pet?: PetAcquisition): 'fdg' | 'other' | 'unknown' | 'multiple' {
@@ -19,4 +20,11 @@ export function comparisonTracer(pet?: PetAcquisition): string | undefined {
   if (tracer !== 'other' || !pet) return undefined;
   if (pet.tracerCodeScheme && pet.tracerCode) return JSON.stringify([pet.tracerCodeScheme, pet.tracerCode]);
   return (pet.tracer || pet.tracerCodeMeaning)?.trim().toUpperCase() || undefined;
+}
+
+/** Whether two studies name one tracer (`comparisonTracer`), whichever way its Turkish letters were read. In capitals
+ * a misread ı is the same letter as a misread İ, so İ counts as I. */
+export function sameTracer(a: string | undefined, b: string | undefined): boolean {
+  const plain = (name: string) => comparableText(name).replaceAll('İ', 'I');
+  return a !== undefined && b !== undefined && plain(a) === plain(b);
 }

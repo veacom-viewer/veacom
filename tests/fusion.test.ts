@@ -38,6 +38,12 @@ describe('MR over MR', () => {
     assert.equal(mrPartner(pre, [t2], () => true)?.id, 't2');
     assert.equal(mrPartner(pre, [post], () => false), null);
     assert.equal(mrPartner(pre, [other, ct], () => true), null);
+    // Of a study open in two copies, in two character sets, the one of its own copy.
+    const [mine, second] = ['mine', 'second'].map(id => mr(id, 'T1 aks C+', { patientKey: 'as-read', ...(id === 'mine' ? { keptPatientKey: 'misread' } : {}) }));
+    const first = { ...mine, id: 'first', description: 'T1 aks' };
+    assert.equal(mrPartner(first, [second, mine], () => true)?.id, 'mine');
+    assert.equal(mrPartner(first, [second], () => true), null);
+    assert.equal(mrPartner({ ...pre, studyUid: '' }, [{ ...post, studyUid: '' }], () => true)?.id, 'post', 'files without a study number');
   });
   it('puts an MR overlay\'s own window top at the top of the default scale', () => {
     const before = mr('pre', 'T1 aks', { windowCenter: 2237, windowWidth: 4474 });

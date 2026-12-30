@@ -243,6 +243,8 @@ fn write_media(
             std::io::copy(&mut handle, &mut output)?;
         }
         if opts.dicomdir {
+            // The index is in Unicode. The image is written by now, in the set its file names.
+            crate::charset::correct(&mut obj);
             let record =
                 InstanceRecord::from_object(&obj, format!("DICOM\\{name}"), &mut warnings)?;
             ensure!(
@@ -773,7 +775,8 @@ pub fn document_record_type(class: &str) -> Option<&'static str> {
     }
 }
 
-/// Encode only the leaf record keys. Sequence items keep their DICOM value types.
+/// Encode only the leaf record keys, in the record's own set (Unicode): their items name none, and so have that one
+/// (PS3.5 7.5.3). Sequence items keep their DICOM value types.
 fn directory_keys(obj: &DefaultDicomObject, kind: &str, number: String) -> Result<Vec<u8>> {
     use dicom_core::value::DataSetSequence;
     use dicom_dictionary_std::tags::*;
@@ -854,12 +857,30 @@ fn directory_keys(obj: &DefaultDicomObject, kind: &str, number: String) -> Resul
             keys.put(DataElement::new(VERIFICATION_DATE_TIME, VR::DT, date));
         }
     }
+    remove_character_sets(&mut keys);
     let mut bytes = Vec::new();
     let ts = TransferSyntaxRegistry
         .get(dicom_dictionary_std::uids::EXPLICIT_VR_LITTLE_ENDIAN)
         .unwrap();
     keys.write_dataset_with_ts_cs(&mut bytes, ts, SpecificCharacterSet::ISO_IR_192)?;
     Ok(bytes)
+}
+
+/// The writer would change to a set an item names, and stay in it after the item.
+fn remove_character_sets(obj: &mut InMemDicomObject) {
+    obj.remove_element(dicom_dictionary_std::tags::SPECIFIC_CHARACTER_SET);
+    let sequences: Vec<_> = obj
+        .iter()
+        .filter(|element| element.items().is_some())
+        .map(|element| element.tag())
+        .collect();
+    for tag in sequences {
+        obj.update_value(tag, |value| {
+            for item in value.items_mut().into_iter().flatten() {
+                remove_character_sets(item);
+            }
+        });
+    }
 }
 
 struct InstanceRecord {
@@ -993,7 +1014,9 @@ fn build_dicomdir(instances: &[InstanceRecord]) -> Result<Vec<u8>> {
     let mut studies = HashMap::new();
     let mut series = HashMap::new();
     for item in instances {
-        let patient_key = (item.patient_id.clone(), item.patient_name.clone());
+        // One study's files can hold the same name in ISO_IR 148 and, misread, in a set they wrongly name.
+        let patient_key = [&item.patient_id, &item.patient_name]
+            .map(|text| crate::charset::turkish(text.clone()));
         let patient = *patients.entry(patient_key).or_insert_with(|| {
             let id = nodes.len();
             roots.push(id);
@@ -1006,6 +1029,14 @@ fn build_dicomdir(instances: &[InstanceRecord]) -> Result<Vec<u8>> {
             ));
             id
         });
+        // The two texts can differ in how the six letters were read. The record has the Turkish ones if a file does.
+        for (field, text) in
+            (nodes[patient].fields.iter_mut()).zip([&item.patient_name, &item.patient_id])
+        {
+            if crate::charset::turkish(field.2.clone()) == *text {
+                field.2.clone_from(text);
+            }
+        }
         let (study, owner) = *studies.entry(item.study_uid.clone()).or_insert_with(|| {
             let id = nodes.len();
             nodes[patient].children.push(id);
@@ -1859,6 +1890,217 @@ mod tests {
             .find(|item| value(item, Tag(0x0004, 0x1430)) == "IMAGE")
             .unwrap();
         assert_eq!(value(image, Tag(0x0004, 0x1512)), "1.2.840.10008.1.2.1");
+    }
+
+    #[test]
+    fn a_study_in_the_turkish_character_set_keeps_its_bytes_and_is_indexed_in_unicode() {
+        let dir = crate::test_dir::tempdir().unwrap();
+        // One patient: a study in ISO_IR 148 (as the library reads and writes it: the Latin-1 letters at the same
+        // codes), with an image that names Latin-1 for the same bytes, and a study in Unicode.
+        let source = dir.path().join("source");
+        fs::create_dir(&source).unwrap();
+        let mut files = Vec::new();
+        for (sop, study, set, name, description) in [
+            (
+                "2.25.101",
+                "2.25.10",
+                "ISO_IR 148",
+                "SENTETÝK^ÞAÐDIÇ Iþýk Dað",
+                "Göðüs",
+            ),
+            (
+                "2.25.102",
+                "2.25.10",
+                "ISO_IR 100",
+                "SENTETÝK^ÞAÐDIÇ Iþýk Dað",
+                "Göðüs",
+            ),
+            (
+                "2.25.103",
+                "2.25.20",
+                "ISO_IR 192",
+                "SENTETİK^ŞAĞDIÇ Işık Dağ",
+                "Göğüs",
+            ),
+        ] {
+            let path = source.join(sop);
+            fixture(&path, sop);
+            let mut obj = open_file(&path).unwrap();
+            obj.put_str(Tag(0x0008, 0x0005), VR::CS, set);
+            obj.put_str(Tag(0x0010, 0x0010), VR::PN, name);
+            obj.put_str(Tag(0x0010, 0x0030), VR::DA, "19800101");
+            obj.put_str(Tag(0x0008, 0x1030), VR::LO, description);
+            obj.put_str(Tag(0x0020, 0x000D), VR::UI, study);
+            obj.put_str(Tag(0x0020, 0x000E), VR::UI, format!("{study}.1"));
+            obj.write_to_file(&path).unwrap();
+            files.push(path);
+        }
+        for anonymize in [false, true] {
+            let result = export_series(
+                &files,
+                &ExportOptions {
+                    operation: None,
+                    cancelled: None,
+                    directory: dir.path().join("out").to_string_lossy().into_owned(),
+                    anonymize,
+                    dicomdir: true,
+                    decompress: false,
+                    root: false,
+                    full: false,
+                    zip: false,
+                    smallest: false,
+                },
+            )
+            .unwrap();
+            let out = Path::new(&result.directory);
+            // The image keeps its character set and its text, byte for byte.
+            let bytes = fs::read(out.join("DICOM/IM000001")).unwrap();
+            assert!(bytes.windows(5).any(|text| text == b"G\xf6\xf0\xfcs"));
+            let copies =
+                [1, 2, 3].map(|n| open_file(out.join(format!("DICOM/IM00000{n}"))).unwrap());
+            assert_eq!(value(&copies[0], Tag(0x0008, 0x0005)), "ISO_IR 148");
+            // All are the same patient's, under one pseudonym when the names are removed.
+            let [first, second, third] = copies.map(|copy| value(&copy, Tag(0x0010, 0x0020)));
+            assert!(first == second && second == third);
+            assert_eq!(first == "PATIENT42", !anonymize);
+            // The DICOMDIR is in Unicode.
+            let directory = open_file(out.join("DICOMDIR")).unwrap();
+            let records = directory.element(Tag(0x0004, 0x1220)).unwrap();
+            let shown = |kind: &str, tag: Tag| -> Vec<String> {
+                let records = records.items().unwrap().iter();
+                records
+                    .filter(|record| value(record, Tag(0x0004, 0x1430)) == kind)
+                    .map(|record| value(record, tag))
+                    .collect()
+            };
+            let name = if anonymize {
+                "ANON"
+            } else {
+                "SENTETİK^ŞAĞDIÇ Işık Dağ"
+            };
+            assert_eq!(shown("PATIENT", Tag(0x0010, 0x0010)), [name]);
+            assert_eq!(shown("STUDY", Tag(0x0008, 0x1030)), ["Göğüs", "Göğüs"]);
+        }
+    }
+
+    #[test]
+    fn a_dicomdirs_patient_has_the_turkish_letters_whichever_file_comes_first() {
+        let dir = crate::test_dir::tempdir().unwrap();
+        let source = dir.path().join("source");
+        fs::create_dir(&source).unwrap();
+        // The first study names Latin-1 for Turkish bytes. The second is in Unicode.
+        let files = [
+            ("2.25.101", "2.25.10", "ISO_IR 100", "ÞAÐDIÇ^AYÞE", "Þ1"),
+            ("2.25.102", "2.25.20", "ISO_IR 192", "ŞAĞDIÇ^AYŞE", "Ş1"),
+        ]
+        .map(|(sop, study, set, name, id)| {
+            let path = source.join(sop);
+            fixture(&path, sop);
+            let mut obj = open_file(&path).unwrap();
+            obj.put_str(Tag(0x0008, 0x0005), VR::CS, set);
+            obj.put_str(Tag(0x0010, 0x0010), VR::PN, name);
+            obj.put_str(Tag(0x0010, 0x0020), VR::LO, id);
+            obj.put_str(Tag(0x0020, 0x000D), VR::UI, study);
+            obj.put_str(Tag(0x0020, 0x000E), VR::UI, format!("{study}.1"));
+            obj.write_to_file(&path).unwrap();
+            path
+        });
+        let [misread, unicode] = files;
+        let patients = |files: &[PathBuf]| -> Vec<[String; 2]> {
+            let result = export_series(files, &dicomdir_options(dir.path())).unwrap();
+            let directory = open_file(Path::new(&result.directory).join("DICOMDIR")).unwrap();
+            let records = directory.element(Tag(0x0004, 0x1220)).unwrap();
+            (records.items().unwrap().iter())
+                .filter(|record| value(record, Tag(0x0004, 0x1430)) == "PATIENT")
+                .map(|record| [0x0010, 0x0020].map(|tag| value(record, Tag(0x0010, tag))))
+                .collect()
+        };
+        let turkish = [["ŞAĞDIÇ^AYŞE", "Ş1"].map(String::from)];
+        assert_eq!(patients(&[misread.clone(), unicode.clone()]), turkish);
+        assert_eq!(patients(&[unicode, misread.clone()]), turkish);
+        // These letters are Icelandic in Latin-1: they stay where no file has the others.
+        assert_eq!(patients(&[misread]), [["ÞAÐDIÇ^AYÞE", "Þ1"]]);
+    }
+
+    #[test]
+    fn a_dicomdirs_items_are_in_the_set_of_their_record() {
+        use dicom_core::{Length, value::DataSetSequence};
+        const CHARACTER_SET: Tag = Tag(0x0008, 0x0005);
+        const MEANING: Tag = Tag(0x0008, 0x0104);
+        const CONCEPT: Tag = Tag(0x0040, 0xA043);
+        const CONTENT: Tag = Tag(0x0040, 0xA730);
+        let dir = crate::test_dir::tempdir().unwrap();
+        let sequence = |tag, item| {
+            DataElement::new(
+                tag,
+                VR::SQ,
+                DataSetSequence::new(vec![item], Length::UNDEFINED),
+            )
+        };
+        let concept = |set: Option<&str>, meaning: &str| {
+            let mut item = InMemDicomObject::new_empty();
+            if let Some(set) = set {
+                item.put_str(CHARACTER_SET, VR::CS, set);
+            }
+            item.put_str(MEANING, VR::LO, meaning);
+            item
+        };
+        // A report in ISO_IR 148, written with the Latin-1 letters at the same codes. Its title names Latin-1, and the
+        // text after it is in the report's set or, two items down, in one named again.
+        let mut modifier = concept(None, "Göðüs");
+        modifier.put_str(Tag(0x0040, 0xA010), VR::CS, "HAS CONCEPT MOD");
+        modifier.put(sequence(CONCEPT, concept(Some("ISO_IR 148"), "Iþýk")));
+        let source = dir.path().join("source");
+        fs::create_dir(&source).unwrap();
+        let path = source.join("report");
+        fixture(&path, "2.25.101");
+        let mut obj = open_file(&path).unwrap();
+        for (tag, vr, text) in [
+            (CHARACTER_SET, VR::CS, "ISO_IR 148"),
+            (Tag(0x0008, 0x0016), VR::UI, "1.2.840.10008.5.1.4.1.1.88.11"),
+            (Tag(0x0008, 0x0023), VR::DA, "20240101"),
+            (Tag(0x0008, 0x0033), VR::TM, "120000"),
+            (Tag(0x0008, 0x0060), VR::CS, "SR"),
+            (Tag(0x0040, 0xA491), VR::CS, "COMPLETE"),
+            (Tag(0x0040, 0xA493), VR::CS, "UNVERIFIED"),
+        ] {
+            obj.put_str(tag, vr, text);
+        }
+        obj.put(sequence(CONCEPT, concept(Some("ISO_IR 100"), "Þórður")));
+        obj.put(sequence(CONTENT, modifier));
+        obj.write_to_file(&path).unwrap();
+        let result = export_series(&[path], &dicomdir_options(dir.path())).unwrap();
+        let directory = open_file(Path::new(&result.directory).join("DICOMDIR")).unwrap();
+        let records = directory.element(Tag(0x0004, 0x1220)).unwrap();
+        let record = (records.items().unwrap().iter())
+            .find(|record| value(record, Tag(0x0004, 0x1430)) == "SR DOCUMENT")
+            .unwrap();
+        let item = |obj: &InMemDicomObject, tag| obj.get(tag).unwrap().items().unwrap()[0].clone();
+        let (title, modifier) = (item(record, CONCEPT), item(record, CONTENT));
+        let nested = item(&modifier, CONCEPT);
+        assert_eq!(value(record, CHARACTER_SET), "ISO_IR 192");
+        assert_eq!(
+            [&title, &modifier, &nested].map(|item| value(item, MEANING)),
+            ["Þórður", "Göğüs", "Işık"]
+        );
+        for item in [&title, &modifier, &nested] {
+            assert!(item.get(CHARACTER_SET).is_none());
+        }
+    }
+
+    fn dicomdir_options(directory: &Path) -> ExportOptions {
+        ExportOptions {
+            operation: None,
+            cancelled: None,
+            directory: directory.join("out").to_string_lossy().into_owned(),
+            anonymize: false,
+            dicomdir: true,
+            decompress: false,
+            root: false,
+            full: false,
+            zip: false,
+            smallest: false,
+        }
     }
 
     #[test]

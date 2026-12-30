@@ -21,7 +21,7 @@ export function priorLesions(prior: Series | null, annotations: Readonly<Record<
     const lesions = (annotations[prior.id] ?? []).filter(item => isLesion(item) && item.label)
       .map(item => ({ id: item.id, name: item.label!, threshold: item.threshold,
         values: quantity ? lesionValues(item, volume, quantity) ?? undefined : undefined }));
-    const glucose = petTracer(volume.series.petAcquisition) === 'fdg' ? studyGlucose(volume.series.petAcquisition, volume.series.typedGlucose) : null;
+    const glucose = petTracer(volume.series.petAcquisition) === 'fdg' ? studyGlucose(volume.series.petAcquisition, volume.series.typedGlucose ?? kept?.glucose) : null;
     if (lesions.length) return { date: prior.studyDate, kept: false, lesions, glucose };
   }
   if (!kept) return null;
