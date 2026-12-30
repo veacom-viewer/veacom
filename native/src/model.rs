@@ -381,6 +381,10 @@ pub struct Series {
     /// A PET reconstruction's ID as those builds made it, with that key.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub study_scoped_pet_id: Option<String>,
+    /// Where earlier builds misread Turkish letters of the patient (`crate::patient::PatientKeys`): the key they made.
+    /// `id` is still made with it, and measurements are kept under it: what those builds kept stays in its place.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept_patient_key: Option<String>,
     pub patient_id: String,
     pub patient_name: String,
     pub study_date: String,
@@ -983,6 +987,7 @@ impl Series {
                 self.study_scoped_patient_key.as_deref(),
             ),
             ("studyScopedPetId", self.study_scoped_pet_id.as_deref()),
+            ("keptPatientKey", self.kept_patient_key.as_deref()),
             ("voiFunction", self.voi_function),
         ] {
             if let Some(text) = opt {
@@ -1301,6 +1306,7 @@ mod tests {
             legacy_grid_ids: vec!["legacy-1".into(), "legacy-2".into()],
             study_scoped_patient_key: Some("scoped-patient-key".into()),
             study_scoped_pet_id: Some("scoped-pet-id".into()),
+            kept_patient_key: Some("kept-patient-key".into()),
             patient_id: "SYNTH-001".into(),
             patient_name: "DOE^JANE \"QUOTE\"\\ESCAPE".into(),
             study_date: "20250101".into(),

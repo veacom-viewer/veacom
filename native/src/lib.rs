@@ -19,6 +19,7 @@ mod archive_owner_windows;
 #[path = "archive_temp_memory.rs"]
 pub mod archive_temp;
 pub mod catalog;
+pub mod charset;
 pub mod cine;
 pub mod clock;
 // Not validated for clinical use: only the research `cochlea` operation reaches it.
@@ -48,9 +49,16 @@ pub mod presenter;
 pub mod progress;
 pub mod projection;
 pub mod random;
+// RAR, through the system's archive reader confined from its start: Windows only (system_archive.rs).
+#[cfg(windows)]
+pub mod archive_reader_windows;
+#[cfg(windows)]
+mod rar_headers;
 pub mod rle_guard;
 pub mod sampling;
 pub mod source_file;
+#[cfg(windows)]
+mod system_archive;
 pub mod tags;
 /// Private temporary folders, for the engine's tests and the desktop transport's.
 #[doc(hidden)]

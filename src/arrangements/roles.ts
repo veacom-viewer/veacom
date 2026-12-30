@@ -1,5 +1,5 @@
-import { studyKey } from '../domain/patient';
-import { comparisonTracer } from '../imaging/petTracer';
+import { ownCopies, studyKey } from '../domain/patient';
+import { comparisonTracer, sameTracer } from '../imaging/petTracer';
 // Roles: which series of a study fill an arrangement, said as data (src/arrangements/builtin.ts). A role is a filter and
 // a ranking over a few shared primitives, never code of its own.
 import type { Series } from '../model';
@@ -68,16 +68,17 @@ function otherStudy(anchor: Series, item: Series, later = false): boolean {
     || (later ? item.studyDate <= anchor.studyDate : item.studyDate >= anchor.studyDate)) return false;
   if (anchor.modality !== 'PT' || item.modality !== 'PT') return true;
   const tracer = comparisonTracer(anchor.petAcquisition);
-  return !!anchor.patientId.trim() && !!item.patientId.trim() && !!tracer && tracer === comparisonTracer(item.petAcquisition);
+  return !!anchor.patientId.trim() && !!item.patientId.trim() && sameTracer(tracer, comparisonTracer(item.petAcquisition));
 }
 
 /** The frame of a series taken in `view` (a gamma camera's ANT or POST), or -1. */
 export const frameInView = (series: Series, view: string) => series.frameMetadata?.findIndex(frame => frame.nm?.view === view) ?? -1;
 
-/** Whether a series is of the kind a role asks for (modality, sequence, volume, image type, views), whatever its anchor. */
-export function ofKind(spec: RoleSpec, item: Series): boolean {
+/** Whether a series is of the kind a role asks for (modality, sequence, volume, image type, views), whatever its anchor.
+ * `session`: every loaded series, by which an MR series' sequence is told (`sequenceGuess`). */
+export function ofKind(spec: RoleSpec, item: Series, session: readonly Series[] = [item]): boolean {
   const modalities = typeof spec.modality === 'string' ? [spec.modality] : spec.modality;
-  return !item.segmentation && (!modalities || modalities.includes(item.modality)) && (!spec.sequence || sequenceGuess(item)?.role === spec.sequence)
+  return !item.segmentation && (!modalities || modalities.includes(item.modality)) && (!spec.sequence || sequenceGuess(item, undefined, session)?.role === spec.sequence)
     && (!spec.volume || item.canReconstruct)
     && (!spec.imageType || (item.imageType ?? '').split('\\').some(value => value.trim() === spec.imageType))
     && (!spec.views || spec.views.every(view => frameInView(item, view) >= 0));
@@ -87,16 +88,17 @@ export function ofKind(spec: RoleSpec, item: Series): boolean {
  * narrow the candidates further. */
 export function findRole(spec: RoleSpec, candidates: readonly Series[], anchor: Series | null, fits?: (item: Series) => boolean): Series | null {
   const elsewhere = spec.study === 'prior' || spec.study === 'later';
-  const found = candidates.filter(item => ofKind(spec, item) && (!anchor || item.id !== anchor.id)
+  const found = candidates.filter(item => ofKind(spec, item, candidates) && (!anchor || item.id !== anchor.id)
     && (!anchor || (elsewhere ? otherStudy(anchor, item, spec.study === 'later') : studyKey(item) === studyKey(anchor)))
     && (!anchor || spec.frame !== 'same' || shareFrame(anchor, item)) && (!anchor || !spec.alike || counterpart(anchor, item, candidates) !== null)
     && (!fits || fits(item)));
   if (!found.length) return null;
+  const own = anchor ? ownCopies(found, anchor) : found;
   const ranks = spec.prefer ?? [];
   // Of other studies, the nearest in time first: the latest earlier one, or the earliest later one.
   const score = (item: Series) => [...(elsewhere ? [spec.study === 'later' ? -Number(item.studyDate) : Number(item.studyDate)] : []),
     ...(anchor && spec.alike ? counterpart(anchor, item, candidates) ?? [] : []), ...ranks.map(rank => RANK[rank](item, anchor))];
-  return found.reduce((best, item) => {
+  return own.reduce((best, item) => {
     const a = score(item), b = score(best);
     for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] > b[i] ? item : best;
     return best;

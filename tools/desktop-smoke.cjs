@@ -481,6 +481,37 @@ async function main() {
       await page.getByTestId('tool-inspector').click();
       check('Usage timings consent: asked once, saved, and switched off in settings');
     }
+
+    // 3D shows the active pane's volume while the toolbar and the series list wait. Closing the only pane beside it
+    // closes 3D too: the toolbar answers again and the series opens back into the pane from the list. A pane closed in
+    // MPR brings back the pane MPR came from instead, so the step leaves MPR first.
+    if (await page.locator('canvas[data-renderer]').count() > 1) {
+      await toggleMpr(page);
+      await page.waitForFunction(() => document.querySelectorAll('canvas[data-renderer]').length === 1);
+    }
+    const seriesBeside3d = (await page.evaluate(() => window.__VEACOM_TEST__.state())).activeSeriesId;
+    // An empty pane beside 3D closes at its button and leaves 3D open: pressing the button makes that pane active first.
+    await page.getByTestId('tool-layout').click();
+    await page.locator('[data-layout="1x2"]').click();
+    const loadedPane = page.locator(`[data-testid="viewport-cell"][data-series-id="${seriesBeside3d}"]`);
+    const emptyPane = page.locator('[data-testid="viewport-cell"][data-series-id=""]');
+    await emptyPane.waitFor();
+    await loadedPane.locator('.viewport-header').click();
+    await page.getByTestId('tool-3d').click();
+    await page.getByTestId('volume-view').waitFor();
+    await emptyPane.getByTestId('viewport-close').click();
+    await emptyPane.waitFor({ state: 'detached' });
+    await page.getByTestId('volume-view').waitFor();
+    check('Closing an empty pane beside 3D leaves 3D open');
+    await page.getByTestId('viewport-close').click();
+    await page.getByTestId('volume-view').waitFor({ state: 'detached' });
+    assert.equal(await page.locator('.workspace.beside-3d, .toolbar-region[inert], .series-browser-slot[inert]').count(), 0, 'Nothing waits for a 3D view that has closed.');
+    await page.getByTestId('tool-open').click();
+    await page.locator('[data-testid="tool-open"][aria-expanded="true"]').waitFor({ timeout: 5000 });
+    await page.keyboard.press('Escape');
+    await page.getByTestId(`series-${seriesBeside3d}`).click();
+    await page.waitForFunction(id => { const state = window.__VEACOM_TEST__.state(); return state.activeSeriesId === id && state.fullVolumeLoaded; }, seriesBeside3d);
+    check('Closing the pane beside 3D closes 3D; the toolbar and the series list answer again');
     budget.assert();
     check('Click budgets', budget.results);
     const gpu = await desktop.evaluate(async ({ app }) => ({ features: app.getGPUFeatureStatus(), info: await app.getGPUInfo('basic'), metrics: app.getAppMetrics() }));

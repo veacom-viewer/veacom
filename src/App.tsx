@@ -1,4 +1,4 @@
-import { studyKey } from './domain/patient';
+import { ownCopies, sameCopy, studyKey } from './domain/patient';
 import { lazy, Suspense, useEffect, useEffectEvent, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import {
@@ -53,7 +53,7 @@ import { usePetRecords, usePetStudies } from './imaging/usePetStudies';
 import { useMeasurementRecovery } from './imaging/useMeasurementRecovery';
 import { calibrationEditId, type CalibrationEdit } from './domain/measurementRecovery';
 import { WarningBox } from './components/WarningBox';
-import { compared, comparisonFlags, comparisonKey, comparisonText, keptCompared, type PetPrior } from './imaging/petComparison';
+import { compared, comparisonFlags, comparisonKey, comparisonText, priorCompared } from './imaging/petComparison';
 import { nameLesions } from './imaging/lesions';
 import { LesionTable } from './components/LesionTable';
 import { PetReportCopy } from './components/PetReportCopy';
@@ -679,6 +679,13 @@ export default function App() {
     if (show3d) setShow3d(false);
     if (showFusion) setShowFusion(false);
   }
+  // 3D shows the active pane's volume while the toolbar and the series list wait. Once no pane has a volume 3D can draw,
+  // it has nothing to show and no Close button, so it closes. It stays open while only the active pane has none: pressing
+  // an empty pane's Close button makes that pane active first, and another pane still has its volume.
+  if (show3d && !slots.some(slot => {
+    const volume = volumeForSlot(slot);
+    return volume && volume.sourceFrameIndex === undefined && !volume.series.sourceFramesOnly;
+  })) setShow3d(false);
   const cineCount = activeVolume ? Math.max(1, sliceCount(activeVolume.series, activeSlot.view)) : 1;
   const fileTiming = activeVolume && usesSourceFrames(activeVolume.series, activeSlot.view) ? activeVolume.series.cine : undefined;
   if (playing && fileTiming?.slices.length === 1) setPlaying(false);
@@ -774,9 +781,7 @@ export default function App() {
   const acquisitionPet = panelPet(activeSeries, fusionPet);
   const priorPet = acquisitionPet ? findRole({ modality: 'PT', study: 'prior', prefer: ['corrected', 'slices'] }, series, acquisitionPet) : null;
   const keptPet = acquisitionPet ? petStudies.keptPrior(acquisitionPet, priorPet) : null;
-  const petPrior: PetPrior | null = priorPet
-    ? { date: priorPet.studyDate, kept: false, acquisition: compared(priorPet.petAcquisition, petRecords.typedGlucose(priorPet)) }
-    : keptPet ? { date: keptPet.date, kept: true, acquisition: keptCompared(keptPet.series, keptPet.glucose) } : null;
+  const petPrior = priorCompared(priorPet, keptPet, priorPet ? petRecords.typedGlucose(priorPet) : undefined);
   const typedGlucose = acquisitionPet ? petRecords.typedGlucose(acquisitionPet) : undefined;
   const currentPet = compared(acquisitionPet?.petAcquisition, typedGlucose);
   const limitedView = !!acquisitionPet && petRecords.limitedView(acquisitionPet);
@@ -789,12 +794,13 @@ export default function App() {
   const mrActive = activeSeries?.modality === 'MR';
   const mrBeside = !activeSeries || activeSeries.modality !== 'MR' ? [] : slots.flatMap(slot => {
     const item = slot.id !== activeId && slot.seriesId ? seriesById.get(slot.seriesId) : undefined;
-    return item && item.modality === 'MR' && item.id !== activeSeries.id && item.studyUid === activeSeries.studyUid && !item.segmentation && shareFrame(activeSeries, item) ? [item] : [];
+    return item && item.modality === 'MR' && item.id !== activeSeries.id && sameCopy(item, activeSeries) && !item.segmentation && shareFrame(activeSeries, item) ? [item] : [];
   });
-  const mrFusable = activeSeries?.modality === 'MR' && series.some(item => item.modality === 'MR' && item.id !== activeSeries.id && item.studyUid === activeSeries.studyUid && !item.segmentation && shareFrame(activeSeries, item));
+  const mrFusable = activeSeries?.modality === 'MR' && series.some(item => item.modality === 'MR' && item.id !== activeSeries.id && sameCopy(item, activeSeries) && !item.segmentation && shareFrame(activeSeries, item));
   // The strip for an MR fusion: no PET series to choose, no blending or scanner look.
   // PETs and SPECTs the active series can be fused with: acquired with it, or the same patient's acquired apart (aligned first).
-  const overlayChoices = petSeries.filter(item => !activeSeries || item.id === fusionId || shareFrame(item, activeSeries) || (samePatient(item, activeSeries) && Boolean(frameOf(item) && frameOf(activeSeries))));
+  const fusable = activeSeries ? ownCopies(petSeries.filter(item => shareFrame(item, activeSeries) || (samePatient(item, activeSeries) && Boolean(frameOf(item) && frameOf(activeSeries)))), activeSeries) : petSeries;
+  const overlayChoices = petSeries.filter(item => item.id === fusionId || fusable.includes(item));
   const mrFusion = fusionPet ? fusionPet.modality === 'MR' : mrActive && !overlayChoices.length;
   const plainFusion = mrFusion || fusionPet?.modality === 'NM';
   const segmentationOverlays = shownSegmentations.flatMap(id => segmentationMasks.get(id) ?? []);
@@ -1983,7 +1989,7 @@ export default function App() {
     const slot = slotsRef.current.find(value => value.id === slotId);
     const all = seriesRef.current, shown = slot?.seriesId ? all.find(value => value.id === slot.seriesId) : undefined;
     const target = shown && segmentationApplies(item, shown) ? shown
-      : all.find(value => segmentationApplies(item, value));
+      : ownCopies(all.filter(value => segmentationApplies(item, value)), item).at(0);
     if (!target) say('segmentation.imagesNotOpen', 'info');
     else if (target !== shown) assignSeries(slotId, target);
     void loadMask(item).then(overlay => {
@@ -2075,7 +2081,7 @@ export default function App() {
     if (!partner || partner.id === other.seriesId) return;
     // Named as its card in the series list names it: by its own name, or its likely sequence where the name is a site code.
     setPaneToast({ slotId: other.id, seriesId: other.seriesId ?? '',
-      text: t(partner.studyDate < item.studyDate ? 'compare.offerPrior' : 'compare.offerLater', { series: shownGuess(partner, sequenceGuess(partner)) || seriesName(partner) }),
+      text: t(partner.studyDate < item.studyDate ? 'compare.offerPrior' : 'compare.offerLater', { series: shownGuess(partner, sequenceGuess(partner, t, seriesRef.current)) || seriesName(partner) }),
       onOpen: () => {
         setPaneToast(null);
         // The offer stood for a few seconds: the series may have been taken off the list since, and the panes changed.
@@ -2445,7 +2451,7 @@ export default function App() {
    * first. One aligned already, else the study nearest in time; attenuation-corrected and with more slices first. */
   const overlayApart = (base: Series): Series | null => {
     const days = (item: Series) => Math.abs(Date.parse(item.studyDate.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')) - Date.parse(base.studyDate.replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3')));
-    const found = seriesRef.current.filter(item => fusesAsOverlay(item) && !shareFrame(item, base) && samePatient(item, base) && frameOf(item) && frameOf(base));
+    const found = ownCopies(seriesRef.current.filter(item => fusesAsOverlay(item) && !shareFrame(item, base) && samePatient(item, base) && frameOf(item) && frameOf(base)), base);
     const rank = (item: Series) => [Number(Boolean(alignedTransform(alignmentsRef.current, base, item))), -(Number.isFinite(days(item)) ? days(item) : Infinity),
       Number(!/\bNAC\b|NO-?AC/i.test(item.description)), item.dimensions[2]];
     return found.reduce<Series | null>((best, item) => {
@@ -3542,7 +3548,7 @@ export default function App() {
           <div className="welcome-card">
             <span className="welcome-icon" aria-hidden="true"><FolderOpen size={26} strokeWidth={1.6} /></span>
             <h1>{t('welcome.title')}</h1>
-            <p>{t('welcome.hint')}</p>
+            <p>{t(bridgeCan('rarImport') ? 'welcome.hintRar' : 'welcome.hint')}</p>
             <div className="welcome-actions">
               <button type="button" className="primary-button" data-testid="welcome-open-folder" disabled={fileChoiceDisabled} onClick={() => void open('folder')}><FolderOpen size={16} /> {t('toolbar.openFolder')}<kbd className="button-kbd">{combo(mod, 'O')}</kbd></button>
               <button type="button" className="secondary-button" data-testid="welcome-open-files" disabled={fileChoiceDisabled} onClick={() => void open('files')}><Files size={16} /> {t('toolbar.openFiles')}</button>

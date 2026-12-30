@@ -29,10 +29,11 @@ fn read_tags(path: &Path) -> Result<Vec<TagEntry>> {
 
 pub fn read_source_tags(file: impl std::io::Read, path: &Path) -> Result<Vec<TagEntry>> {
     // Stops before integer, float, or double-float pixel data without decoding it.
-    let obj = OpenFileOptions::new()
+    let mut obj = OpenFileOptions::new()
         .read_until(Tag(0x7FE0, 0x0000))
         .from_reader(file)
         .with_context(|| format!("Cannot read DICOM metadata from {}", path.display()))?;
+    crate::charset::correct(&mut obj);
     let mut entries = Vec::new();
     for element in obj.meta().to_element_iter() {
         let display = if binary_vr(element.vr()) {
@@ -196,6 +197,48 @@ mod tests {
                 .any(|e| e.tag == "(0008,1115)[1]/(0008,1155)" && e.value == "2.25.456")
         );
         assert!(!entries.iter().any(|e| e.tag.contains("7FE0")));
+    }
+
+    #[test]
+    fn reads_the_turkish_character_set_in_a_file_and_in_its_items() {
+        let dir = crate::test_dir::tempdir().unwrap();
+        let path = dir.path().join("turkish.dcm");
+        let mut obj = InMemDicomObject::new_empty();
+        // ISO_IR 148 as the library reads it: the Latin-1 letters at the same codes.
+        obj.put_str(Tag(0x0008, 0x0005), VR::CS, "ISO_IR 148");
+        obj.put_str(Tag(0x0008, 0x0016), VR::UI, "1.2.840.10008.5.1.4.1.1.2");
+        obj.put_str(Tag(0x0008, 0x0018), VR::UI, "2.25.123");
+        obj.put_str(Tag(0x0010, 0x0010), VR::PN, "SENTETÝK^ÞAÐDIÇ Iþýk Dað");
+        // An item is in the file's set unless it names its own.
+        let mut inherits = InMemDicomObject::new_empty();
+        inherits.put_str(Tag(0x0040, 0x0007), VR::LO, "Karýn");
+        let mut own = InMemDicomObject::new_empty();
+        own.put_str(Tag(0x0008, 0x0005), VR::CS, "ISO_IR 100");
+        own.put_str(Tag(0x0040, 0x0007), VR::LO, "Þórður");
+        obj.put(DataElement::new(
+            Tag(0x0040, 0x0275),
+            VR::SQ,
+            DataSetSequence::new(vec![inherits, own], Length::UNDEFINED),
+        ));
+        obj.put_str(Tag(0x0040, 0x0254), VR::LO, "Göðüs");
+        obj.with_meta(FileMetaTableBuilder::new().transfer_syntax("1.2.840.10008.1.2.1"))
+            .unwrap()
+            .write_to_file(&path)
+            .unwrap();
+        let entries = read_tags(&path).unwrap();
+        let shown = |tag: &str| {
+            entries
+                .iter()
+                .find(|e| e.tag == tag)
+                .unwrap()
+                .value
+                .as_str()
+        };
+        assert_eq!(shown("(0010,0010)"), "SENTETİK^ŞAĞDIÇ Işık Dağ");
+        assert_eq!(shown("(0040,0275)[1]/(0040,0007)"), "Karın");
+        assert_eq!(shown("(0040,0275)[2]/(0040,0007)"), "Þórður");
+        assert_eq!(shown("(0040,0254)"), "Göğüs");
+        assert_eq!(shown("(0008,0005)"), "ISO_IR 148");
     }
 
     #[test]

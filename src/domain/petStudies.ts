@@ -7,6 +7,7 @@
 // study date is kept, to find a patient's prior study. Nothing here leaves the computer.
 import type { DeauvilleScore, PetAcquisition, ReferenceRole, Series, Vec3 } from '../model';
 import { plausibleGlucose } from '../imaging/glucose';
+import { sameTracer } from '../imaging/petTracer';
 
 export const PET_STUDIES_STORAGE = 'veacom:pet-studies:v1';
 /** At most this many studies are kept; the ones saved longest ago go first. */
@@ -45,10 +46,19 @@ export interface PetStudyRecord {
   savedAt: number; series: Record<string, PetSeriesRecord>;
   /** A digest of the patient's ID and name, and the study date (YYYYMMDD): how a later study finds this one. */
   patient?: string; date?: string;
+  /** Where builds that misread Turkish letters made `patient`, the patient's digest with the letters read right: studies
+   * whose text is in another character set have it. Those builds look for `patient` alone. */
+  joinedPatient?: string;
+  /** Likewise the digest that the study's copy in another character set is kept under. */
+  joinedStudy?: string;
   /** The blood glucose in mmol/l the reader typed for this study, for SULglu (src/imaging/glucose.ts). */
   glucose?: number;
 }
 export type PetStudyRecords = Record<string, PetStudyRecord>;
+/** What a study's record is found by. */
+type FoundBy = Pick<PetStudyRecord, 'patient' | 'joinedPatient' | 'joinedStudy' | 'date'>;
+/** The patient's digest as the letters are read now. */
+export const patientNow = (info: FoundBy) => info.joinedPatient ?? info.patient;
 
 const DIGEST = /^[0-9a-f]{64}$/, DATE = /^\d{8}$/, NAME = /^[^\u0000-\u001f]{1,24}$/, RECORDED = /^[^\u0000-\u001f]{1,64}$/;
 const isPoint = (value: unknown): value is Vec3 => Array.isArray(value) && value.length === 3 && value.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) < 1e6);
@@ -139,6 +149,8 @@ export function readPetStudies(raw: string | null): PetStudyRecords {
     if (!Object.keys(series).length && glucose === undefined) continue;
     records[study] = { savedAt: record.savedAt, series, ...(glucose !== undefined ? { glucose } : {}) };
     if (typeof record.patient === 'string' && DIGEST.test(record.patient)) records[study].patient = record.patient;
+    if (typeof record.joinedPatient === 'string' && DIGEST.test(record.joinedPatient)) records[study].joinedPatient = record.joinedPatient;
+    if (typeof record.joinedStudy === 'string' && DIGEST.test(record.joinedStudy)) records[study].joinedStudy = record.joinedStudy;
     if (typeof record.date === 'string' && DATE.test(record.date)) records[study].date = record.date;
   }
   return records;
@@ -147,7 +159,7 @@ export function readPetStudies(raw: string | null): PetStudyRecords {
 /** The records with one series' record replaced (or removed, when it holds nothing) and the study's patient and date
  * set, keeping at most `limit` studies. */
 export function withPetSeries(records: PetStudyRecords, study: string, series: string, record: PetSeriesRecord | null, now: number,
-  info: { patient?: string; date?: string } = {}, limit = PET_STUDIES_LIMIT): PetStudyRecords {
+  info: FoundBy = {}, limit = PET_STUDIES_LIMIT): PetStudyRecords {
   const next: PetStudyRecords = { ...records };
   const entries = { ...next[study]?.series };
   if (record && holds(record)) entries[series] = record; else delete entries[series];
@@ -156,7 +168,7 @@ export function withPetSeries(records: PetStudyRecords, study: string, series: s
 
 /** The records with the blood glucose typed for a study set (or cleared, with null), keeping at most `limit` studies. */
 export function withStudyGlucose(records: PetStudyRecords, study: string, glucose: number | null, now: number,
-  info: { patient?: string; date?: string } = {}, limit = PET_STUDIES_LIMIT): PetStudyRecords {
+  info: FoundBy = {}, limit = PET_STUDIES_LIMIT): PetStudyRecords {
   if (glucose !== null && !plausibleGlucose(glucose)) return records;
   return withStudy({ ...records }, study, { ...records[study]?.series }, glucose ?? undefined, now, info, limit);
 }
@@ -169,7 +181,7 @@ const measured = (record: PetSeriesRecord) => !!(record.lesions?.length || Objec
  * own, and its study's glucose. Where it keeps no measurements (its acquisition at most), those of `from` join it.
  * `from` is emptied either way, so that nothing it kept comes back once `to` is cleared. */
 export function withSeriesMoved(records: PetStudyRecords, from: { study: string; series: string }, to: { study: string; series: string },
-  now: number, info: { patient?: string; date?: string } = {}, limit = PET_STUDIES_LIMIT): PetStudyRecords {
+  now: number, info: FoundBy = {}, limit = PET_STUDIES_LIMIT): PetStudyRecords {
   const earlier = Object.hasOwn(records, from.study) ? records[from.study] : undefined;
   if (!earlier || (from.study === to.study && from.series === to.series)) return records;
   let next = records;
@@ -199,10 +211,10 @@ export function withinStudyLimit(records: PetStudyRecords, limit = PET_STUDIES_L
 
 /** `next` with a study's series and typed glucose, its patient and date set; the study goes when it keeps nothing. */
 function withStudy(next: PetStudyRecords, study: string, entries: Record<string, PetSeriesRecord>, glucose: number | undefined, now: number,
-  info: { patient?: string; date?: string }, limit: number): PetStudyRecords {
+  info: FoundBy, limit: number): PetStudyRecords {
   if (Object.keys(entries).length || glucose !== undefined) {
-    const patient = Object.hasOwn(info, 'patient') ? info.patient : next[study]?.patient, date = info.date && DATE.test(info.date) ? info.date : next[study]?.date;
-    next[study] = { savedAt: now, series: entries, ...(patient ? { patient } : {}), ...(date ? { date } : {}), ...(glucose !== undefined ? { glucose } : {}) };
+    const { patient, joinedPatient, joinedStudy } = Object.hasOwn(info, 'patient') ? info : next[study] ?? {}, date = info.date && DATE.test(info.date) ? info.date : next[study]?.date;
+    next[study] = { savedAt: now, series: entries, ...(patient ? { patient } : {}), ...(joinedPatient ? { joinedPatient } : {}), ...(joinedStudy ? { joinedStudy } : {}), ...(date ? { date } : {}), ...(glucose !== undefined ? { glucose } : {}) };
   } else delete next[study];
   return withinStudyLimit(next, limit);
 }
@@ -213,29 +225,59 @@ export function sameSeriesRecord(a: PetSeriesRecord | null | undefined, b: PetSe
   if (empty(a) || empty(b)) return empty(a) && empty(b);
   return JSON.stringify(canonical(a!)) === JSON.stringify(canonical(b!));
 }
+/** Whether a series' record is kept as it is, and its study, where anything of it is kept, with the patient's digest as read now. */
+export function isKept(records: PetStudyRecords, key: { study: string; series: string } & FoundBy, record: PetSeriesRecord): boolean {
+  return sameSeriesRecord(record, records[key.study]?.series[key.series])
+    && (!Object.hasOwn(records, key.study) || records[key.study].joinedPatient === key.joinedPatient);
+}
 const canonical = (record: PetSeriesRecord) => ({ liver: record.references.liver ?? null, bloodPool: record.references.bloodPool ?? null,
   lesions: record.lesions ?? [], tracer: record.tracer, sulPerBw: record.sulPerBw ?? null, bsaPerBw: record.bsaPerBw ?? null, acquisition: record.acquisition ?? null, limitedView: !!record.limitedView });
 
-/** A kept prior: its study date, the series compared with, and the blood glucose typed for its study. */
-export interface KeptPrior { date: string; series: PetSeriesRecord; glucose?: number }
+/** A kept prior: its study date, the series compared with, and the blood glucose typed for its study. With `copy` an
+ * earlier study is open, and `series` is not of it but of its closed copy in another character set. */
+export interface KeptPrior { date: string; series: PetSeriesRecord; glucose?: number; copy?: true }
+
+/** What is kept of a study's copies in other character sets: they have one digest as the letters are read now. */
+export function copiesOf(records: PetStudyRecords, key: { study: string } & FoundBy): PetStudyRecords {
+  return Object.fromEntries(Object.entries(records).filter(([study, other]) => other.date === key.date && other.patient !== key.patient
+    && (other.joinedStudy ?? study) === (key.joinedStudy ?? key.study)));
+}
+/** What earlier builds kept, without that digest, of the day of `key` in the own set of `reader`, a later study: a copy of
+ * the study or another one of that day. Each has its own glucose alone: one typed for another study is not its own. */
+export function keptThatDay(records: PetStudyRecords, key: FoundBy, reader: FoundBy): PetStudyRecords {
+  return Object.fromEntries(Object.entries(records).filter(([, other]) => reader.joinedPatient && other.date === key.date && other.patient !== key.patient
+    && other.patient === reader.patient && !other.joinedStudy));
+}
+/** The blood glucose typed for `copies`, where they agree. */
+export function copiesGlucose(copies: PetStudyRecords): number | undefined {
+  const typed = new Set(Object.values(copies).flatMap(study => study.glucose ?? []));
+  return typed.size === 1 ? [...typed][0] : undefined;
+}
 
 /** Most recent comparable stored study. Tied studies or reconstructions require the reader to open the desired one. */
-export function priorRecord(records: PetStudyRecords, patient: string | undefined, date: string, tracer: string | undefined, preferMeasured = false): KeptPrior | null {
+export function priorRecord(records: PetStudyRecords, patient: string | undefined, date: string, tracer: string | undefined, preferMeasured = false, joinedPatient?: string): KeptPrior | null {
   if (!patient || !tracer || !DATE.test(date)) return null;
-  const eligible: KeptPrior[] = [];
-  for (const study of Object.values(records)) {
-    if (study.patient !== patient || !study.date || study.date >= date) continue;
+  const reader = { patient, joinedPatient }, eligible: { study: string; date: string; series: PetSeriesRecord }[] = [];
+  for (const [digest, study] of Object.entries(records)) {
+    if ((study.patient !== patient && patientNow(study) !== patientNow(reader)) || !study.date || study.date >= date) continue;
     for (const series of Object.values(study.series)) {
-      if (series.tracer !== tracer || (!series.lesions?.length && !series.acquisition)) continue;
-      eligible.push({ date: study.date, series, ...(study.glucose !== undefined ? { glucose: study.glucose } : {}) });
+      if (!sameTracer(series.tracer, tracer) || (!series.lesions?.length && !series.acquisition)) continue;
+      eligible.push({ study: digest, date: study.date, series });
     }
   }
-  // An intervening unmarked exam must not displace the lesion table's measured prior.
-  const measured = preferMeasured ? eligible.filter(prior => prior.series.lesions?.length) : [];
-  const candidates = measured.length ? measured : eligible;
-  const latest = candidates.reduce((date, prior) => date > prior.date ? date : prior.date, '');
-  const matches = candidates.filter(prior => prior.date === latest);
-  return matches.length === 1 ? matches[0] : null;
+  const latest = (found: typeof eligible) => {
+    // An intervening unmarked exam must not displace the lesion table's measured prior.
+    const measured = preferMeasured ? found.filter(prior => prior.series.lesions?.length) : [];
+    const candidates = measured.length ? measured : found;
+    const date = candidates.reduce((date, prior) => date > prior.date ? date : prior.date, '');
+    return candidates.filter(prior => prior.date === date);
+  };
+  const matches = latest(eligible);
+  // A study opened from two copies whose text is in different sets has a record for each: the one in this study's stands.
+  const found = matches.length > 1 ? latest(eligible.filter(prior => records[prior.study].patient === patient)) : matches;
+  if (found.length !== 1) return null;
+  const { study, ...prior } = found[0], glucose = records[study].glucose ?? copiesGlucose(copiesOf(records, { ...records[study], study }));
+  return { ...prior, ...(glucose !== undefined ? { glucose } : {}) };
 }
 
 /** The SHA-256 digest of a text, as lowercase hex. */

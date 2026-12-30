@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { PetAcquisition } from '../src/model';
-import { compared, comparisonFlags, comparisonText, keptCompared, comparisonRows, REPEAT_UPTAKE_SECONDS, uptakeDifference, type PetPrior } from '../src/imaging/petComparison';
+import type { PetAcquisition, Series } from '../src/model';
+import { compared, comparisonFlags, comparisonText, keptCompared, comparisonRows, priorCompared, REPEAT_UPTAKE_SECONDS, uptakeDifference, type PetPrior } from '../src/imaging/petComparison';
 import { readPetStudies, priorRecord, storedAcquisition, withPetSeries, withStudyGlucose, type PetSeriesRecord } from '../src/domain/petStudies';
 import { setLocale } from '../src/i18n';
 
@@ -47,6 +47,8 @@ describe('the scanner and reconstruction of a repeat study', () => {
   it('are flagged when both studies record them and they differ, case and spacing aside', () => {
     assert.deepEqual(flags(now, before), ['priorUptake', 'priorScanner', 'priorReconstruction']);
     assert.deepEqual(flags(now, { ...before, uptakeSeconds: 3600, scannerModel: ' synthetic  pet 2 ', reconstruction: 'osem tof psf 4i5s' }), []);
+    // An earlier build kept the name as it misread it.
+    assert.deepEqual(flags({ ...now, reconstruction: 'OSEM ağırlıklı' }, { ...now, reconstruction: 'OSEM aðýrlýklý' }), []);
   });
 
   it('are not flagged when either study records none', () => {
@@ -64,6 +66,20 @@ describe('the prior\'s blood glucose', () => {
     assert.deepEqual(flags(now, { ...prior, glucose: 12 }, 6), ['priorGlucoseHigh', 'glucoseChange']);
     assert.deepEqual(flags(now, prior, 11.5), ['priorGlucoseHigh', 'glucoseChange']);
   });
+});
+
+it('compares with the open prior, but with a closed copy of it where the lesions listed are the copy\'s', () => {
+  const open = { studyDate: '19991001', petAcquisition: { ...now, glucose: undefined } } as Series;
+  const kept = { date: '19991001', series: { references: {}, tracer: 'fdg', acquisition: storedAcquisition(before) }, glucose: 12 };
+  const prior = (from: Series | null, record: Parameters<typeof priorCompared>[1], typed?: number) => {
+    const found = priorCompared(from, record, typed);
+    return found && [found.kept, found.acquisition.reconstruction, found.acquisition.glucose?.mmol];
+  };
+  assert.deepEqual([prior(open, null), prior(open, null, 5), prior(open, kept), prior(open, kept, 5)],
+    [[false, now.reconstruction, undefined], [false, now.reconstruction, 5], [false, now.reconstruction, 12], [false, now.reconstruction, 5]]);
+  assert.deepEqual([prior(open, { ...kept, copy: true }), prior(null, kept), prior(null, null)], [[true, before.reconstruction, 12], [true, before.reconstruction, 12], null]);
+  assert.deepEqual(comparisonFlags(compared(now), priorCompared(open, { ...kept, copy: true })!.acquisition),
+    ['priorUptake', 'priorScanner', 'priorReconstruction', 'priorGlucoseHigh', 'glucoseChange']);
 });
 
 it('flags a fasting glucose change strictly over 50% of the earlier value in either direction (UPICT §4.2.2)', () => {

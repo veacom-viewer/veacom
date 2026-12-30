@@ -9,9 +9,11 @@ import {
   fragmentViews, fromUnchecked, imageSideOnScreen, LEG_AXIS, MEASURED_FROM, movedView, moveHandle, nextLandmark,
   pixelToWorld, place, planView, putBackSuggestion, removeOsteotomy, resetCutFragment, resetCutShifts,
   rotatedOsteotomy, selectOsteotomy, settleMoved, translatedOsteotomy, updateOsteotomy, withSuggestions, worldToPixel,
+  autoPlanFor,
 } from '../src/ui/deformityPlan';
 import { MODEL, suggestionsFrom, suggestionTarget, UNSURE_PEAK, UNSURE_PEAK_V3, UNSURE_PRESENCE } from '../src/ui/landmarkSuggestions';
 import { lateralOnImage, type Landmarks } from '../src/imaging/deformity/measure';
+import { autoPlanOsteotomy } from '../src/imaging/deformity/autoplan';
 import { LANDMARKS } from '../src/imaging/deformity/landmarks';
 import { UNCHECKED } from '../src/imaging/deformity/suggest';
 import { parsePlanFile, planFile, PLAN_SCHEMA } from '../src/ui/deformityFile';
@@ -880,6 +882,30 @@ describe('multi-level osteotomies, backward-compatible files and direct canvas g
       const hostile = structuredClone(manualFile);
       Object.assign(hostile.plans[0].osteotomy!, badCutPatch);
       assert.deepEqual(await parsePlanFile(JSON.stringify(hostile), manual, frame), { error: 'content' }, JSON.stringify(badCutPatch));
+    }
+  });
+
+  it('keeps the auto-plan while a cut is dragged, and works it out again when a landmark, its uncertainty or an option changes', () => {
+    const start = plannedLeg(), sigmaMm = { kneeCentre: [1, 1] as const, ankleCentre: [1, 1] as const };
+    const uncut = withPlan(start, { ...start.plans[0], sigmaMm }), leg = planView(uncut, frame);
+    const withSigma = applyAutoPlan(uncut, autoPlanFor(leg, { targetWblPercent: 50 }).candidates[0].cuts);
+    const options = (view: ReturnType<typeof planView>) => ({ targetWblPercent: 50, sigmaMm: view.plan.sigmaMm });
+    const first = planView(withSigma, frame), result = autoPlanFor(first, options(first));
+    assert.notEqual(result.status, 'unavailable');
+    const cutMoved = planView(updateOsteotomy(withSigma, 0, { degrees: 9 }), frame);
+    assert.equal(cutMoved.plan.osteotomies[0].degrees, 9);
+    assert.equal(autoPlanFor(cutMoved, options(cutMoved)), result);
+
+    const ankle = withSigma.plans[0].points.ankleCentre![0];
+    const pointMoved = planView(moveHandle(withSigma, { kind: 'landmark', name: 'ankleCentre', index: 0 }, [ankle[0] + 20, ankle[1]]), frame);
+    const again = autoPlanFor(pointMoved, options(pointMoved));
+    assert.notEqual(again, result);
+    assert.deepEqual(again, autoPlanOsteotomy(pointMoved.input, pointMoved.leg, pointMoved.cora, options(pointMoved)));
+    for (const change of [{ targetWblPercent: 55 }, { sigmaMm: undefined }, { limits: { jloMax: 4 } }, { compensateJlca: true }]) {
+      const base = autoPlanFor(first, options(first)), changed = { ...options(first), ...change };
+      const other = autoPlanFor(first, changed);
+      assert.notEqual(other, base, JSON.stringify(change));
+      assert.deepEqual(other, autoPlanOsteotomy(first.input, first.leg, first.cora, changed));
     }
   });
 });

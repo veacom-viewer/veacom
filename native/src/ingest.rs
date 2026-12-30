@@ -2,6 +2,7 @@ use crate::archive_temp::ArchiveTempDir;
 use crate::source_file::SourceFile;
 use crate::vfs::{self as fs, File};
 use crate::{
+    charset::same_text,
     geometry::{self, FrameGeometry},
     model::{
         AcquisitionMetadata, Frame, FrameMetadata, Gate, PetAcquisition, PhaseHints, PhaseIdentity,
@@ -1828,6 +1829,7 @@ fn read_ordinary(path: &Path, root: Option<&ImageRoot>) -> Result<Vec<(GroupKey,
         legacy_grid_ids: Vec::new(),
         study_scoped_patient_key: None,
         study_scoped_pet_id: None,
+        kept_patient_key: None,
         patient_id: String::new(),
         patient_name: root.name.clone(),
         study_date: String::new(),
@@ -1981,9 +1983,13 @@ fn read_frames_budget(
     budget.reserve_header(input.frames, input.metadata_bytes)?;
     let obj = match input.fast_object {
         Some(obj) => obj,
-        None => OpenFileOptions::new()
-            .read_until(Tag(0x7fe0, 0x0008))
-            .from_reader(header)?,
+        None => {
+            let mut obj = OpenFileOptions::new()
+                .read_until(Tag(0x7fe0, 0x0008))
+                .from_reader(header)?;
+            crate::charset::correct(&mut obj);
+            obj
+        }
     };
     if let Some(reference) = reference {
         ensure!(
@@ -2001,10 +2007,12 @@ fn read_frames_budget(
         return Ok(IndexedFile::Images(Vec::new()));
     }
     if crate::export::document_record_type(&class).is_some() {
+        let keys = crate::patient::patient_keys(&obj);
         let info = Series {
             uid: text(&obj, Tag(0x0020, 0x000e)),
             study_uid: text(&obj, Tag(0x0020, 0x000d)),
-            patient_key: crate::patient::patient_key(&obj).digest(),
+            patient_key: keys.patient.digest(),
+            kept_patient_key: keys.kept.map(|key| key.digest()),
             patient_id: text(&obj, Tag(0x0010, 0x0020)),
             patient_name: text(&obj, Tag(0x0010, 0x0010)),
             study_date: text(&obj, Tag(0x0008, 0x0020)),
@@ -2069,9 +2077,11 @@ fn read_frames_budget(
         ));
     }
     let patient_id = text(&obj, Tag(0x0010, 0x0020));
-    let (patient, study_scoped) = crate::patient::patient_keys(&obj);
-    let (patient_key, study_scoped_patient_key) =
-        (patient.digest(), study_scoped.map(|key| key.digest()));
+    let keys = crate::patient::patient_keys(&obj);
+    let patient_key = keys.patient.digest();
+    let study_scoped_patient_key = keys.study_scoped.map(|key| key.digest());
+    let kept_patient_key = keys.kept.map(|key| key.digest());
+    let latin5 = crate::charset::in_latin5(&obj, false);
     let echo = text(&obj, Tag(0x0018, 0x0086));
     let (suv, pet_warnings) = if modality == "PT" {
         suv_factor(&obj)
@@ -2392,18 +2402,26 @@ fn read_frames_budget(
             .as_ref()
             .map(|_| format!("SEG|{}", text(&obj, Tag(0x0008, 0x0018))))
             .unwrap_or_default();
+        // Measurements are kept under this key too: a copy of the study whose measurements have another place stays a
+        // series of its own.
+        let patient = kept_patient_key.as_ref().unwrap_or(&patient_key);
+        // The unit can be the file's own text. The ID has it as earlier builds read it.
+        let mut unit = value_unit.clone();
+        if latin5 {
+            unit = crate::charset::misread(unit);
+        }
         let key = GroupKey {
             head: format!(
-                "{patient_key}|{study_uid}|{uid}|{rows}|{columns}|{orientation_key:?}|{}",
+                "{patient}|{study_uid}|{uid}|{rows}|{columns}|{orientation_key:?}|{}",
                 segmentation_instance
             ),
             stack: format!(
-                "{patient_key}|{study_uid}|{uid}|{rows}|{columns}|{}",
+                "{patient}|{study_uid}|{uid}|{rows}|{columns}|{}",
                 segmentation_instance
             ),
             temporal: temporal.to_string(),
             tail: format!(
-                "|{echo}|{echo_time:?}|{image_type}|{reference}|{samples}|{photometric}|{diffusion_key:?}|{repetition_time:?}|{inversion_time:?}|{}|{}|{}|{}|{:?}|unit={value_unit}{unread}{gated_file}",
+                "|{echo}|{echo_time:?}|{image_type}|{reference}|{samples}|{photometric}|{diffusion_key:?}|{repetition_time:?}|{inversion_time:?}|{}|{}|{}|{}|{:?}|unit={unit}{unread}{gated_file}",
                 acquisition.acquisition_contrast,
                 acquisition.contrast_bolus_phase,
                 acquisition.contrast_bolus_administered,
@@ -2434,6 +2452,7 @@ fn read_frames_budget(
             legacy_grid_ids: Vec::new(),
             study_scoped_patient_key: study_scoped_patient_key.clone(),
             study_scoped_pet_id: None,
+            kept_patient_key: kept_patient_key.clone(),
             patient_id: patient_id.clone(),
             patient_name: text(&obj, Tag(0x0010, 0x0010)),
             study_date: text(&obj, Tag(0x0008, 0x0020)),
@@ -2850,6 +2869,14 @@ pub fn is_zip_file(path: &Path) -> bool {
         && fs::is_file(path)
 }
 
+/// A file with a .rar extension: the system's archive reader reads it on Windows (system_archive.rs), and it is refused
+/// elsewhere.
+fn is_rar_file(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("rar"))
+        && fs::is_file(path)
+}
+
 /// `earlier` are the copies earlier imports of this session made of their discs, kept still (see `DiscCopy`).
 pub fn import_session(
     paths: &[String],
@@ -2881,7 +2908,7 @@ pub fn import_session_from(
         .iter()
         .map(|raw| {
             Some(Path::new(raw))
-                .filter(|path| !is_zip_file(path))
+                .filter(|path| !is_zip_file(path) && !is_rar_file(path))
                 .and_then(read_once)
         })
         .collect();
@@ -2924,14 +2951,36 @@ pub fn import_session_from(
             extractions.push((path.to_owned(), dir.path().to_owned(), entries));
             archives.push(dir);
             root
-        } else if path
-            .extension()
-            .is_some_and(|x| x.eq_ignore_ascii_case("rar"))
-        {
+        } else if is_rar_file(path) {
+            // Only Windows starts the system's archive reader confined from its first instruction
+            // (archive_reader_windows.rs); macOS, Linux and the browser do not ask a reader at all.
+            #[cfg(not(windows))]
             bail!(coded!(
                 "rar.unsupported",
                 "RAR archives cannot be opened. Extract the archive, then open the folder."
             ));
+            // A RAR's files are not listed before they arrive (system_archive.rs): the archive is extracted now, then
+            // read as a folder is.
+            #[cfg(windows)]
+            {
+                let dir = crate::archive_temp::create("veacom-import-")?;
+                // The room the import's discs and earlier archives leave, less the spare, as for a ZIP; what the RAR
+                // writes is taken from it for the archives after it.
+                let room = room_then
+                    .map(|room| room.saturating_sub(taken).saturating_sub(SPARE_BYTES / 2));
+                let limits = crate::system_archive::Limits {
+                    files: MAX_FILES,
+                    file_bytes: MAX_ARCHIVE_FILE_BYTES,
+                    total_bytes: available_archive_bytes(),
+                    room,
+                };
+                let written = crate::system_archive::extract_into(path, dir.path(), &limits)?;
+                taken = taken.saturating_add(written);
+                collect_files(dir.path(), &mut files)?;
+                let root = ImageRoot::new(dir.path(), path.file_stem());
+                archives.push(dir);
+                root
+            }
         } else if fs::is_file(path)
             && path
                 .file_name()
@@ -3502,10 +3551,8 @@ fn catalogue(
     for (path, result) in read {
         match result {
             Ok(IndexedFile::Document(mut info, source)) => {
-                let key = format!(
-                    "document|{}|{}|{}",
-                    info.patient_key, info.study_uid, info.uid
-                );
+                let patient = info.kept_patient_key.as_ref().unwrap_or(&info.patient_key);
+                let key = format!("document|{patient}|{}|{}", info.study_uid, info.uid);
                 let entry = documents.entry(key.clone()).or_insert_with(|| {
                     info.id = crate::random::uuid_v5(&crate::random::NAMESPACE_URL, key.as_bytes());
                     info.source_revision = revision;
@@ -3649,15 +3696,19 @@ fn catalogue(
             .map(|&i| frames[i].clone())
             .collect::<Vec<_>>();
         info.id = crate::random::uuid_v5(&crate::random::NAMESPACE_OID, key.as_bytes());
-        // Older PET records used the reconstruction ID made with the local patient ID in this prefix, and those of an
-        // ID without an issuer that is now joined across studies, the one made with the key scoped to the study.
+        // Older PET records used the reconstruction ID made with the local patient ID in this prefix, as they read it,
+        // and those of an ID without an issuer that is now joined across studies, the one made with the key scoped to
+        // the study.
+        let patient = info.kept_patient_key.as_ref().unwrap_or(&info.patient_key);
         if info.modality == "PT"
             && info.segmentation.is_none()
-            && let Some(suffix) = key
-                .strip_prefix(&info.patient_key)
-                .filter(|s| s.starts_with('|'))
+            && let Some(suffix) = key.strip_prefix(patient).filter(|s| s.starts_with('|'))
         {
-            let old_key = format!("{}{suffix}", info.patient_id);
+            let mut id = info.patient_id.clone();
+            if info.kept_patient_key.is_some() {
+                id = crate::charset::misread(id);
+            }
+            let old_key = format!("{id}{suffix}");
             info.previous_pet_id = Some(crate::random::uuid_v5(
                 &crate::random::NAMESPACE_OID,
                 old_key.as_bytes(),
@@ -3920,8 +3971,9 @@ impl PlanWatch {
             let made = catalogue(read, false, revision).map(|made| made.sources);
             // Of the UID the plan gives, and of its patient where both name one, as a series' picture (PreviewWatch).
             let listed = &plan.series[series];
-            let patient =
-                |id: &str| id.is_empty() || listed.patient_id.is_empty() || id == listed.patient_id;
+            let patient = |id: &str| {
+                id.is_empty() || listed.patient_id.is_empty() || same_text(id, &listed.patient_id)
+            };
             let usable = |source: &Arc<SourceSeries>| {
                 source.info.uid == listed.uid
                     && patient(&source.info.patient_id)
@@ -4086,8 +4138,9 @@ impl PreviewWatch {
             // card shows nothing rather than another series' image. A patient ID is compared where both name one: an
             // index names one (as UNKNOWN, say) for files that name none.
             let listed = &plan.series[planned];
-            let patient =
-                |id: &str| id.is_empty() || listed.patient_id.is_empty() || id == listed.patient_id;
+            let patient = |id: &str| {
+                id.is_empty() || listed.patient_id.is_empty() || same_text(id, &listed.patient_id)
+            };
             let picture = made.ok().and_then(|made| {
                 made.sources.into_iter().find(|source| {
                     source.info.uid == listed.uid
@@ -6934,6 +6987,96 @@ mod tests {
         );
     }
     #[test]
+    fn a_pet_in_the_turkish_character_set_keeps_the_ids_builds_gave_it_that_misread_it() {
+        // Those builds read the same bytes in both sets as the library reads the first, and gave both files these.
+        let ids = [
+            "c17d9f05-959b-5a23-a96c-2d156c7c325f",
+            "b1a258fa-e76b-5e4a-98d8-36f2244b1624",
+            "1c93cccb6cf89a59af42ec8997787d74dbb108fe50845ad7186f914f1975fdac",
+            "d1d7e2c6-e572-55e2-8946-6bc00c567664",
+            "362e8234338c5e99166ab326ac3e358170ffe7f28ef97a88c310808942edfdb5",
+        ];
+        for (set, patient_id) in [("ISO_IR 100", "Þ1"), ("ISO_IR 148", "Ş1")] {
+            let mut obj = classic_slice(1, 0.);
+            for (tag, vr, text) in [
+                (Tag(0x0008, 0x0005), VR::CS, set),
+                (Tag(0x0008, 0x0016), VR::UI, "1.2.840.10008.5.1.4.1.1.128"),
+                (Tag(0x0008, 0x0060), VR::CS, "PT"),
+                (Tag(0x0010, 0x0010), VR::PN, "ÞEKER^AYÞE"),
+                (Tag(0x0010, 0x0020), VR::LO, "Þ1"),
+                (Tag(0x0010, 0x0030), VR::DA, "19800101"),
+            ] {
+                obj.put_str(tag, vr, text);
+            }
+            let info = &import_dir(&write_slices(vec![obj])).sources[0].info;
+            assert_eq!(info.patient_id, patient_id);
+            let made = [
+                Some(&info.id),
+                info.previous_pet_id.as_ref(),
+                info.study_scoped_patient_key.as_ref(),
+                info.study_scoped_pet_id.as_ref(),
+                info.kept_patient_key.as_ref(),
+            ];
+            assert_eq!(made.map(|id| id.unwrap().as_str()), ids, "{set}");
+            assert_ne!(info.patient_key, ids[4]);
+        }
+    }
+    #[test]
+    fn a_unit_in_the_turkish_character_set_is_in_the_id_as_misread() {
+        // Builds that misread it gave the series the ID that a file has which names Latin-1 for the same bytes.
+        let read = ["ISO_IR 100", "ISO_IR 148"].map(|set| {
+            let mut obj = classic_slice(1, 0.);
+            obj.put_str(Tag(0x0008, 0x0005), VR::CS, set);
+            obj.put_str(Tag(0x0010, 0x0010), VR::PN, "ÞEKER^AYÞE");
+            obj.put_str(Tag(0x0028, 0x1054), VR::LO, "YOÐUNLUK");
+            let info = &import_dir(&write_slices(vec![obj])).sources[0].info;
+            (info.value_unit.clone(), info.id.clone())
+        });
+        assert_eq!(
+            read.each_ref().map(|(unit, _)| unit.as_str()),
+            ["YOÐUNLUK", "YOĞUNLUK"]
+        );
+        assert_eq!(read[0].1, read[1].1);
+    }
+    #[test]
+    fn reports_of_one_study_in_two_character_sets_keep_the_ids_builds_gave_them() {
+        let report = |number, set: &str, name: &str| {
+            let mut obj = metadata_object(1);
+            for (tag, vr, text) in [
+                (Tag(0x0008, 0x0005), VR::CS, set),
+                (Tag(0x0008, 0x0016), VR::UI, "1.2.840.10008.5.1.4.1.1.88.11"),
+                (Tag(0x0008, 0x0060), VR::CS, "SR"),
+                (Tag(0x0010, 0x0010), VR::PN, name),
+                (Tag(0x0010, 0x0020), VR::LO, "P1"),
+                (Tag(0x0010, 0x0030), VR::DA, "19800101"),
+            ] {
+                obj.put_str(tag, vr, text);
+            }
+            obj.put_str(Tag(0x0008, 0x0018), VR::UI, format!("1.2.3.4.5.{number}"));
+            obj
+        };
+        let imported = import_dir(&write_slices(vec![
+            report(1, "ISO_IR 148", "ÞEKER^AYÞE"),
+            report(2, "ISO_IR 192", "ŞEKER^AYŞE"),
+        ]));
+        let mut found: Vec<_> = imported
+            .sources
+            .iter()
+            .map(|source| (source.info.id.as_str(), source.documents.len()))
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                ("720484e3-28da-5862-8023-a4282ed12c1b", 1),
+                ("85c9ea40-944e-5723-ab0c-ae334f1d8cde", 1)
+            ]
+        );
+        let [one, other] = [0, 1].map(|at| &imported.sources[at].info);
+        assert_eq!(one.patient_key, other.patient_key);
+        assert_eq!(one.patient_name, other.patient_name);
+    }
+    #[test]
     fn folder_scan_skips_sidecars_but_preserves_dicom_magic_and_extensionless() {
         let dir = crate::test_dir::tempdir().unwrap();
         let sidecar = dir.path().join("manifest.json");
@@ -6957,16 +7100,69 @@ mod tests {
         assert_eq!(suv_factor(&obj).0.map(|f| f.bw), Some(1.));
     }
     #[test]
-    fn rar_archives_are_refused_with_a_message() {
+    fn a_rar_archive_that_cannot_be_read_is_refused_with_a_message() {
         let temp = crate::test_dir::tempdir().unwrap();
         let file = temp.path().join("study.rar");
         fs::write(&file, b"Rar!\x1a\x07\x00").unwrap();
         let error = import(&[file.to_string_lossy().into_owned()])
             .err()
             .unwrap();
+        // On Windows, an archive that ends after its first bytes, or a Windows without the archive reader, which says
+        // so instead. Elsewhere RAR is refused.
+        let code = crate::message::coded(&error).map(|note| note.code);
+        if cfg!(windows) {
+            assert!(
+                matches!(code, Some("rar.damaged" | "rar.noReader")),
+                "{code:?}"
+            );
+        } else {
+            assert_eq!(code, Some("rar.unsupported"));
+        }
+    }
+    /// The folder as a RAR archive whose files are stored (system_archive.rs).
+    #[cfg(windows)]
+    fn rar_folder(folder: &Path, file: &Path) {
+        let mut pending = vec![folder.to_owned()];
+        let mut files = Vec::new();
+        while let Some(next) = pending.pop() {
+            for entry in fs::read_dir(&next).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else {
+                    let name = path.strip_prefix(folder).unwrap().to_string_lossy();
+                    files.push((name.replace('\\', "/"), fs::read(&path).unwrap()));
+                }
+            }
+        }
+        files.sort();
+        let entries: Vec<(&str, &[u8])> = files
+            .iter()
+            .map(|(name, data)| (name.as_str(), data.as_slice()))
+            .collect();
+        fs::write(file, crate::system_archive::tests::stored_rar(&entries)).unwrap();
+    }
+    #[test]
+    #[cfg(windows)]
+    fn a_rar_archive_gives_its_folder_catalogue_where_the_system_reads_rar() {
+        let study = two_series_study();
+        let archive = crate::test_dir::tempdir().unwrap();
+        let file = archive.path().join("study.rar");
+        rar_folder(study.path(), &file);
+        let from_archive = match import(&[file.to_string_lossy().into_owned()]) {
+            Ok(imported) => imported,
+            // A Windows without tar.exe (Windows 10 before version 1803) says so.
+            Err(error) => {
+                let code = crate::message::coded(&error).map(|note| note.code);
+                assert_eq!(code, Some("rar.noReader"));
+                return;
+            }
+        };
+        let from_folder = import(&[study.path().to_string_lossy().into_owned()]).unwrap();
+        assert_eq!(from_folder.sources.len(), 2);
         assert_eq!(
-            crate::message::coded(&error).map(|note| note.code),
-            Some("rar.unsupported")
+            summary(&from_archive, &archive_root(&from_archive)),
+            summary(&from_folder, study.path())
         );
     }
     #[test]
@@ -7523,7 +7719,9 @@ mod tests {
         let mut named = classic_slice(9, 16.);
         named.put_str(Tag(0x0020, 0x000e), VR::UI, "1.2.3.4.2");
         named.put_str(Tag(0x0008, 0x0018), VR::UI, "1.2.3.4.2.9");
-        named.put_str(Tag(0x0010, 0x0020), VR::LO, "P1");
+        // An ID that holds a Turkish letter, in a file that names Latin-1.
+        named.put_str(Tag(0x0008, 0x0005), VR::CS, "ISO_IR 100");
+        named.put_str(Tag(0x0010, 0x0020), VR::LO, "Þ1");
         write_metadata(named, &study.path().join("Seri2/NAMED"));
         let mut files = Vec::new();
         collect_files(study.path(), &mut files).unwrap();
@@ -7545,13 +7743,16 @@ mod tests {
             ..Default::default()
         };
         // The first series' slices name no patient, and the index names one for them (as UNKNOWN). The second series
-        // is given a file of the first as its middle one; the third, a file of its series under another patient.
+        // is given a file of the first as its middle one; the third, a file of its series under another patient; the
+        // fourth, one of its patient, whose ID the index reads with its Turkish letter.
         let plan = Plan::new(vec![
             listed("1.2.3.4.1", "UNKNOWN"),
             listed("1.2.3.4.2", ""),
-            listed("1.2.3.4.2", "P2"),
+            listed("1.2.3.4.2", "Þ2"),
+            listed("1.2.3.4.2", "Ş1"),
         ]);
-        let mut watch = PreviewWatch::new(vec![(0, first[1]), (1, first[2]), (2, named)], 3);
+        let middles = vec![(0, first[1]), (1, first[2]), (2, named), (3, named)];
+        let mut watch = PreviewWatch::new(middles, 4);
         let pictures = std::sync::Mutex::new(Vec::new());
         let sink = |handed_over: HandOver| {
             if let HandOver::Preview { planned, series } = handed_over {
@@ -7560,16 +7761,17 @@ mod tests {
         };
         watch.publish(&plan, &files, &slots, &sink, 0);
         let pictures = pictures.into_inner().unwrap();
-        assert_eq!(pictures.len(), 1);
+        let made =
+            |(planned, series): &(usize, Arc<SourceSeries>)| (*planned, series.info.uid.clone());
         assert_eq!(
-            (pictures[0].0, pictures[0].1.info.uid.as_str()),
-            (0, "1.2.3.4.1")
+            pictures.iter().map(made).collect::<Vec<_>>(),
+            [(0, "1.2.3.4.1".to_owned()), (3, "1.2.3.4.2".to_owned())]
         );
         assert!(watch.waiting.is_empty());
         // The window the picture was measured with, from its pixels, holds for its series while that is read.
-        assert_eq!(watch.windows, [Some((1000., 1.)), None, None]);
+        assert_eq!(watch.windows[..3], [Some((1000., 1.)), None, None]);
         // A series of the plan is handed over only with the patient the plan gives it, too, where both name one.
-        let mut watch = PlanWatch::new(vec![first, vec![named], vec![named]]);
+        let mut watch = PlanWatch::new(vec![first, vec![named], vec![named], vec![named]]);
         let handed = std::sync::Mutex::new(Vec::new());
         let sink = |handed_over: HandOver| {
             if let HandOver::Series(made) = handed_over {
@@ -7577,8 +7779,8 @@ mod tests {
                 handed.lock().unwrap().extend(patients);
             }
         };
-        watch.publish(&plan, &[None; 3], &files, &slots, &sink, 0);
-        assert_eq!(handed.into_inner().unwrap(), ["", "P1"]);
+        watch.publish(&plan, &[None; 4], &files, &slots, &sink, 0);
+        assert_eq!(handed.into_inner().unwrap(), ["", "Þ1", "Þ1"]);
     }
 
     #[test]
@@ -9975,6 +10177,36 @@ mod tests {
             .map(|f| f.instance_number)
             .collect();
         assert_eq!(numbers, [1, 2, 3]);
+    }
+
+    #[test]
+    fn copies_of_a_study_whose_name_earlier_builds_read_apart_are_series_of_their_own() {
+        // One localizer in ISO_IR 148, whose bytes the library writes from the Latin-1 letters, and in Unicode.
+        let copy = |set: &'static str, name: &'static str| {
+            let ways = [SAGITTAL, CORONAL, AXIAL].into_iter().enumerate();
+            ways.map(move |(n, orientation)| {
+                let mut obj = facing(n + 1, orientation, 0.);
+                obj.put_str(Tag(0x0008, 0x0005), VR::CS, set);
+                obj.put_str(Tag(0x0010, 0x0010), VR::PN, name);
+                obj.put_str(Tag(0x0010, 0x0020), VR::LO, "P1");
+                obj.put_str(Tag(0x0010, 0x0030), VR::DA, "19800101");
+                obj
+            })
+        };
+        let slices = copy("ISO_IR 148", "ÞEKER^AYÞE").chain(copy("ISO_IR 192", "ŞEKER^AYŞE"));
+        let imported = import_dir(&write_slices(slices.collect()));
+        let [one, other] = imported.sources.as_slice() else {
+            panic!("{} series", imported.sources.len());
+        };
+        // Their measurements have places of their own, and so each holds its own images; both are one patient's.
+        assert_eq!([one.frames.len(), other.frames.len()], [3, 3]);
+        assert_ne!(one.info.id, other.info.id);
+        assert_ne!(
+            one.info.kept_patient_key.is_some(),
+            other.info.kept_patient_key.is_some()
+        );
+        assert_eq!(one.info.patient_key, other.info.patient_key);
+        assert_eq!(one.info.patient_name, other.info.patient_name);
     }
 
     #[test]

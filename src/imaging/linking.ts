@@ -3,6 +3,7 @@
 // slices; and, once the reader links them by hand at the slices they show, by the millimetres the driving pane
 // has gone since. Every step keeps its direction in the patient, whichever way each series is stored.
 import type { Series, Vec3, ViewState } from '../model';
+import { comparableText } from '../domain/patient';
 import { dot, getPlaneFrame, sameFacing, sliceCount, sourceFrameSeries, sub, worldToIndex } from './geometry';
 import { applyPoint, applyVector, type Matrix } from './rigid';
 import { usesSourceFrames } from './viewState';
@@ -85,7 +86,7 @@ export function linkedSlice(source: Pane, target: Pane, point: Vec3, steps: numb
 /** The same patient, known by ID or name: the same ID and the engine's patient key, which holds the name and birth
  * date too (native/src/patient.rs); without keys, the same ID and name in one study. */
 export function samePatient(a: Series, b: Series): boolean {
-  const id = [a.patientId.trim(), b.patientId.trim()], name = [a.patientName.trim().toUpperCase(), b.patientName.trim().toUpperCase()];
+  const id = [comparableText(a.patientId), comparableText(b.patientId)], name = [comparableText(a.patientName).toUpperCase(), comparableText(b.patientName).toUpperCase()];
   if (id[0] !== id[1]) return false;
   if (a.patientKey || b.patientKey) return a.patientKey === b.patientKey && Boolean(id[0] || name[0]);
   if (name[0] !== name[1] || !(id[0] || name[0])) return false;
@@ -98,7 +99,7 @@ export function samePatient(a: Series, b: Series): boolean {
 export function patientMatch(a: Series, b: Series): 'same' | 'different' | 'unknown' {
   if (samePatient(a, b)) return 'same';
   const differs = (one: string | undefined, other: string | undefined) => {
-    const [x, y] = [one, other].map(value => (value ?? '').trim().toUpperCase());
+    const [x, y] = [one, other].map(value => comparableText(value).toUpperCase());
     return Boolean(x && y && x !== y);
   };
   return differs(a.patientId, b.patientId) || differs(a.patientName, b.patientName) || differs(a.patientBirthDate, b.patientBirthDate) ? 'different' : 'unknown';

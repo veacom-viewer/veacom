@@ -97,6 +97,10 @@ export interface Series {
    * study, and a PET reconstruction's ID made with it. The PET measurements those builds kept are found by them. */
   studyScopedPatientKey?: string;
   studyScopedPetId?: string;
+  /** Where earlier builds misread Turkish letters of the patient: the key they made. `id` is still made with it,
+   * measurements are kept under it and studies are told apart by it (`studyKey`), so that what those builds kept
+   * stays in its place. */
+  keptPatientKey?: string;
   catalogRevision?: number;
   sourceRevision?: number;
   id: string; uid: string; studyUid: string; patientId: string; patientName: string;
@@ -387,7 +391,9 @@ export type BridgeFeature =
   /** Checking for and installing updates. */
   | 'updates'
   /** Sending feedback to the team. */
-  | 'feedback';
+  | 'feedback'
+  /** Opening a RAR archive, which the engine reads through the system's own archive reader. */
+  | 'rarImport';
 /** A film of a folder being labelled, with the plan file beside it: its text, null when there is none, or `unreadable`. */
 export interface LabelFilm { name: string; plan: string | null; unreadable?: true }
 /** A folder chosen for labelling: `writes` says where Save and next puts a plan, beside its film or as a download (a

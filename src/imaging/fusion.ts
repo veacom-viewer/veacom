@@ -4,6 +4,7 @@
 import type { FusionSettings, PixelArray, Series } from '../model';
 import { attenuationCorrected, findRole } from '../arrangements/roles';
 import { FUSION } from '../arrangements/builtin';
+import { sameCopy } from '../domain/patient';
 import { indexToWorld } from './geometry';
 import { shareFrame } from './linking';
 import { transformBetween, type Alignment } from './registration';
@@ -85,7 +86,7 @@ function zRange(series: Series): [number, number] {
  * contrast first, then one on the same slice grid, then the one covering most of it. Only series the two can be drawn
  * together with (`fits`). */
 export function mrPartner(target: Series, beside: readonly Series[], fits: (series: Series) => boolean): Series | null {
-  const same = beside.filter(item => item.modality === 'MR' && item.id !== target.id && item.studyUid === target.studyUid && !item.segmentation && fits(item));
+  const same = beside.filter(item => item.modality === 'MR' && item.id !== target.id && sameCopy(item, target) && !item.segmentation && fits(item));
   if (!same.length) return null;
   const [low, high] = zRange(target), contrast = afterContrast(target);
   const score = (item: Series) => {
