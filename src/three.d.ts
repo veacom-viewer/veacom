@@ -79,15 +79,28 @@ declare module 'three' {
     intersectObjects(objects: Object3D[], recursive?: boolean): Array<{ distance: number; object: Object3D }>;
   }
 
+  export class Quaternion {
+    constructor(x?: number, y?: number, z?: number, w?: number);
+    x: number;
+    y: number;
+    z: number;
+    w: number;
+    set(x: number, y: number, z: number, w: number): this;
+    copy(q: Quaternion): this;
+    setFromUnitVectors(vFrom: Vector3, vTo: Vector3): this;
+  }
+
   export class Box3 {
     constructor(min?: Vector3, max?: Vector3);
   }
 
   export class Object3D {
     position: Vector3;
+    quaternion: Quaternion;
     scale: Vector3;
     up: Vector3;
     matrixWorld: Matrix4;
+    children: Object3D[];
     frustumCulled: boolean;
     visible: boolean;
     renderOrder: number;
@@ -130,6 +143,7 @@ declare module 'three' {
   export class BufferAttribute {
     constructor(array: Float32Array | Uint32Array | Uint16Array | Int8Array, itemSize: number, normalized?: boolean);
     array: ArrayLike<number>;
+    set needsUpdate(value: boolean);
   }
 
   export class BufferGeometry {
@@ -138,12 +152,25 @@ declare module 'three' {
     setAttribute(name: string, attribute: BufferAttribute): this;
     setIndex(index: BufferAttribute | number[] | null): this;
     setFromPoints(points: Vector3[]): this;
+    setDrawRange(start: number, count: number): void;
     computeVertexNormals(): void;
     dispose(): void;
   }
 
   export class BoxGeometry extends BufferGeometry {
     constructor(width?: number, height?: number, depth?: number);
+  }
+
+  export class CylinderGeometry extends BufferGeometry {
+    constructor(radiusTop?: number, radiusBottom?: number, height?: number, radialSegments?: number, heightSegments?: number, openEnded?: boolean);
+  }
+
+  export class CircleGeometry extends BufferGeometry {
+    constructor(radius?: number, segments?: number, thetaStart?: number, thetaLength?: number);
+  }
+
+  export class RingGeometry extends BufferGeometry {
+    constructor(innerRadius?: number, outerRadius?: number, thetaSegments?: number);
   }
 
   export class PlaneGeometry extends BufferGeometry {
@@ -171,6 +198,7 @@ declare module 'three' {
   export interface MeshBasicMaterialParameters {
     color?: number | Color;
     wireframe?: boolean;
+    side?: number;
     transparent?: boolean;
     opacity?: number;
     depthTest?: boolean;
@@ -179,6 +207,7 @@ declare module 'three' {
 
   export class MeshBasicMaterial extends Material {
     constructor(parameters?: MeshBasicMaterialParameters);
+    color: Color;
   }
 
   export interface MeshStandardMaterialParameters {
@@ -192,15 +221,20 @@ declare module 'three' {
     vertexColors?: boolean;
     transparent?: boolean;
     opacity?: number;
+    depthTest?: boolean;
     depthWrite?: boolean;
   }
 
   export class MeshStandardMaterial extends Material {
     constructor(parameters?: MeshStandardMaterialParameters);
+    color: Color;
+    emissive: Color;
+    emissiveIntensity: number;
   }
 
   export class LineBasicMaterial extends Material {
-    constructor(parameters?: { color?: number | Color; transparent?: boolean; opacity?: number });
+    constructor(parameters?: { color?: number | Color; transparent?: boolean; opacity?: number; depthTest?: boolean; depthWrite?: boolean });
+    color: Color;
   }
 
   export interface IUniform<T = unknown> {
@@ -230,6 +264,10 @@ declare module 'three' {
     geometry: BufferGeometry;
     material: Material | Material[];
   }
+
+  export class LineLoop extends Line {}
+
+  export class LineSegments extends Line {}
 
   export class Points extends Object3D {
     constructor(geometry?: BufferGeometry, material?: Material | Material[]);

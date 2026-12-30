@@ -300,6 +300,7 @@ export interface ViewportProps {
   showPointerValue?: boolean;
   hidePatientData?: boolean;
   hideMeasurements?: boolean;
+  hideSurgicalOverlay?: boolean;
   /** Segmentations to outline wherever their masks lie in the displayed plane. */
   segmentations?: SegmentationOverlay[];
   onActivate: () => void; onViewChange: (patch: Partial<ViewState>) => void;
@@ -325,6 +326,8 @@ export interface ViewportProps {
 }
 export interface VolumeViewProps {
   volume: Volume; crosshair: Vec3 | null;
+  /** True when the current crosshair originated from a 3D surface pick (survives aligned-frame remapping). */
+  crosshairFromSurface?: boolean;
   annotations?: Annotation[];
   initialView?: ViewState;
   viewportSize?: [number, number];
