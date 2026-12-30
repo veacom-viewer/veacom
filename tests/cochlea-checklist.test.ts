@@ -6,7 +6,8 @@ import { caliperLabel, caliperReport, caliperResult, caliperShort, caliperView, 
 import { cochleaEstimate, pairCochlea, SAME_PLANE_MM } from '../src/imaging/cochlea';
 import { slabSampling, slabThicknesses, SLAB_THICKNESSES } from '../src/imaging/slab';
 import { cochleaReading } from '../src/ui/cochleaReading';
-import { answerByKey, caliperNote, checklistGroups, checklistRows, checklistSummary, CHECKLISTS, isCochleaItem, recordCaliper, unmarkedItems, type ChecklistState, type Notes, type SliceNote } from '../src/ui/preopChecklist';
+import { keepCaliper, keepChecklist, keptChecklist } from '../src/ui/checklistStore';
+import { answerByKey, caliperNote, checklistGroups, checklistRows, checklistSummary, CHECKLISTS, isCochleaItem, recordCaliper, startingKind, unmarkedItems, type ChecklistState, type Notes, type SliceNote } from '../src/ui/preopChecklist';
 import { researchFeatures, withResearch } from '../src/ui/research';
 import { translate } from '../src/i18n';
 import type { CaliperTag, Series, Vec3, ViewState } from '../src/model';
@@ -149,6 +150,30 @@ describe('cochlea calipers', () => {
     const beside: Notes = { 'cochlea-a': { right: noted('cochleaA', A_POINTS), left: same } };
     assert.ok(checklistSummary('temporal', {}, beside, 'en', true).includes('Cochlea A: Right 9.08 mm (slice 41/120, coronal oblique 40°), Left Unavailable: both points are the same (slice 41/120, coronal oblique 40°)'));
     assert.deepEqual(cochleaReading(beside, 'left'), { why: 'measure' });
+  });
+});
+
+describe('a CT whose descriptions name no checklist', () => {
+  const ct = (description: string) => ({ modality: 'CT', description } as Series);
+
+  it('starts on the temporal-bone list only when the cochlea rows are wanted', () => {
+    assert.equal(startingKind(ct('Head 1.0 H70h'), false), 'pns');
+    assert.equal(startingKind(ct('Head 1.0 H70h'), true), 'temporal');
+    // Where the descriptions name a list, they decide.
+    assert.equal(startingKind(ct('Paranasal sinus'), true), 'pns');
+    assert.equal(startingKind(ct('Temporal bone'), false), 'temporal');
+  });
+
+  it('keeps a cochlea caliper’s record on the temporal-bone list, where its row is', () => {
+    keepCaliper('unnamed-study', ct('Head 1.0 H70h'), 'cochlea-a', 'right', noted('cochleaA', A_POINTS));
+    assert.equal(keptChecklist('unnamed-study')?.kind, 'temporal');
+    assert.equal(checklistRows('temporal', {}, keptChecklist('unnamed-study')?.notes ?? {}, 'en', true).at(-1)?.items[0].sides[0].word, '9.08 mm');
+  });
+
+  it('leaves a study with something kept on the list it is on', () => {
+    keepChecklist('sinus-list-study', { kind: 'pns', answers: { keros: { right: '1' } }, notes: {} });
+    keepCaliper('sinus-list-study', ct('Head 1.0 H70h'), 'cochlea-a', 'right', noted('cochleaA', A_POINTS));
+    assert.equal(keptChecklist('sinus-list-study')?.kind, 'pns');
   });
 });
 
