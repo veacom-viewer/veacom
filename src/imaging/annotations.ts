@@ -109,6 +109,24 @@ export function withCalibration(text: string, series: Series, unit: 'mm' | 'px')
   return tag ? `${text} · ${tag}` : text;
 }
 
+/**
+ * The series a drawing's points are measured on. The regions of an ultrasound image are calibrated each for itself
+ * (PS3.3 C.8.5.5), so its millimetres hold for points that all lie in one 2D region. A drawing with a point outside it,
+ * or on an M-mode, Doppler or physiological trace, is measured in pixels. A scale the reader set holds everywhere.
+ */
+export function measuredSeries(points: readonly Vec3[], series: Series): Series {
+  if (series.modality !== 'US' || positive(series.measurementScale)) return series;
+  const pixels = points.map(point => worldToIndex(series, point));
+  const frames = series.frameMetadata ?? [], frame = Math.round(pixels[0]?.[2] ?? 0);
+  const regions = series.ultrasound ?? frames[Math.max(0, Math.min(frames.length - 1, frame))]?.ultrasound;
+  if (!regions) return series;
+  // Half a pixel more: a box counts its last column and row, and an index is a pixel's centre.
+  const inside = ([x0, y0, x1, y1]: [number, number, number, number]) => ([x, y]: Vec3) =>
+    x >= x0 - 0.5 && x <= x1 + 0.5 && y >= y0 - 0.5 && y <= y1 + 0.5;
+  const scaled = regions.scaled.some(box => pixels.every(inside(box))) && !regions.traces?.some(box => pixels.some(inside(box)));
+  return scaled ? series : { ...series, measurementUnits: 'px', spacingKnown: false };
+}
+
 export function measurementSpace(series: Series): { unit: 'mm' | 'px'; scale: number } {
   if (series.measurementUnits === 'px') return { unit: 'px', scale: 1 };
   const scale = series.measurementScale;
@@ -278,7 +296,7 @@ export function roiStatistics(annotation: Annotation, volume: Volume, maxSamples
   const source = annotation.mode === 'source' ? annotationSourceFrame(annotation, volume) : null;
   if (annotation.mode === 'source' && !source) return null;
   if (!source && (!Number.isFinite(maxSamples) || maxSamples < 1)) return null;
-  const samplingSeries = source?.series ?? volume.series;
+  const samplingSeries = measuredSeries(annotation.points, source?.series ?? volume.series);
   const frame = roiPlane(annotation, samplingSeries);
   if (!frame || !isSimplePolygon(frame.polygon)) return null;
   const planeArea = frame.ellipse ? Math.PI * Math.abs(frame.width * frame.height) / 4 : polygonArea(frame.polygon);
@@ -478,7 +496,7 @@ export function annotationSummary(annotation: Annotation, volume: Volume): strin
   const needsPixels = ['probe', 'rectangle', 'ellipse', 'polygon'].includes(annotation.type);
   const source = annotation.mode === 'source' ? annotationSourceFrame(annotation, volume, needsPixels) : null;
   if (annotation.mode === 'source' && !source) return t('annotation.sourceUnavailable');
-  const series = source?.series ?? volume.series;
+  const series = measuredSeries(points, source?.series ?? volume.series);
   const measurement = measurementSpace(series);
   const measurePoints = measurement.unit === 'mm' ? points : points.map(point => worldToIndex(series, point));
   if (annotation.type === 'length' && points.length >= 2) {

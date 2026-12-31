@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { assertClose, assertFields } from './support';
+import { assertClose, assertFields, restoreGlobals, stubGlobal } from './support';
 import type { Annotation, Series, Vec3, Volume } from '../src/model';
 import { angleDegrees, annotationSummary, cobbAngleDegrees, distanceMm, fusedPetSummary, polylineLengthMm, quantitativeScale, roiStatistics, storedUnit } from '../src/imaging/annotations';
+import { measureSourceRegion, type SamplingOperation } from '../src/imaging/nativeMeasurements';
 import { setLocale } from '../src/i18n';
 
 const series: Series = {
@@ -516,6 +517,74 @@ describe('display-only measurement calibration', () => {
       const unknown = volume(() => 12, { spacingKnown: false, measurementScale });
       assert.equal(annotationSummary(roi('length', [[0, 0, 0], [3, 4, 0]]), unknown), '5.0 px');
     }
+  });
+});
+
+describe('an ultrasound image with regions', () => {
+  // Two 2D views at one scale (0.5 mm across, 0.25 mm down) above a Doppler trace, with a strip of image round them.
+  const regions = { scaled: [[2, 2, 19, 19], [22, 2, 39, 19]] as [number, number, number, number][], traces: [[2, 22, 39, 35]] as [number, number, number, number][] };
+  const us = (metadata: Partial<Series> = {}): Volume => volume((x, y) => x + y, { modality: 'US', valueUnit: '', dimensions: [42, 40, 1], spacing: [0.5, 0.25, 1],
+    canReconstruct: false, sourceFramesOnly: true, frameMetadata: [{ origin: [0, 0, 0], direction: [1, 0, 0, 0, 1, 0, 0, 0, 1], spacing: [0.5, 0.25, 1], spacingKnown: true, ultrasound: regions }], ...metadata });
+  /** Points given in columns and rows. */
+  const at = (...points: [number, number][]): Vec3[] => points.map(([x, y]) => [x * 0.5, y * 0.25, 0]);
+  const text = (type: Annotation['type'], points: Vec3[], where = us()) => annotationSummary(sourceRoi(type, points), where);
+
+  it('measures in millimetres inside one 2D region, its border pixels included', () => {
+    assert.equal(text('length', at([4, 4], [10, 4])), '3.0 mm');
+    assert.equal(text('length', at([1.8, 1.8], [1.8, 19.4])), '4.4 mm');
+    assert.equal(text('polyline', at([24, 4], [30, 4], [30, 16])), '6.0 mm');
+    assertFields(roiStatistics(sourceRoi('rectangle', at([4, 4], [12, 12])), us()), { area: 8, areaUnit: 'mm²', spatialUnit: 'mm' });
+    // Down and across by as many columns as rows is no 45° at this scale.
+    assert.equal(text('angle', at([10, 4], [4, 4], [10, 10])), '26.6°');
+  });
+  it('measures in pixels outside the regions, from one to another and on a trace', () => {
+    for (const [first, second] of [[[4, 4], [10, 0]], [[4, 4], [20.6, 4]], [[4, 4], [34, 4]], [[4, 25], [34, 25]], [[4, 16], [4, 26]]] as [[number, number], [number, number]][]) {
+      const length = Math.hypot(first[0] - second[0], first[1] - second[1]).toFixed(1);
+      assert.equal(text('length', at(first, second)), `${length} px`);
+    }
+    assert.equal(text('polyline', at([4, 4], [10, 4], [10, 25], [4, 25])), '33.0 px');
+    assert.equal(text('angle', at([10, 24], [4, 24], [10, 30])), '45.0°');
+    assert.equal(text('cobb', at([4, 24], [10, 24], [4, 24], [10, 30])), text('angle', at([10, 24], [4, 24], [10, 30])) + ' Cobb');
+    for (const type of ['rectangle', 'ellipse'] as const) {
+      const stats = roiStatistics(sourceRoi(type, at([4, 16], [12, 26])), us())!;
+      assertFields(stats, { areaUnit: 'px²', spatialUnit: 'px', samplingStep: [1, 1] });
+      assertClose(stats.area, type === 'rectangle' ? 80 : 20 * Math.PI, 9);
+    }
+  });
+  it('asks the engine for the same unit', async t => {
+    t.after(restoreGlobals);
+    const asked: SamplingOperation[] = [];
+    stubGlobal('window', { veacom: {
+      getCoreState: async () => ({ status: 'ready', generation: 1, restartCount: 0 }), onCoreState: () => () => {},
+      measure: async (_id: string, _generation: number, _revision: number, operation: SamplingOperation) => { asked.push(operation); return null; },
+    } });
+    const where = us({ sourceRevision: 1, engineGeneration: 1 });
+    await measureSourceRegion(sourceRoi('ellipse', at([4, 4], [12, 12])), where);
+    await measureSourceRegion(sourceRoi('ellipse', at([4, 25], [12, 33])), where);
+    assert.deepEqual(asked.map(operation => operation.kind === 'sourceRegion' && operation.pixelUnits), [false, true]);
+  });
+  it('takes a trace over the 2D region for the trace', () => {
+    const over = us({ frameMetadata: [{ ...us().series.frameMetadata![0], ultrasound: { scaled: [[0, 0, 41, 39]], traces: regions.traces } }] });
+    assert.equal(text('length', at([4, 4], [10, 4]), over), '3.0 mm');
+    assert.equal(text('length', at([4, 25], [10, 25]), over), '6.0 px');
+  });
+  it('measures in pixels where the regions give no scale, whatever spacing the image has', () => {
+    const none = us({ frameMetadata: [{ ...us().series.frameMetadata![0], ultrasound: { scaled: [] } }], spacingKnown: true });
+    assert.equal(text('length', at([4, 4], [10, 4]), none), '6.0 px');
+    assert.equal(text('length', at([4, 4], [10, 4]), us({ ...none.series, measurementScale: 2 })), '6.0 mm');
+  });
+  it('takes the nearest image\'s regions for a point just off the ends of the stack', () => {
+    const frame = us().series.frameMetadata![0];
+    const stack = us({ dimensions: [42, 40, 2], canReconstruct: true, sourceFramesOnly: false, frameMetadata: [frame, { ...frame, origin: [0, 0, 1] }] });
+    for (const z of [-0.6, 1.6]) {
+      const line = at([4, 25], [10, 25]).map(([x, y]): Vec3 => [x, y, z]);
+      assert.equal(annotationSummary({ ...roi('length', line), plane: 'axial' }, stack), '6.0 px');
+    }
+  });
+  it('keeps a scale the reader set, pixels the reader chose, and images without regions as they are', () => {
+    assert.equal(text('length', at([4, 25], [10, 25]), us({ measurementScale: 2 })), '6.0 mm');
+    assert.equal(text('length', at([4, 4], [10, 4]), us({ measurementUnits: 'px' })), '6.0 px');
+    assert.equal(text('length', at([4, 25], [10, 25]), us({ frameMetadata: undefined, spacingKnown: true })), '3.0 mm');
   });
 });
 

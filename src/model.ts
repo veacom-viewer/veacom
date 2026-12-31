@@ -35,8 +35,18 @@ export interface FrameMetadata {
   nm?: NmFrame;
   /** A projection radiograph: the spacing measurements use and what it means, its side and orientation. */
   projection?: Projection;
+  /** An ultrasound image whose file describes its regions: where on the image its millimetres hold. */
+  ultrasound?: UltrasoundRegions;
   /** A ball or ruler calibration the reader set on this film alone (radiograph.ts withFilmCalibrations), and its scale. */
   measurementScale?: number; manualCalibration?: ManualCalibration;
+}
+/** Where on an ultrasound image its millimetres hold (native/src/model.rs). A box is a region's first and last column
+ * and row, both included: [x0, y0, x1, y1]. */
+export interface UltrasoundRegions {
+  /** The 2D regions, all at one scale. Empty where no part of the image has millimetres. */
+  scaled: [number, number, number, number][];
+  /** The M-mode, spectral and waveform regions: their axes are time, velocity or a signal, not the patient. */
+  traces?: [number, number, number, number][];
 }
 /** A scale the reader set from a known object on a film (the planning panel's ball or ruler). */
 export interface ManualCalibration {
@@ -143,6 +153,8 @@ export interface Series {
   sourceFramesOnly?: boolean;
   /** From a projection frame (sourceFrameSeries); FrameMetadata carries it per frame. */
   projection?: Projection;
+  /** From an ultrasound frame, as `projection` is. */
+  ultrasound?: UltrasoundRegions;
   /** A phase of a series the engine parted, in order; one gate of a gated SPECT carries `gate` (kind `timeSlot`). */
   phase?: { kind: string; value: string; label: string; order: number; gate?: Gate };
   patientAge?: number; patientSex?: string;
