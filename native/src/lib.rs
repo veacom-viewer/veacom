@@ -30,6 +30,7 @@ pub mod confidentiality;
 pub mod decode;
 #[cfg(windows)]
 mod disc;
+mod dose;
 pub mod export;
 pub mod gamma_camera;
 pub mod geometry;
