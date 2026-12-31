@@ -284,20 +284,26 @@ async function main() {
     await budget.task('open-3d', () => page.getByTestId('tool-3d').click(), { until: opened3d });
     await screenshot('after-3d.png');
     const volumeCanvas = await page.getByTestId('volume-3d-canvas').boundingBox();
-    // The share of the view, below its hint, that shows the phantom's bone: the surface is drawn redder than blue, and
-    // neither the background nor the marker is.
-    const boneShare = async () => {
+    // What the view shows below its hint: the phantom's bone, whose surface is drawn redder than blue, and the bone on a cut,
+    // which is grey. The background and the marker are neither. Each has its share of the pixels and its mean height, from
+    // 0 at the bottom to 1 at the top.
+    const volumeShown = async () => {
       const png = await page.screenshot({ clip: { x: volumeCanvas.x, y: volumeCanvas.y + volumeCanvas.height / 4, width: volumeCanvas.width, height: volumeCanvas.height * 3 / 4 } });
       return desktop.evaluate(({ nativeImage }, png) => {
-        const pixels = nativeImage.createFromBuffer(Buffer.from(png, 'base64')).toBitmap(); // BGRA
-        let bone = 0;
-        for (let i = 0; i < pixels.length; i += 4) if (pixels[i + 2] - pixels[i] > 5) bone++;
-        return bone / (pixels.length / 4);
+        const image = nativeImage.createFromBuffer(Buffer.from(png, 'base64')), { width, height } = image.getSize(), pixels = image.toBitmap(); // BGRA
+        const surface = { count: 0, height: 0 }, cut = { count: 0, height: 0 };
+        for (let at = 0; at < width * height; at++) {
+          const blue = pixels[at * 4], green = pixels[at * 4 + 1], red = pixels[at * 4 + 2];
+          const part = red - blue > 5 ? surface : red > 150 && Math.abs(red - green) < 3 && Math.abs(green - blue) < 3 ? cut : null;
+          if (part) { part.count++; part.height += 1 - Math.floor(at / width) / height; }
+        }
+        const measured = ({ count, height: sum }) => ({ share: count / (width * height), height: count ? sum / count : null });
+        return { surface: measured(surface), cut: measured(cut) };
       }, png.toString('base64'));
     };
-    const bone = await boneShare();
-    assert(bone > 0.1, `The 3D view shows bone on ${(bone * 100).toFixed(1)} % of its pixels.`);
-    check('3D surgical view opens', { boneShare: bone });
+    const { surface } = await volumeShown();
+    assert(surface.share > 0.1, `The 3D view shows bone on ${(surface.share * 100).toFixed(1)} % of its pixels.`);
+    check('3D surgical view opens', { boneShare: surface.share });
     const center = [volumeCanvas.x + volumeCanvas.width / 2, volumeCanvas.y + volumeCanvas.height / 2];
     // The point is linked both ways: a still click on the surface marks it and brings its slices up in the panes beside,
     // and a point marked in a pane shows in 3D. A drag only turns the view.
@@ -388,6 +394,37 @@ async function main() {
     await page.mouse.click(ctPane.x + ctPane.width * 0.65, ctPane.y + ctPane.height * 0.62);
     await markerStands(false, beside);
     check('A point marked in 3D or in a pane shows in both');
+    // Cut at the slice of the pane just clicked: one half of the volume stays, with the bone on the cut in grey. The cut goes
+    // with the pane's slice and stays when a point marked in 3D pages the pane. Other half shows the rest, and a second
+    // press shows the volume whole.
+    const volumeShows = async (what, wanted) => {
+      for (let last, end = Date.now() + 30_000; ;) {
+        const shown = await volumeShown();
+        // Two pictures in a row: the view may still be turning towards the cut.
+        if (wanted(shown) && JSON.stringify(shown) === last) return shown;
+        assert(Date.now() < end, `The 3D view does not show ${what}: ${JSON.stringify(shown)}`);
+        last = JSON.stringify(shown);
+        await page.waitForTimeout(100);
+      }
+    };
+    const cutButton = page.locator('[data-action="volume-cut"]'), otherHalf = page.locator('[data-action="volume-cut-side"]');
+    assert(await otherHalf.isDisabled() && await otherHalf.getAttribute('data-tooltip'), 'Without a cut there is no other half, and the button says why.');
+    let first;
+    await budget.task('3d-cut', () => cutButton.click(), { until: async () => { first = await volumeShows('a cut', ({ cut }) => cut.share > 0.01); } });
+    await page.mouse.move(ctPane.x + ctPane.width / 2, ctPane.y + ctPane.height / 2);
+    for (let i = 0; i < 15; i++) { await page.mouse.wheel(0, 120); await page.waitForTimeout(20); }
+    const paged = await volumeShows('the cut at the slice paged to', ({ cut }) => cut.share > 0.01 && Math.abs(cut.height - first.cut.height) > 0.015);
+    await screenshot('after-3d-cut.png');
+    const [pagedTo] = (await linkedPoint()).slices;
+    await page.mouse.click(...center);
+    await page.waitForFunction(slice => window.__VEACOM_TEST__.state().panes[0].slice !== slice, pagedTo);
+    await volumeShows('the cut where it was', ({ cut }) => cut.share > 0.01 && Math.abs(cut.height - paged.cut.height) < 0.005);
+    await otherHalf.click();
+    await volumeShows('the other half', ({ surface, cut }) => cut.share > 0.01 && Math.abs(surface.share - paged.surface.share) > 0.05);
+    await cutButton.click();
+    await volumeShows('the whole volume again', ({ surface, cut }) => surface.share > 0.1 && cut.share === 0);
+    await page.getByTestId('volume-view-front').click();
+    check("The 3D view is cut at the pane's slice, follows it, and shows either half");
     await budget.task('burr', async () => {
       await page.getByTestId('volume-mode-burr').click();
       await page.getByTestId('volume-burr-diameter').selectOption('8');
@@ -419,6 +456,26 @@ async function main() {
     const moved = (await linkedPoint()).slices.flatMap((slice, index) => slice === unlinked.slices[index] ? [] : [index]);
     const active = await page.locator('.viewport-cell').evaluateAll(cells => cells.findIndex(cell => cell.classList.contains('is-active')));
     assert.deepEqual(moved, [active], 'A point marked in 3D moves the active one of unlinked panes alone.');
+    // The view stays whole until the cut's shaders are ready, held back here, and a click marks what the whole view shows:
+    // bone in front of the slice. The cut then takes that point away, and its marker with it; the other half shows both.
+    await page.evaluate(() => {
+      const gpu = WebGL2RenderingContext.prototype, { getProgramParameter } = gpu, COMPLETION_STATUS_KHR = 0x91b1;
+      gpu.getProgramParameter = function (program, name) { return name !== COMPLETION_STATUS_KHR && getProgramParameter.call(this, program, name); };
+      window.__compiled = () => { gpu.getProgramParameter = getProgramParameter; };
+    });
+    const cutSlice = (await linkedPoint()).slices[active];
+    await cutButton.click();
+    await volumeDrawn();
+    await volumeShows('the whole volume while the cut compiles', ({ surface, cut }) => surface.share > 0.1 && cut.share === 0);
+    await pointAt(center);
+    assert((await linkedPoint()).slices[active] < cutSlice, 'A click before the cut is drawn marks the bone on screen.');
+    await markerStands(true, center);
+    await page.evaluate(() => window.__compiled());
+    await volumeShows('the cut once it is compiled', ({ cut }) => cut.share > 0.01);
+    const marker = page.getByTestId('volume-linked-marker');
+    await marker.waitFor({ state: 'detached' });
+    await otherHalf.click();
+    await marker.waitFor();
     await page.getByTestId('volume-close').click();
     await closed3d();
     await link(true);
@@ -512,6 +569,40 @@ async function main() {
     await page.getByTestId(`series-${seriesBeside3d}`).click();
     await page.waitForFunction(id => { const state = window.__VEACOM_TEST__.state(); return state.activeSeriesId === id && state.fullVolumeLoaded; }, seriesBeside3d);
     check('Closing the pane beside 3D closes 3D; the toolbar and the series list answer again');
+    // Two panes of one series. A point marked in 3D pages the active one and leaves the cut where it was. The cut goes to
+    // the other pane's slice when that pane is made active, also when both are on the same slice by then.
+    await page.getByTestId('tool-layout').click();
+    await page.locator('[data-layout="1x2"]').click();
+    await emptyPane.locator('.viewport-header').click();
+    await page.getByTestId(`series-${seriesBeside3d}`).click();
+    await emptyPane.waitFor({ state: 'detached' });
+    const activate = index => page.getByTestId('viewport-cell').nth(index).locator('.viewport-header').click();
+    const pageTo = slice => page.evaluate(slice => window.__VEACOM_TEST__.setView({ slice }), slice);
+    await link(false);
+    await activate(0);
+    const cutFrom = unlinked.slices[active];
+    await pageTo(cutFrom);
+    await page.getByTestId('tool-3d').click();
+    await opened3d();
+    await cutButton.click();
+    const cutThere = await volumeShows('the cut at the first pane', ({ cut }) => cut.share > 0.01);
+    await pointAt(center);
+    const [marked] = (await linkedPoint()).slices;
+    assert.notEqual(marked, cutFrom, 'The point marked is off the cut.');
+    await activate(1);
+    await pageTo(marked);
+    await activate(0);
+    await pageTo(cutFrom);
+    await volumeShows('the cut back at the first pane', ({ cut }) => Math.abs(cut.height - cutThere.cut.height) < 0.005);
+    await pointAt(center);
+    assert.deepEqual((await linkedPoint()).slices, [marked, marked], 'Both panes are on the slice of the point.');
+    await volumeShows('the cut where it was', ({ cut }) => Math.abs(cut.height - cutThere.cut.height) < 0.005);
+    await activate(1);
+    await volumeShows('the cut at the other pane', ({ cut }) => cut.share > 0.01 && Math.abs(cut.height - cutThere.cut.height) > 0.015);
+    await page.getByTestId('volume-close').click();
+    await closed3d();
+    await link(true);
+    check('The cut goes to the pane made active');
     budget.assert();
     check('Click budgets', budget.results);
     const gpu = await desktop.evaluate(async ({ app }) => ({ features: app.getGPUFeatureStatus(), info: await app.getGPUInfo('basic'), metrics: app.getAppMetrics() }));

@@ -1,5 +1,6 @@
 import type { Annotation, Plane, Series, Vec3, ViewMode, ViewState, Volume } from '../model';
 import { getPlaneFrame, screenMapping } from './geometry';
+import type { HalfSpace } from './sliceCut';
 import { t } from '../i18n';
 
 export interface CropBounds { min: Vec3; max: Vec3 }
@@ -198,7 +199,7 @@ export function pickSurface(volume: Volume, rayOriginPatient: Vec3, rayDirection
   return null;
 }
 
-export function carveSphere(volume: Volume, mask: Uint8Array, centrePatient: Vec3, radiusMm: number, crop: CropBounds): Uint32Array {
+export function carveSphere(volume: Volume, mask: Uint8Array, centrePatient: Vec3, radiusMm: number, crop: CropBounds, shown: HalfSpace | null = null): Uint32Array {
   validateVolume(volume, mask);
   validateCrop(volume, crop);
   if (!centrePatient.every(Number.isFinite) || !Number.isFinite(radiusMm) || radiusMm <= 0) throw new Error('The burr position and radius must be valid millimetres.');
@@ -211,11 +212,14 @@ export function carveSphere(volume: Volume, mask: Uint8Array, centrePatient: Vec
   const frames = paddingFrames(volume);
   const [nx, ny] = volume.series.dimensions;
   const radiusSquared = radiusMm * radiusMm;
+  // A voxel stays when no part of it reaches into the half that is shown.
+  const depth = shown ? dot(shown.away, subtract(centrePatient, shown.point)) : 0;
+  const hidden = shown ? 1e-6 - [0, 1, 2].reduce((sum, axis) => sum + Math.abs(dot(shown.away, [forward[axis], forward[axis + 3], forward[axis + 6]])), 0) / 2 : 0;
   for (let z = low[2]; z <= high[2]; z++) for (let y = low[1]; y <= high[1]; y++) for (let x = low[0]; x <= high[0]; x++) {
     const index = (z * ny + y) * nx + x;
     if (mask[index] || invalidValue(volume.data[index], frames[z])) continue;
     const offset = multiply(forward, [x - centre[0], y - centre[1], z - centre[2]]);
-    if (dot(offset, offset) <= radiusSquared + 1e-10) {
+    if (dot(offset, offset) <= radiusSquared + 1e-10 && !(shown && depth + dot(shown.away, offset) < hidden)) {
       mask[index] = 1;
       removed.push(index);
     }
