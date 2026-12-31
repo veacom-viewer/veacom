@@ -7,7 +7,8 @@ use dicom_pixeldata::DecodedPixelData;
 pub fn decoded_photometric(object: &DefaultDicomObject, decoded: &DecodedPixelData<'_>) -> String {
     // dicom-pixeldata 0.10 labels all encapsulated three-component data RGB.
     // RLE/JPEG-LS only unpack components. JPEG2000 reverses RCT/ICT itself,
-    // but YBR_FULL is stored without that transform and remains YBR_FULL.
+    // but YBR_FULL is stored without that transform and remains YBR_FULL. So
+    // does lossless JPEG, whose components the library never converts.
     let source = object
         .get(Tag(0x0028, 0x0004))
         .and_then(|e| e.to_str().ok())
@@ -17,7 +18,9 @@ pub fn decoded_photometric(object: &DefaultDicomObject, decoded: &DecodedPixelDa
         "1.2.840.10008.1.2.5" | "1.2.840.10008.1.2.4.80" | "1.2.840.10008.1.2.4.81" => {
             return source;
         }
-        "1.2.840.10008.1.2.4.90"
+        "1.2.840.10008.1.2.4.57"
+        | "1.2.840.10008.1.2.4.70"
+        | "1.2.840.10008.1.2.4.90"
         | "1.2.840.10008.1.2.4.91"
         | "1.2.840.10008.1.2.4.92"
         | "1.2.840.10008.1.2.4.93"

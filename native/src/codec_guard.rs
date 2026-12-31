@@ -101,7 +101,8 @@ pub fn check(object: &DefaultDicomObject, frame: Option<u32>) -> Result<()> {
     Ok(())
 }
 
-fn frame_ranges(
+/// The fragments of each frame.
+pub(crate) fn frame_ranges(
     fragments: &[Vec<u8>],
     offsets: &[u32],
     frames: usize,

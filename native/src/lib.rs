@@ -36,6 +36,7 @@ pub mod geometry;
 pub mod import_budget;
 pub mod ingest;
 pub mod input_guard;
+mod jpeg_color;
 pub mod measure;
 pub mod media_directory;
 pub mod memory_fs;
