@@ -1901,6 +1901,7 @@ export const en = {
   'view3d.visibleRegionButton': 'Visible region',
   'view3d.cut': 'Cut at slice',
   'view3d.cutSide': 'Other half',
+  'view3d.cutFirst': 'Cut at the slice first.',
   'view3d.cutPlain': "The cut is in grayscale, without the pane's color palette or VOI LUT",
   'view3d.clearSelection': 'Clear volume selection',
   'view3d.extractingButton': 'Extracting…',

@@ -253,7 +253,7 @@ function VoiEditor({ volume, initialView, annotations, disabled, onApply }: {
 /** The burr's pointer: a ring with an empty middle, so the spot being cut is not covered. */
 const BURR_CURSOR = `url("data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><circle cx="12" cy="12" r="7" fill="none" stroke="#000" stroke-width="3.5" stroke-opacity=".7"/><circle cx="12" cy="12" r="7" fill="none" stroke="#fff" stroke-width="1.5"/></svg>')}") 12 12, crosshair`;
 
-export default function VolumeView({ volume, crosshair, onCrosshairChange, onClose, annotations = [], initialView, viewportSize, segmentations, research = false }: VolumeViewProps) {
+export default function VolumeView({ volume, crosshair, onCrosshairChange, onClose, annotations = [], paneId, initialView, viewportSize, segmentations, research = false }: VolumeViewProps) {
   const { locale, t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const hostRef = useRef<HTMLDivElement>(null);
@@ -277,8 +277,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
   const [removedCount, setRemovedCount] = useState(0);
   const [depth, setDepth] = useState<number | null>(null);
   const [cutSide, setCutSide] = useState<'behind' | 'front' | null>(null);
-  // The slice the cut goes through, and the pane's slice and the points marked here when that was settled.
-  const [cutAt, setCutAt] = useState<{ plane: SlicePlane; pane: SlicePlane; marks: number } | null>(null);
+  // The slice the cut goes through, and the pane, its slice and the points marked here when that was settled.
+  const [cutAt, setCutAt] = useState<{ plane: SlicePlane; paneId?: string; pane: SlicePlane; marks: number } | null>(null);
   const [marker, setMarker] = useState<Marker>({ x: 0, y: 0, visible: false, outsideCrop: false });
   const [rendererName, setRendererName] = useState<string | null>(null);
   const [displayLevel, setDisplayLevel] = useState<string | null>(null);
@@ -294,8 +294,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
   const minimumDiameter = voxelDiagonal(volume);
   const pane = initialView && !isProjection(volume.series, initialView) ? getPlaneFrame(volume.series, initialView) : null;
   // The cut follows the pane's slice, except to the slice that a point marked in this view brings up there.
-  if (cutSide && pane && (cutAt?.marks !== marks || !samePlane(cutAt.pane, pane))) {
-    setCutAt({ plane: cutAt && cutAt.marks !== marks ? cutAt.plane : pane, pane, marks });
+  if (cutSide && pane && (cutAt?.marks !== marks || cutAt.paneId !== paneId || !samePlane(cutAt.pane, pane))) {
+    setCutAt({ plane: cutAt && cutAt.paneId === paneId && cutAt.marks !== marks ? cutAt.plane : pane, paneId, pane, marks });
   }
   const cut = cutSide && cutAt && pane && initialView ? sliceCut(cutAt.plane, renderedView(volume, initialView), cutSide, volume.series) : null;
   const segmentTexture = segmentations?.length ? segmentationTexture(volume.series, segmentations) : null;
@@ -826,6 +826,7 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
 
       /** Turns the view, the shortest way, until the cut is seen from 40° beside straight on; one that is seen well stays. */
       function faceCut(away: THREE.Vector3) {
+        stopEase();
         updateCamera();
         const towards = away.clone().multiplyScalar(-1), from = camera.position.clone().sub(target).normalize(), facing = from.dot(towards);
         if (facing > 0.6) { requestRender(true); return; }
@@ -1234,7 +1235,8 @@ export default function VolumeView({ volume, crosshair, onCrosshairChange, onClo
         <button data-action="volume-visible-region" type="button" className="secondary-button compact" disabled={exporting || !initialView || !viewportSize} onClick={() => void applyVoi(null)}>{t('view3d.visibleRegionButton')}</button>
         <button data-action="volume-cut" type="button" className="secondary-button compact" aria-pressed={cut !== null} disabled={!pane} data-tooltip={pane ? undefined : t('projection.slabWhy')}
           onClick={() => { setCutAt(null); setCutSide(cutSide ? null : 'behind'); }}>{t('view3d.cut')}</button>
-        <button data-action="volume-cut-side" type="button" className="secondary-button compact" disabled={!cut} onClick={() => setCutSide(cutSide === 'behind' ? 'front' : 'behind')}>{t('view3d.cutSide')}</button>
+        <button data-action="volume-cut-side" type="button" className="secondary-button compact" disabled={!cut} data-tooltip={cut ? undefined : t(pane ? 'view3d.cutFirst' : 'projection.slabWhy')}
+          onClick={() => setCutSide(cutSide === 'behind' ? 'front' : 'behind')}>{t('view3d.cutSide')}</button>
         {!!selectionLabel && <button data-action="volume-clear-selection" type="button" className="secondary-button compact" disabled={exporting} onClick={clearSelection}>{t('view3d.clearSelection')}</button>}
         <button type="button" className="secondary-button compact" data-testid="volume-export-stl" disabled={exporting || !!error} onClick={() => void exportSurface()}>{exporting ? t('view3d.extractingButton') : t('view3d.exportStl')}</button>
       </div>

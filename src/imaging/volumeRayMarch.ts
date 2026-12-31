@@ -156,7 +156,9 @@ export const rayMarchFragment = ({ sampler, largest, filtered, cut }: RayMarchRe
       vec3 p = originIndex + entry * directionIndex;
       bool padded = texelFetch(uCoarse, clamp(ivec3(floor(p * 0.125)), ivec3(0), lastBlock), 0).g > 0.5;
       bool masked = padded || (all(greaterThan(p, uCarvedMin)) && all(lessThan(p, uCarvedMax)));
-      if (!(masked && hiddenAt(p, padded)) && !(uHasLabels && labelAt(ivec3(floor(p + 0.5))) > 0)) {
+      int label = uHasLabels ? labelAt(ivec3(floor(p + 0.5))) : 0;
+      if (label > 0) accumulated = vec4(uLabelColors[min(label, ${MAX_SEGMENT_COLORS - 1})], 1.0);
+      else if (!(masked && hiddenAt(p, padded))) {
         float value = padded ? valueBesidePadding(p) : valueAt(p);
         accumulated.a = smoothstep(thresholdFloor, uThreshold + 0.25 * uRamp, value);
         accumulated.rgb = vec3(cutGrey(value)) * accumulated.a;

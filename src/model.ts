@@ -330,6 +330,8 @@ export interface ViewportProps {
 export interface VolumeViewProps {
   volume: Volume; crosshair: Vec3 | null;
   annotations?: Annotation[];
+  /** The pane beside that `initialView` is of. */
+  paneId?: string;
   initialView?: ViewState;
   viewportSize?: [number, number];
   /** Shown segmentations, drawn in their colours inside the volume. */

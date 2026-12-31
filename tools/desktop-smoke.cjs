@@ -408,7 +408,7 @@ async function main() {
       }
     };
     const cutButton = page.locator('[data-action="volume-cut"]'), otherHalf = page.locator('[data-action="volume-cut-side"]');
-    assert(await otherHalf.isDisabled(), 'Without a cut there is no other half.');
+    assert(await otherHalf.isDisabled() && await otherHalf.getAttribute('data-tooltip'), 'Without a cut there is no other half, and the button says why.');
     let first;
     await budget.task('3d-cut', () => cutButton.click(), { until: async () => { first = await volumeShows('a cut', ({ cut }) => cut.share > 0.01); } });
     await page.mouse.move(ctPane.x + ctPane.width / 2, ctPane.y + ctPane.height / 2);
@@ -422,7 +422,7 @@ async function main() {
     await otherHalf.click();
     await volumeShows('the other half', ({ surface, cut }) => cut.share > 0.01 && Math.abs(surface.share - paged.surface.share) > 0.05);
     await cutButton.click();
-    await volumeShows('the whole volume again', ({ cut }) => cut.share === 0);
+    await volumeShows('the whole volume again', ({ surface, cut }) => surface.share > 0.1 && cut.share === 0);
     await page.getByTestId('volume-view-front').click();
     check("The 3D view is cut at the pane's slice, follows it, and shows either half");
     await budget.task('burr', async () => {
@@ -569,6 +569,40 @@ async function main() {
     await page.getByTestId(`series-${seriesBeside3d}`).click();
     await page.waitForFunction(id => { const state = window.__VEACOM_TEST__.state(); return state.activeSeriesId === id && state.fullVolumeLoaded; }, seriesBeside3d);
     check('Closing the pane beside 3D closes 3D; the toolbar and the series list answer again');
+    // Two panes of one series. A point marked in 3D pages the active one and leaves the cut where it was. The cut goes to
+    // the other pane's slice when that pane is made active, also when both are on the same slice by then.
+    await page.getByTestId('tool-layout').click();
+    await page.locator('[data-layout="1x2"]').click();
+    await emptyPane.locator('.viewport-header').click();
+    await page.getByTestId(`series-${seriesBeside3d}`).click();
+    await emptyPane.waitFor({ state: 'detached' });
+    const activate = index => page.getByTestId('viewport-cell').nth(index).locator('.viewport-header').click();
+    const pageTo = slice => page.evaluate(slice => window.__VEACOM_TEST__.setView({ slice }), slice);
+    await link(false);
+    await activate(0);
+    const cutFrom = unlinked.slices[active];
+    await pageTo(cutFrom);
+    await page.getByTestId('tool-3d').click();
+    await opened3d();
+    await cutButton.click();
+    const cutThere = await volumeShows('the cut at the first pane', ({ cut }) => cut.share > 0.01);
+    await pointAt(center);
+    const [marked] = (await linkedPoint()).slices;
+    assert.notEqual(marked, cutFrom, 'The point marked is off the cut.');
+    await activate(1);
+    await pageTo(marked);
+    await activate(0);
+    await pageTo(cutFrom);
+    await volumeShows('the cut back at the first pane', ({ cut }) => Math.abs(cut.height - cutThere.cut.height) < 0.005);
+    await pointAt(center);
+    assert.deepEqual((await linkedPoint()).slices, [marked, marked], 'Both panes are on the slice of the point.');
+    await volumeShows('the cut where it was', ({ cut }) => Math.abs(cut.height - cutThere.cut.height) < 0.005);
+    await activate(1);
+    await volumeShows('the cut at the other pane', ({ cut }) => cut.share > 0.01 && Math.abs(cut.height - cutThere.cut.height) > 0.015);
+    await page.getByTestId('volume-close').click();
+    await closed3d();
+    await link(true);
+    check('The cut goes to the pane made active');
     budget.assert();
     check('Click budgets', budget.results);
     const gpu = await desktop.evaluate(async ({ app }) => ({ features: app.getGPUFeatureStatus(), info: await app.getGPUInfo('basic'), metrics: app.getAppMetrics() }));

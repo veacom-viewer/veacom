@@ -110,8 +110,8 @@ series as a video with the export window's defaults: the video's first slice is 
 opened on. It then sends the window the status of a department beta that found a newer release: the notice
 appears, Don't show again keeps it away for that release, and a newer release shows it again. In the 3D view a
 drag marks nothing; a still click marks a point, which the panes beside go to, and a point marked in a pane shows
-in 3D. Cut at slice leaves one half of the volume, with the bone on the cut in grey. The cut goes with the pane's
-slice, but stays when a point marked in 3D pages the pane, and Other half shows the rest. On a CT the assessment
+in 3D. Cut at slice leaves one half of the volume, with the bone on the cut in grey. The cut goes with the active
+pane's slice, but stays when a point marked in 3D pages the pane, and Other half shows the rest. On a CT the assessment
 button opens the pre-op checklist, which the smoke test budgets.
 Last, it opens 3D beside an empty pane and closes that pane, which leaves 3D open. It then closes the only pane left: 3D closes too, the toolbar answers again and the
 series goes back into the pane from the list.
