@@ -252,6 +252,9 @@ export interface ViewState {
   windowMode?: 'dicom' | 'manual';
   /** A calibrated range or paired planar view uses a linear window even when a frame specifies another curve. */
   sharedWindow?: boolean;
+  /** The window was measured on values too close together for the linear window (geometry.ts, rangeWindow): it is LINEAR_EXACT on
+   * frames and planes alike, manual changes included. */
+  exactWindow?: boolean;
   /** Set by `resolveView` while a displayed source frame is shown with its VOI LUT: an index into `Series.voiLuts`. */
   voiLut?: number;
   /** Set by `resolveView` from the displayed source frame: the curve its window follows, manual changes included. */

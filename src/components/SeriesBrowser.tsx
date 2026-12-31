@@ -2,8 +2,8 @@ import { Fragment, useEffect, useRef, useState, useSyncExternalStore } from 'rea
 import type { CSSProperties, DragEvent as ReactDragEvent, MouseEvent as ReactMouseEvent, RefObject } from 'react';
 import { ChevronDown, Eye, EyeOff, Images, Search, Shapes, TriangleAlert, X } from './icons';
 import type { PlannedSeries, Series, Volume } from '../model';
-import { isPaddingValue } from '../imaging/geometry';
-import { voiGrey, windowGrey } from '../imaging/viewState';
+import { isPaddingValue, rangeWindow } from '../imaging/geometry';
+import { measuredExact, voiGrey, windowGrey } from '../imaging/viewState';
 import type { Translator } from '../i18n';
 import { useTranslation } from '../i18n/react';
 import { warningTexts } from '../i18n/core';
@@ -65,6 +65,7 @@ function drawPreview(volume: Volume): ImageData | null {
   const spacing = frame?.spacing ?? volume.series.spacing;
   const rgb = volume.series.components === 3;
   let windowCenter = frame?.windowCenter ?? volume.series.windowCenter, windowWidth = frame?.windowWidth ?? volume.series.windowWidth;
+  let exact: boolean | undefined = measuredExact(volume.series);
   if (!rgb && !(windowWidth > 0 && Number.isFinite(windowCenter))) {
     if (volume.series.modality === 'CT') { windowCenter = 60; windowWidth = 400; }
     else {
@@ -74,7 +75,7 @@ function drawPreview(volume: Volume): ImageData | null {
       for (let index = 0; index < rows * columns; index += stride) { const value = volume.data[base + index]; if (Number.isFinite(value) && !isPaddingValue(volume.series, value, slice)) sample.push(value); }
       sample.sort((a, b) => a - b);
       const low = sample[Math.floor(sample.length * 0.01)] ?? 0, high = sample[Math.floor(sample.length * 0.99)] ?? 1;
-      windowCenter = (low + high) / 2; windowWidth = Math.max(1, high - low);
+      ({ windowCenter, windowWidth, exactWindow: exact } = rangeWindow(low, high, sample.every(Number.isInteger)));
     }
   }
   const aspect = (columns * (spacing[0] || 1)) / (rows * (spacing[1] || 1));
@@ -86,7 +87,7 @@ function drawPreview(volume: Volume): ImageData | null {
   const lut = frame?.voiLut !== undefined && frame.windowWidth === undefined ? volume.series.voiLuts?.[frame.voiLut] : undefined;
   const grey = (value: number) => {
     if (!Number.isFinite(value) || isPaddingValue(volume.series, value, slice)) return 0;
-    const level = Math.min(1, Math.max(0, lut ? voiGrey(lut, value) : windowGrey(value, windowCenter, windowWidth, frame?.voiFunction)));
+    const level = Math.min(1, Math.max(0, lut ? voiGrey(lut, value) : windowGrey(value, windowCenter, windowWidth, exact ? 'LINEAR_EXACT' : frame?.voiFunction)));
     return inverted ? 1 - level : level;
   };
   for (let y = 0; y < height; y += 1) {

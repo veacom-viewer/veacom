@@ -3,6 +3,7 @@ import { t } from '../i18n';
 import type { Annotation, Series, SuvNormalization, Vec3, ViewState, Volume } from '../model';
 import { annotationSourceIndex, planePoints, roiPlane, voxelPlane, type RoiStatistics } from './annotations';
 import { isProjection, sourceFrameSeries, windowPlane, type WindowPlane } from './geometry';
+import type { MeasuredWindow } from './geometry';
 import { usesSourceFrames } from './viewState';
 
 const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
@@ -18,13 +19,13 @@ export function sourceFrameRef(series: Series, index: number): FrameRef {
   return { index, sopInstanceUid: meta?.sopInstanceUid ?? '', sourceFrameNumber: meta?.sourceFrameNumber };
 }
 
-export async function measureWindow(series: Series, view: ViewState, automatic: boolean, volume?: Volume): Promise<Pick<ViewState, 'windowCenter' | 'windowWidth'> | null> {
+export async function measureWindow(series: Series, view: ViewState, automatic: boolean, volume?: Volume): Promise<MeasuredWindow | null> {
   const frame = usesSourceFrames(series, view) ? sourceFrameRef(series, view.slice) : undefined;
   const plane = !frame && !isProjection(series, view) && !view.slab ? windowPlane(series, view) : undefined;
   const result = await sampleSeries(series, { kind: 'window', frame, plane, automatic }, volume);
   if (result === null) return null;
-  const window = result as Pick<ViewState, 'windowCenter' | 'windowWidth'>;
-  if (!Number.isFinite(window.windowCenter) || !Number.isFinite(window.windowWidth) || window.windowWidth < 1) throw new Error('Invalid window range.');
+  const window = result as MeasuredWindow;
+  if (!Number.isFinite(window.windowCenter) || !Number.isFinite(window.windowWidth) || !(window.exactWindow ? window.windowWidth > 0 : window.windowWidth >= 1)) throw new Error('Invalid window range.');
   return window;
 }
 

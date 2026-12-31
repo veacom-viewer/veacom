@@ -1,5 +1,5 @@
 import type { Plane, Series, Vec3, ViewState, Volume } from '../model';
-import { usesSourceFrames } from './viewState';
+import { LINEAR_FROM, usesSourceFrames } from './viewState';
 import { t } from '../i18n';
 
 export const add = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
@@ -309,14 +309,35 @@ export function windowPlane(series: Series, view: ViewState): WindowPlane {
   return { origin, right, down, columns, rows };
 }
 
-function percentileWindow(sorted: Float64Array) {
+/** Whether two values differ by more than the rounding of the numbers they were calculated with. */
+const apart = (low: number, high: number) => high - low > 1e-6 * Math.max(Math.abs(low), Math.abs(high));
+
+/** Whether a volume holds whole numbers only, by its pixels' type or a sample of them: a plane between its voxels does not. */
+function holdsWhole({ data }: Volume): boolean {
+  if (!(data instanceof Float32Array || data instanceof Float64Array)) return true;
+  for (let i = 0, step = Math.max(1, Math.floor(data.length / 1_000_000)); i < data.length; i += step) if (Number.isFinite(data[i]) && !Number.isInteger(data[i])) return false;
+  return true;
+}
+
+export type MeasuredWindow = Pick<ViewState, 'windowCenter' | 'windowWidth' | 'exactWindow'>;
+
+/** The window that shows the values from `low` to `high`, as the engine measures it (native/src/window.rs, range_window): a narrow
+ * range of values between whole numbers is LINEAR_EXACT, since LINEAR draws a range one unit narrower than its width. */
+export function rangeWindow(low: number, high: number, whole: boolean): MeasuredWindow {
+  const range = high - low, windowCenter = low * 0.5 + high * 0.5;
+  return !whole && apart(low, high) && range < LINEAR_FROM ? { windowCenter, windowWidth: range, exactWindow: true } : { windowCenter, windowWidth: Math.max(1, range) };
+}
+
+function percentileWindow(sorted: Float64Array, holds?: () => boolean) {
   if (!sorted.length) return null;
   const percentile = (fraction: number) => {
     const index = (sorted.length - 1) * fraction, lower = Math.floor(index), part = index - lower;
     return sorted[lower] * (1 - part) + sorted[Math.ceil(index)] * part;
   };
-  const low = percentile(0.01), high = percentile(0.99);
-  return { windowCenter: low * 0.5 + high * 0.5, windowWidth: Math.max(1, high - low) };
+  const low = percentile(0.01), high = percentile(0.99), whole = sorted.every(Number.isInteger);
+  // Nearly all values are the same one: the few others are what there is to see.
+  const same = !whole && !apart(low, high);
+  return rangeWindow(same ? sorted[0] : low, same ? sorted[sorted.length - 1] : high, whole || Boolean(holds?.()));
 }
 
 /** Sample the displayed MPR plane from the volume that supplied its pixels. */
@@ -328,7 +349,7 @@ export async function reconstructedWindow(volume: Volume, view: ViewState, autom
   const right = multiply(inverse, plane.right), down = multiply(inverse, plane.down);
   const count = automatic ? Math.min(65_536, length) : length;
   const samples = automatic ? new Float64Array(count) : undefined;
-  let valid = 0, low = Infinity, high = -Infinity, started = performance.now();
+  let valid = 0, low = Infinity, high = -Infinity, whole = true, started = performance.now();
   for (let i = 0; i < count; i++) {
     const index = count === length ? i : Math.floor(i * (length - 1) / (count - 1));
     const x = index % plane.columns, y = Math.floor(index / plane.columns);
@@ -336,7 +357,7 @@ export async function reconstructedWindow(volume: Volume, view: ViewState, autom
     const value = sampleAtIndex(volume, point, series.dimensions, true);
     if (value !== null && Number.isFinite(value)) {
       if (samples) samples[valid++] = value;
-      else { low = Math.min(low, value); high = Math.max(high, value); }
+      else { low = Math.min(low, value); high = Math.max(high, value); whole = whole && Number.isInteger(value); }
     }
     if (i % 8192 === 8191 && performance.now() - started > 8) {
       await new Promise(resolve => setTimeout(resolve, 0));
@@ -344,12 +365,12 @@ export async function reconstructedWindow(volume: Volume, view: ViewState, autom
       started = performance.now();
     }
   }
-  if (samples) return percentileWindow(samples.subarray(0, valid).sort());
-  return low <= high ? { windowCenter: low * 0.5 + high * 0.5, windowWidth: Math.max(1, high - low) } : null;
+  if (samples) return percentileWindow(samples.subarray(0, valid).sort(), () => holdsWhole(volume));
+  return low <= high ? rangeWindow(low, high, whole || holdsWhole(volume)) : null;
 }
 
 /** A bounded, deterministic 1st–99th percentile window, excluding DICOM padding. */
-export function autoWindow(volume: Volume, sourceFrame?: number): { windowCenter: number; windowWidth: number } | null {
+export function autoWindow(volume: Volume, sourceFrame?: number): MeasuredWindow | null {
   if (volume.series.components === 3 || volume.data.length === 0) return null;
   const frameLength = volume.series.dimensions[0] * volume.series.dimensions[1];
   const selectedFrame = sourceFrame ?? volume.sourceFrameIndex;
@@ -372,7 +393,7 @@ export function autoWindow(volume: Volume, sourceFrame?: number): { windowCenter
 
 /** The slice's whole value range, its padding left out (key 1, VEAcom 1.x's full range); a reconstruction
  * takes the volume's. */
-export function fullRangeWindow(volume: Volume, sourceFrame?: number): { windowCenter: number; windowWidth: number } | null {
+export function fullRangeWindow(volume: Volume, sourceFrame?: number): MeasuredWindow | null {
   if (volume.series.components === 3 || volume.data.length === 0) return null;
   const frameLength = volume.series.dimensions[0] * volume.series.dimensions[1];
   const selectedFrame = sourceFrame ?? volume.sourceFrameIndex;
@@ -381,14 +402,15 @@ export function fullRangeWindow(volume: Volume, sourceFrame?: number): { windowC
   const offset = selectedFrame === undefined || volume.sourceFrameIndex !== undefined ? 0 : selectedFrame * frameLength;
   const available = selectedFrame === undefined ? volume.data.length : frameLength;
   if (offset + available > volume.data.length) return null;
-  let low = Infinity, high = -Infinity;
+  let low = Infinity, high = -Infinity, whole = true;
   for (let index = offset; index < offset + available; index++) {
     const value = volume.data[index];
     if (!Number.isFinite(value) || isPaddingValue(volume.series, value, volume.sourceFrameIndex ?? Math.floor(index / frameLength))) continue;
     if (value < low) low = value;
     if (value > high) high = value;
+    whole = whole && Number.isInteger(value);
   }
-  return low > high ? null : { windowCenter: (low + high) / 2, windowWidth: Math.max(1, high - low) };
+  return low > high ? null : rangeWindow(low, high, whole);
 }
 
 function segmentDistanceSquared(point: Vec3, start: Vec3, end: Vec3): number {

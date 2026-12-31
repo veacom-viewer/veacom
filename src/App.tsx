@@ -80,8 +80,8 @@ import { AlignmentSection } from './components/AlignmentSection';
 import { quantityScale, sameRangeWindow, SUV_PRESETS, suvPresetFor, suvWindowText, windowFor } from './imaging/quantity';
 import { SlotViewStore } from './ui/slotViewStore';
 
-const FAST_VIEW_KEYS = new Set(['slice', 'windowWidth', 'windowCenter', 'windowMode', 'sharedWindow', 'zoom', 'pan', 'rotation']);
-const WINDOW_ONLY_KEYS = new Set(['windowWidth', 'windowCenter', 'windowMode', 'sharedWindow']);
+const FAST_VIEW_KEYS = new Set(['slice', 'windowWidth', 'windowCenter', 'windowMode', 'sharedWindow', 'exactWindow', 'zoom', 'pan', 'rotation']);
+const WINDOW_ONLY_KEYS = new Set(['windowWidth', 'windowCenter', 'windowMode', 'sharedWindow', 'exactWindow']);
 const volumeDataIds = new WeakMap<Volume['data'], number>();
 let nextVolumeDataId = 1;
 function dataIdentity(data: Volume['data']): number {
@@ -1424,7 +1424,7 @@ export default function App() {
       if (onStack && !(usesSourceFrames(stack, slot.view) && !isProjection(stack, slot.view))) return slot;
       if (place === joined.leadAt) {
         if (!onStack) return slot;
-        const set = slot.view.windowMode === 'manual' ? { windowMode: slot.view.windowMode, windowCenter: slot.view.windowCenter, windowWidth: slot.view.windowWidth } : {};
+        const set = slot.view.windowMode === 'manual' ? { windowMode: slot.view.windowMode, windowCenter: slot.view.windowCenter, windowWidth: slot.view.windowWidth, exactWindow: slot.view.exactWindow } : {};
         return { id: slot.id, seriesId: reference.id, unfused: slot.unfused, stack: { id: stack.id, view: slot.view }, view: { ...defaultView(reference), ...set, inverted: slot.view.inverted } };
       }
       // The stack's slice at the place: in the view the pane has on the stack, or had on it before it went to the image.
@@ -1858,7 +1858,7 @@ export default function App() {
       return current.map(original => {
         if (original.id === slotId) return { ...original, view: nextView };
         if ((sharedWindow || sharedLook) && original.seriesId === selected.seriesId) return { ...original, view: { ...original.view,
-          ...(sharedWindow ? { windowWidth: nextView.windowWidth, windowCenter: nextView.windowCenter, windowMode: nextView.windowMode, sharedWindow: nextView.sharedWindow } : {}),
+          ...(sharedWindow ? { windowWidth: nextView.windowWidth, windowCenter: nextView.windowCenter, windowMode: nextView.windowMode, sharedWindow: nextView.sharedWindow, exactWindow: nextView.exactWindow } : {}),
           ...(sharedLook ? { inverted: nextView.inverted, palette: nextView.palette } : {}) } };
         let slot = original;
         const other = slot.seriesId ? displayVolumesRef.current.get(slot.seriesId) : undefined;
@@ -1872,7 +1872,7 @@ export default function App() {
           const oneScale = windowed && volume?.series.modality === 'CT' && other?.series.modality === 'CT';
           slot = { ...slot, view: { ...slot.view,
             ...(framed ? { zoom: slot.view.zoom * zoomed, pan: [slot.view.pan[0] + shifted[0], slot.view.pan[1] + shifted[1]] as [number, number] } : {}),
-            ...(oneScale ? { windowWidth: nextView.windowWidth, windowCenter: nextView.windowCenter, windowMode: 'manual' as const } : {}) } };
+            ...(oneScale ? { windowWidth: nextView.windowWidth, windowCenter: nextView.windowCenter, exactWindow: nextView.exactWindow, windowMode: 'manual' as const } : {}) } };
         }
         if (!position || !volume || !other || !source || !selected.seriesId || !slot.seriesId || isProjection(other.series, slot.view)) return slot;
         const target: Pane = { series: other.series, view: slot.view };
@@ -2325,7 +2325,7 @@ export default function App() {
   const applyDeviceLook = (pet: Series, slotId: string | null) => {
     const look = DEVICE_LOOKS[deviceMaker(pet)];
     setFusionPalette(look.palette); setFusionBlend(look.blend); setFusionOpacity(look.opacity); setFusionUpper(look.upperSuv); setFusionDeviceMode(true);
-    if (slotId) updateView(slotId, { windowWidth: look.ctWindow[0], windowCenter: look.ctWindow[1], windowMode: 'manual' });
+    if (slotId) updateView(slotId, { windowWidth: look.ctWindow[0], windowCenter: look.ctWindow[1], exactWindow: false, windowMode: 'manual' });
   };
   /** Fuses `pet` over `ct`, shown in the pane `slotId`. A PET without SUV is fused on its own values. `quiet`: an arrangement's
    * own notice says it (that the PET has no SUV is still said). */
@@ -2778,7 +2778,7 @@ export default function App() {
     const toActive = crosshair && origin ? transformBetween(alignmentsRef.current, origin.series, volume.series) : null;
     const center = crosshair && toActive ? applyPoint(toActive, crosshair) : indexToWorld(volume.series, volume.series.dimensions.map(n => (n - 1) / 2) as Vec3);
     const panes = (['axial', 'coronal', 'sagittal'] as Plane[]).map(plane => ({ id: crypto.randomUUID(), seriesId: volume.series.id,
-      view: { ...defaultView(volume.series), windowMode: windowed.windowMode, windowCenter: windowed.windowCenter, windowWidth: windowed.windowWidth, mode: 'mpr' as const, plane, slice: sliceAtWorld(volume.series, plane, center), pan: [0, 0] as [number, number] } }));
+      view: { ...defaultView(volume.series), windowMode: windowed.windowMode, windowCenter: windowed.windowCenter, windowWidth: windowed.windowWidth, exactWindow: windowed.exactWindow, mode: 'mpr' as const, plane, slice: sliceAtWorld(volume.series, plane, center), pan: [0, 0] as [number, number] } }));
     setSlots(panes); setActiveId(panes[0].id); setLayout([1, 3]); setCrosshair(center); setCrosshairSeriesId(volume.series.id); setSettings(current => ({ ...current, linked: true }));
   };
 
@@ -3024,7 +3024,7 @@ export default function App() {
           if (event.key === '0') { key('preset-dicom'); applyDicomWindow(); return; }
           if (event.key === '1') { key('preset-full-range'); applyFullRange(); return; }
           const preset = PRESETS.find(item => item.digit === event.key);
-          if (preset) { key(`preset-${kebab(preset.key)}`); updateView(liveActiveSlot().id, { windowCenter: preset.center, windowWidth: preset.width }); }
+          if (preset) { key(`preset-${kebab(preset.key)}`); updateView(liveActiveSlot().id, { windowCenter: preset.center, windowWidth: preset.width, exactWindow: false }); }
           return;
         }
         if (!event.shiftKey && event.key.toLowerCase() === 'i') { event.preventDefault(); key('invert'); const current = liveActiveSlot(); updateView(current.id, { inverted: !current.view.inverted }); return; }
@@ -3424,7 +3424,7 @@ export default function App() {
       <ToolButton icon={<Glyph name="presets" />} label={`${t('toolbar.windowPresets')}: ${windowPresetName}`} testId="tool-window-presets" popup="menu" indicator expanded={menu === 'preset'} disabled={noImage || rgb} onClick={() => toggleMenu('preset')} />
       {menu === 'preset' && <Menu label={t('toolbar.windowPresets')} onClose={closeMenu}>
         {suvActive && SUV_PRESETS.map(preset => <MenuItem key={preset.key} kind="radio" checked={currentSuvPreset?.key === preset.key} testId={`preset-${preset.key}`} onClick={() => act(() => applySuvPreset(preset.to))}>{t(`preset.${preset.key}` as const)}</MenuItem>)}
-        {!suvActive && PRESETS.map(preset => <MenuItem key={preset.key} kind="radio" checked={currentPreset?.key === preset.key} testId={`preset-${preset.key}`} meta={`${preset.width} / ${preset.center}`} shortcut={singleKey(preset.digit)} onClick={() => act(() => { updateView(activeSlot.id, { windowCenter: preset.center, windowWidth: preset.width }); offerKeep.current(activeSlot.id); })}>{presetName(preset)}</MenuItem>)}
+        {!suvActive && PRESETS.map(preset => <MenuItem key={preset.key} kind="radio" checked={currentPreset?.key === preset.key} testId={`preset-${preset.key}`} meta={`${preset.width} / ${preset.center}`} shortcut={singleKey(preset.digit)} onClick={() => act(() => { updateView(activeSlot.id, { windowCenter: preset.center, windowWidth: preset.width, exactWindow: false }); offerKeep.current(activeSlot.id); })}>{presetName(preset)}</MenuItem>)}
         <MenuDivider />
         <MenuItem testId="preset-full-range" disabled={framePending} shortcut={singleKey('1')} onClick={() => act(applyFullRange)}>{t('preset.fullRange')}</MenuItem>
         <MenuItem testId="preset-auto" disabled={framePending} shortcut={singleKey('Shift+A')} onClick={() => act(applyAutoWindow)}>{t('toolbar.autoWindow')}</MenuItem>
@@ -3692,7 +3692,7 @@ export default function App() {
               <WindowInput kind="width" value={activeDisplayView.windowWidth} curve={activeDisplayView.voiFunction} disabled={!activeVolume || rgb} change={windowWidth => updateView(activeSlot.id, { windowWidth })} />
               <WindowInput kind="level" value={activeDisplayView.windowCenter} disabled={!activeVolume || rgb} change={windowCenter => updateView(activeSlot.id, { windowCenter })} />
             </div>
-            <div className="preset-buttons" role="group" aria-label={t('toolbar.windowPresets')}>{PRESETS.map(preset => <button data-action={`preset-${kebab(preset.key)}`} key={preset.key} type="button" aria-pressed={currentPreset?.key === preset.key} className={currentPreset?.key === preset.key ? 'is-active' : ''} disabled={!activeImageSeries || rgb} onClick={() => updateView(activeSlot.id, { windowWidth: preset.width, windowCenter: preset.center })}><span>{presetName(preset)}</span><small>{preset.width} / {preset.center}</small></button>)}</div>
+            <div className="preset-buttons" role="group" aria-label={t('toolbar.windowPresets')}>{PRESETS.map(preset => <button data-action={`preset-${kebab(preset.key)}`} key={preset.key} type="button" aria-pressed={currentPreset?.key === preset.key} className={currentPreset?.key === preset.key ? 'is-active' : ''} disabled={!activeImageSeries || rgb} onClick={() => updateView(activeSlot.id, { windowWidth: preset.width, windowCenter: preset.center, exactWindow: false })}><span>{presetName(preset)}</span><small>{preset.width} / {preset.center}</small></button>)}</div>
             <div className="inline-actions"><button data-action="preset-auto" type="button" className="text-button" disabled={!activeVolume || rgb || framePending} onClick={applyAutoWindow}>{t('inspector.autoWindowRange')}</button><button type="button" className="text-button" disabled={!activeVolume || rgb} onClick={applyDicomWindow}>{t('toolbar.dicomWindow')}</button></div>
           </PanelSection>
           <PanelSection id="color" title={t('inspector.colorSection')} open={openSections.has('color')} onToggle={toggleSection}>

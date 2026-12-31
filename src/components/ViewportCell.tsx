@@ -40,7 +40,7 @@ function ViewportFooter({ slotId, fallbackView, slotStore, volume, metadata, loa
     <SliceBar count={at.total} position={at.place} valueText={projected ? `${projectionAngle(at.place)}°` : `${shownSlice(volume.series, requestedView, atSlice, count, joined).number} / ${at.total}`}
       label={projected ? t('projection.slider') : usesSourceFrames(volume.series, requestedView) ? t('viewport.sourceFrameSlider') : t('viewport.sliceSlider', { plane: t(`planeLower.${requestedView.plane}` as const) })}
       onPosition={toPlace} touchpadSpeed={touchpadSpeed} />
-    <span data-export-label>{displayView.voiLut !== undefined ? t('viewport.voiLut') : windowText ?? `W ${general(displayView.windowWidth)} · L ${general(displayView.windowCenter)}${displayView.voiFunction ? ` · ${t(displayView.voiFunction === 'SIGMOID' ? 'viewport.sigmoid' : 'viewport.linearExact')}` : ''}`}</span>
+    <span data-export-label>{displayView.voiLut !== undefined ? t('viewport.voiLut') : windowText ?? `W ${general(displayView.windowWidth)} · L ${general(displayView.windowCenter)}${displayView.voiFunction && !displayView.exactWindow ? ` · ${t(displayView.voiFunction === 'SIGMOID' ? 'viewport.sigmoid' : 'viewport.linearExact')}` : ''}`}</span>
     <span className="zoom-indicator">{Math.round(displayView.zoom * 100)}%</span>
   </footer>;
 }

@@ -3,6 +3,7 @@
 import type { Plane, Series, ViewState } from '../model';
 import type { MessageKey } from '../i18n';
 import { acquiredPlane, getPlaneFrame, sliceAtWorld } from '../imaging/geometry';
+import { measuredExact } from '../imaging/viewState';
 import { bodyWeightFactor, windowFor, windowIn, type QuantityUnit, type QuantityWindow } from '../imaging/quantity';
 import { findRole, frameInView, ofKind, type RoleSpec } from './roles';
 import { BUILTIN_ARRANGEMENTS, COMPARISONS, PET_CT, PET_FOLLOW_UP } from './builtin';
@@ -170,7 +171,8 @@ export function paneView(series: Series, spec: PaneSpec, base: ViewState): ViewS
   const frame = spec.view ? frameInView(series, spec.view) : -1;
   if (frame >= 0) {
     const common = base.windowMode === 'manual' ? base : series;
-    view = { ...view, slice: frame, windowMode: 'manual', sharedWindow: true, windowCenter: common.windowCenter, windowWidth: common.windowWidth };
+    view = { ...view, slice: frame, windowMode: 'manual', sharedWindow: true, windowCenter: common.windowCenter, windowWidth: common.windowWidth,
+      exactWindow: common === base ? base.exactWindow : measuredExact(series) };
   }
   const display = spec.display;
   if (display?.palette) view.palette = display.palette === 'gray' ? undefined : display.palette;

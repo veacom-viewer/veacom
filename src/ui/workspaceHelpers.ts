@@ -238,7 +238,7 @@ export function besideView(item: Series, base: ViewState, beside: Pane): ViewSta
   const oneScale = item.modality === 'CT' && beside.series.modality === 'CT';
   return {
     ...like, slice, zoom: theirs.zoom, pan: [...theirs.pan],
-    ...(oneScale ? { windowCenter: theirs.windowCenter, windowWidth: theirs.windowWidth, windowMode: 'manual' as const } : {}),
+    ...(oneScale ? { windowCenter: theirs.windowCenter, windowWidth: theirs.windowWidth, exactWindow: theirs.exactWindow, windowMode: 'manual' as const } : {}),
   };
 }
 

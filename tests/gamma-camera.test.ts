@@ -173,3 +173,12 @@ it('opens anterior and posterior views at the same scale despite different frame
   const panes = WHOLE_BODY.panes.map(pane => renderedView(volume, paneView(body, pane, view())));
   assert.deepEqual(panes.map(pane => [pane.windowCenter, pane.windowWidth, pane.voiFunction]), [[600, 1200, undefined], [600, 1200, undefined]]);
 });
+
+it('keeps a window measured on small values exact in anterior and posterior views', () => {
+  const small: Partial<Series> = { windowCenter: 0.25, windowWidth: 0.4, windowFromPixels: true, voiFunction: 'LINEAR_EXACT' }, body = { ...wholeBody(), ...small };
+  const volume = { series: body, data: new Float32Array(0) };
+  for (const [base, width] of [[view({ windowMode: 'dicom', windowCenter: 0.25, windowWidth: 0.4 }), 0.4], [view({ windowMode: 'manual', windowCenter: 0.25, windowWidth: 0.1, exactWindow: true }), 0.1]] as const) {
+    const panes = WHOLE_BODY.panes.map(pane => renderedView(volume, paneView(body, pane, base)));
+    assert.deepEqual(panes.map(pane => [pane.windowCenter, pane.windowWidth, pane.voiFunction]), [[0.25, width, 'LINEAR_EXACT'], [0.25, width, 'LINEAR_EXACT']]);
+  }
+});

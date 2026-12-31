@@ -146,3 +146,50 @@ describe('window curves (VOI LUT Function)', () => {
     assert.equal(resolveView(inheritedVolume, { ...initial, slice: 2 }).voiFunction, undefined);
   });
 });
+
+describe('a window measured on small values', () => {
+  const exact = { windowCenter: 0.0015, windowWidth: 0.002, voiFunction: 'LINEAR_EXACT' as const };
+  const bare = series.frameMetadata!.map(({ windowCenter: _center, windowWidth: _width, ...frame }) => frame);
+  const map: Volume = { series: { ...series, ...exact, windowFromPixels: true, frameMetadata: bare }, data: new Float32Array(12) };
+  const opened: ViewState = { ...initial, windowCenter: exact.windowCenter, windowWidth: exact.windowWidth };
+  const coronal = { mode: 'mpr' as const, plane: 'coronal' as const, slice: 1 };
+
+  it('stays exact on frames and planes, opened and changed by hand', () => {
+    for (const start of [resolveView(map, opened), patchView(map, opened, coronal)]) {
+      assertFields(start, { ...exact, exactWindow: true });
+      const dragged = patchView(map, start, { windowWidth: 0.0004, windowCenter: 0.001 });
+      assertFields(dragged, { windowMode: 'manual', windowWidth: 0.0004, windowCenter: 0.001, voiFunction: 'LINEAR_EXACT' });
+      assertFields(patchView(map, dragged, coronal), { windowWidth: 0.0004, voiFunction: 'LINEAR_EXACT' });
+      assertFields(patchView(map, dragged, { mode: 'source', plane: 'axial', slice: 2 }), { windowWidth: 0.0004, voiFunction: 'LINEAR_EXACT' });
+      assertFields(patchView(map, dragged, { windowMode: 'dicom', windowCenter: exact.windowCenter, windowWidth: exact.windowWidth }), exact);
+    }
+    const settled = resolveView(map, opened);
+    assert.equal(resolveView(map, settled), settled);
+  });
+  it('is exact where the reader measures it, whatever window the series states, until it is reset', () => {
+    // The file states 100/200; the reader asks for the automatic window of a frame and of a plane.
+    for (const start of [initial, patchView(volume, initial, coronal)]) {
+      const measured = patchView(volume, start, { windowCenter: 0.0015, windowWidth: 0.002, exactWindow: true });
+      assertFields(measured, { ...exact, windowMode: 'manual' });
+      assertFields(patchView(volume, measured, { windowWidth: 0.001 }), { windowWidth: 0.001, voiFunction: 'LINEAR_EXACT' });
+      const reset = patchView(volume, measured, { windowMode: 'dicom', windowCenter: 100, windowWidth: 40 });
+      assertFields(reset, { windowCenter: 100, windowWidth: 40, voiFunction: undefined, exactWindow: undefined });
+    }
+  });
+  it('gives way to a calibrated range, which is linear, and comes back over one', () => {
+    const calibrated = patchView(map, resolveView(map, opened), { windowMode: 'manual', sharedWindow: true, exactWindow: false, windowCenter: 3, windowWidth: 6 });
+    assertFields(calibrated, { windowWidth: 6, voiFunction: undefined });
+    assertFields(patchView(map, calibrated, coronal), { windowWidth: 6, voiFunction: undefined });
+    assertFields(patchView(map, calibrated, { windowCenter: 0.0015, windowWidth: 0.002, exactWindow: true }), exact);
+  });
+  it('is drawn on planes too where the file states it for small values', () => {
+    const stated: Volume = { ...map, series: { ...map.series, windowFromPixels: undefined, frameMetadata: bare.map(frame => ({ ...frame, ...exact })) } };
+    assertFields(patchView(stated, resolveView(stated, opened), coronal), exact);
+    // A map from 0 to 3: LINEAR would leave its upper third white. Whole numbers and wide windows are linear on planes.
+    const states = (windowWidth: number, pixelType: Series['pixelType']): Volume => ({ ...stated, series: { ...stated.series, windowWidth, pixelType } });
+    const onPlane = (windowWidth: number, pixelType: Series['pixelType']) => patchView(states(windowWidth, pixelType), { ...opened, windowWidth }, coronal).voiFunction;
+    assert.deepEqual([onPlane(3, 'float32'), onPlane(3, 'int16'), onPlane(400, 'float32')], ['LINEAR_EXACT', undefined, undefined]);
+    const dragged = patchView(states(3, 'float32'), { ...opened, voiFunction: 'LINEAR_EXACT' }, { windowCenter: 0.3, windowWidth: 0.4 });
+    assertFields(patchView(states(3, 'float32'), dragged, coronal), { windowWidth: 0.4, voiFunction: 'LINEAR_EXACT' });
+  });
+});

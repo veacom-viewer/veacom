@@ -1385,6 +1385,27 @@ mod tests {
                 "from 0.5 to 3.5, both gates' own windows"
             );
         }
+        // Small values: gate 1's middle frame holds 1 alone, gate 2's 3 to 3.25, whose LINEAR_EXACT both then have.
+        let mut small = gated(2, 2, 1, "4", &[1, 2]);
+        let pixels = small.element(Tag(0x7fe0, 0x0010)).unwrap();
+        let mut pixels: Vec<u16> = pixels.to_multi_int().unwrap();
+        for (i, pixel) in pixels.iter_mut().enumerate() {
+            *pixel = *pixel * 1000 + if *pixel == 3 && i % 2 == 1 { 250 } else { 0 };
+        }
+        small.put(DataElement::new(
+            Tag(0x7fe0, 0x0010),
+            VR::OW,
+            PrimitiveValue::U16(pixels.into()),
+        ));
+        small.put(ds(Tag(0x0028, 0x1053), "0.001"));
+        small.put(ds(Tag(0x0028, 0x1052), "0"));
+        let sources = import_one(small);
+        assert_eq!(sources.len(), 2);
+        for source in &sources {
+            let info = &source.info;
+            assert_eq!(info.voi_function, Some("LINEAR_EXACT"));
+            assert_eq!((info.window_center, info.window_width), (2.125, 2.25));
+        }
         // A summed SPECT keeps its own: its middle frame holds 2.
         let summed = import_one(spect(4, Some("4"), None));
         assert_eq!(

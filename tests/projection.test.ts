@@ -75,7 +75,13 @@ describe('a window in SUV', () => {
     assert.equal(suvWindowText(gml, { ...view, voiFunction: 'LINEAR_EXACT' }), 'SUV 0.4375–0.5625');
     assert.equal(windowIn(gml, { ...view, voiFunction: 'SIGMOID' }, 'SUV'), null);
     assert.equal(suvWindowText(gml, { ...view, voiFunction: 'SIGMOID' }), null);
-    assert.equal(windowFor(gml, { unit: 'SUV', from: 0, to: 5 })!.sharedWindow, true);
+    // One the reader measured reads like the others, to a tenth.
+    assert.equal(suvWindowText(gml, { windowCenter: 3.94, windowWidth: 7.8, voiFunction: 'LINEAR_EXACT', exactWindow: true }), 'SUV 0–7.8');
+    // A pane that took its window from another one of the PET has the function of its own last picture beside it.
+    const taken = { windowCenter: 3.9, windowWidth: 7.8, exactWindow: true, sharedWindow: true }, stale = { ...windowFor(gml, { unit: 'SUV', from: 0, to: 5 })!, exactWindow: undefined, voiFunction: 'LINEAR_EXACT' as const };
+    assert.deepEqual([windowIn(gml, taken, 'SUV'), windowIn(gml, stale, 'SUV')], [{ unit: 'SUV', from: 0, to: 7.8 }, { unit: 'SUV', from: 0, to: 5 }]);
+    const range = windowFor(gml, { unit: 'SUV', from: 0, to: 5 })!;
+    assert.deepEqual([range.sharedWindow, range.exactWindow], [true, false]);
   });
   it('draws exactly the SUV range asked for, through the renderer\'s linear window', () => {
     for (const item of [pet, gml]) {

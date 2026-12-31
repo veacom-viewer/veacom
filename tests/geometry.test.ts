@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { rangeWindow, type MeasuredWindow } from '../src/imaging/geometry';
+import { windowGrey } from '../src/imaging/viewState';
 import { assertClose } from './support';
 import type { Series, Vec3, ViewState } from '../src/model';
 import { acquiredPlane, autoWindow, fullRangeWindow, getPlaneFrame, sameFacing, indexToWorld, inverse3, isPaddingValue, orientationLabel, reconstructedWindow, sampleVolume, screenMapping, screenToWorld, sliceAtWorld, sliceCount, sourceFrameSeries, windowPlane, worldToIndex, worldToScreen } from '../src/imaging/geometry';
@@ -295,6 +297,51 @@ describe('full range window (key 1)', () => {
     assert.deepEqual(fullRangeWindow(volume, 1), { windowCenter: 50, windowWidth: 1 });
     assert.deepEqual(fullRangeWindow(volume), { windowCenter: 0, windowWidth: 2000 });
     assert.equal(fullRangeWindow({ ...volume, series: { ...series, components: 3 } }), null);
+  });
+  it('draws exactly the range of values between whole numbers, also of ones within a single unit', async () => {
+    const data = Float64Array.from({ length: 120 }, (_, i) => 0.0005 + i * 0.00002), volume = { series: base, data }, shown = { ...view, mode: 'mpr' as const, plane: 'axial' as const };
+    const drawn = (window: MeasuredWindow | null, low: number, high: number) => {
+      const { windowCenter, windowWidth, exactWindow } = window!;
+      assert.equal(exactWindow, true);
+      assertClose(windowGrey(low, windowCenter, windowWidth, 'LINEAR_EXACT'), 0, 6);
+      assertClose(windowGrey((low + high) / 2, windowCenter, windowWidth, 'LINEAR_EXACT'), 0.5, 6);
+      assertClose(windowGrey(high, windowCenter, windowWidth, 'LINEAR_EXACT'), 1, 6);
+    };
+    drawn(fullRangeWindow(volume), data[0], data[119]);
+    drawn(fullRangeWindow(volume, 1), data[20], data[39]);
+    drawn(autoWindow(volume), data[0] + 119 * 0.00002 * 0.01, data[119] - 119 * 0.00002 * 0.01);
+    const plane = (await reconstructedWindow(volume, shown, false, () => true))!;
+    // Slice 3 of 6 holds the values 40 to 59.
+    drawn(plane, data[40], data[59]);
+    assert.equal((await reconstructedWindow(volume, shown, true, () => true))!.exactWindow, true);
+  });
+  it('is measured as the engine measures it (native/src/window.rs)', () => {
+    assert.deepEqual(rangeWindow(0.25, 0.75, false), { windowCenter: 0.5, windowWidth: 0.5, exactWindow: true });
+    assert.deepEqual(rangeWindow(0, 99.5, false), { windowCenter: 49.75, windowWidth: 99.5, exactWindow: true });
+    assert.deepEqual(rangeWindow(0, 3, true), { windowCenter: 1.5, windowWidth: 3 });
+    assert.deepEqual(rangeWindow(0, 1, true), { windowCenter: 0.5, windowWidth: 1 });
+    assert.deepEqual(rangeWindow(0.5, 100.5, false), { windowCenter: 50.5, windowWidth: 100 });
+    assert.deepEqual(rangeWindow(0.25, 0.25, false), { windowCenter: 0.25, windowWidth: 1 });
+    assert.equal(rangeWindow(-1000, -1000 + 3e-13, false).windowWidth, 1);
+    assert.deepEqual(rangeWindow(0, 1e-9, false), { windowCenter: 5e-10, windowWidth: 1e-9, exactWindow: true });
+  });
+  it('stays linear on a tilted plane of whole numbers, and is no rounding on one of a single value', async () => {
+    const tilted = { ...view, mode: 'mpr' as const, plane: 'axial' as const, oblique: [11, 7] as [number, number] };
+    const whole = Array.from({ length: 120 }, (_, i) => i % 50), fill = Array.from({ length: 120 }, () => -1000);
+    for (const data of [Int16Array.from(whole), Float32Array.from(whole), Int16Array.from(fill), Float32Array.from(fill), Float32Array.from(fill, value => value + 0.1)]) for (const automatic of [true, false]) {
+      const window = (await reconstructedWindow({ series: base, data }, tilted, automatic, () => true))!;
+      assert.equal(window.exactWindow, undefined);
+      assert.ok(window.windowWidth >= 1);
+    }
+    const small = (await reconstructedWindow({ series: base, data: Float32Array.from(whole, value => value / 1000) }, tilted, true, () => true))!;
+    assert.ok(small.exactWindow && small.windowWidth < 0.05);
+  });
+  it('shows the few other values where nearly all are the same', () => {
+    const data = new Float32Array(40_000); data[7] = 0.25; data[900] = 0.5;
+    const series: Series = { ...base, dimensions: [200, 200, 1] };
+    assert.deepEqual(autoWindow({ series, data }), { windowCenter: 0.25, windowWidth: 0.5, exactWindow: true });
+    // Whole numbers as before.
+    assert.deepEqual(autoWindow({ series, data: Int16Array.from(data, value => value * 4) }), { windowCenter: 0, windowWidth: 1 });
   });
 });
 

@@ -9,6 +9,14 @@ export function displayWindowWidth(width: number, curve?: VoiFunction): number {
   return Number.isFinite(width) && (curve ? width > 0 : width >= 1) ? width : 1;
 }
 
+/** Ranges from here on are drawn with LINEAR even when their values are not whole numbers (native/src/window.rs, LINEAR_FROM). */
+export const LINEAR_FROM = 100;
+
+/** The engine measured the series' window on values too close together for LINEAR (native/src/window.rs, range_window). */
+export function measuredExact(series: Series): boolean {
+  return series.windowFromPixels === true && series.voiFunction === 'LINEAR_EXACT';
+}
+
 export function resolveView(volume: Volume, view: ViewState): ViewState {
   // A projection pages through angles even while renderedView shows the single acquired preview frame.
   const source = usesSourceFrames(volume.series, view) || (volume.sourceFrameIndex !== undefined && !view.projection);
@@ -17,10 +25,15 @@ export function resolveView(volume: Volume, view: ViewState): ViewState {
   const frame = volume.series.frameMetadata?.[slice];
   const frameHasWindow = Number.isFinite(frame?.windowWidth) && frame!.windowWidth! > 0;
   // The displayed frame's window curve shapes manual windows too: dragging changes the centre and width
-  // of the same curve rather than jumping to a straight one. Reconstructed planes stay linear.
-  const voiFunction = source && (!view.sharedWindow || view.windowMode === 'dicom')
+  // of the same curve rather than jumping to a straight one. Reconstructed planes stay linear, but for the windows
+  // LINEAR cannot draw: one measured on values close together, and a series' own LINEAR_EXACT as narrow.
+  const curve = source && (!view.sharedWindow || view.windowMode === 'dicom')
     ? (frameHasWindow ? frame?.voiFunction : frame?.voiFunction ?? volume.series.voiFunction)
     : undefined;
+  const narrow = measuredExact(volume.series) || (!source && volume.series.voiFunction === 'LINEAR_EXACT'
+    && volume.series.windowWidth < (volume.series.pixelType?.startsWith('float') ? LINEAR_FROM : 1));
+  const exact = view.windowMode === 'dicom' ? narrow : view.exactWindow ?? (narrow && !view.sharedWindow);
+  const voiFunction = exact ? 'LINEAR_EXACT' as const : curve;
   if (view.windowMode === 'dicom' && source) {
     center = Number.isFinite(frame?.windowCenter) ? frame!.windowCenter! : volume.series.windowCenter;
     width = frameHasWindow ? frame!.windowWidth! : volume.series.windowWidth;
@@ -30,8 +43,9 @@ export function resolveView(volume: Volume, view: ViewState): ViewState {
   }
   width = displayWindowWidth(width, voiFunction);
   if ((!source || (view.mode === 'source' && view.plane === 'axial' && !view.oblique?.some(Boolean)))
-    && slice === view.slice && center === view.windowCenter && width === view.windowWidth && voiLut === view.voiLut && voiFunction === view.voiFunction) return view;
-  return { ...view, ...(source ? { mode: 'source' as const, plane: 'axial' as const, oblique: undefined } : {}), slice, windowCenter: center, windowWidth: width, voiLut, voiFunction };
+    && slice === view.slice && center === view.windowCenter && width === view.windowWidth && voiLut === view.voiLut && voiFunction === view.voiFunction
+    && exact === (view.exactWindow === true)) return view;
+  return { ...view, ...(source ? { mode: 'source' as const, plane: 'axial' as const, oblique: undefined } : {}), slice, windowCenter: center, windowWidth: width, voiLut, voiFunction, exactWindow: exact || undefined };
 }
 
 /**
