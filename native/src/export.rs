@@ -214,6 +214,7 @@ fn write_media(
         let mut obj = OpenFileOptions::new()
             .from_reader(&mut handle)
             .with_context(|| format!("Cannot parse DICOM {}", source.path.display()))?;
+        crate::unknown_vr::restore(&mut obj);
         let name = format!("IM{:06}", i + 1);
         let destination = image_dir.join(&name);
         if opts.anonymize {
@@ -539,6 +540,15 @@ impl IdentityMap {
                 } else {
                     obj.put_str(tag, vr, "");
                 }
+                continue;
+            }
+            // What is still without its type cannot be looked into: it can hold a name. The full cleanup empties or
+            // refuses such an element by its own table, but for the sequences it only goes through.
+            if vr == VR::UN
+                && tag.0 != 0x7fe0
+                && (!full || confidentiality::action(tag) == Some(Action::Recurse))
+            {
+                obj.remove_element(tag);
                 continue;
             }
             if remap_uid(tag)

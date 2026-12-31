@@ -225,6 +225,7 @@ fn prepare(
     let mut obj = OpenFileOptions::new()
         .from_reader(Cursor::new(&raw))
         .with_context(|| format!("Cannot parse DICOM {}", source.path.display()))?;
+    crate::unknown_vr::restore(&mut obj);
     if opts.anonymize {
         clean_instance(&mut obj, opts, identity, warnings, name)?;
     }
@@ -343,6 +344,7 @@ fn plan(sources: &[Arc<SourceFile>], opts: &ExportOptions) -> Result<Plan> {
             .read_until(Tag(0x7fe0, 0x0000))
             .from_reader(handle)
             .with_context(|| format!("Cannot parse DICOM {}", source.path.display()))?;
+        crate::unknown_vr::restore(&mut obj);
         crate::charset::correct(&mut obj);
         let (name, id) = (
             value(&obj, Tag(0x0010, 0x0010)),

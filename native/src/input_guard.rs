@@ -33,8 +33,8 @@ const PIXEL_LIMIT: &str = if cfg!(target_arch = "wasm32") {
 };
 const MAX_DATA: u64 = MAX_PIXELS + MAX_META;
 pub const MAX_FILE_SIZE: u64 = MAX_DATA + MAX_FILE_META + 132;
-const MAX_ELEMENTS: usize = 200_000;
-const MAX_DEPTH: usize = 32;
+pub(crate) const MAX_ELEMENTS: usize = 200_000;
+pub(crate) const MAX_DEPTH: usize = 32;
 const PIXEL: Tag = Tag(0x7fe0, 0x0010);
 const FLOAT_PIXEL: Tag = Tag(0x7fe0, 0x0008);
 const DOUBLE_PIXEL: Tag = Tag(0x7fe0, 0x0009);
@@ -995,6 +995,11 @@ fn inspect_stream(
                             dicom_core::value::Value::Primitive(value.clone()),
                         ));
                     }
+                    let value = if header.vr == dicom_core::VR::UN {
+                        crate::unknown_vr::typed(header.tag, value)
+                    } else {
+                        value
+                    };
                     dimensions.record(header.tag, value)?;
                     if dimensions.frames.unwrap_or(1) > 1 {
                         fast_elements = None;

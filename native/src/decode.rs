@@ -826,6 +826,7 @@ fn frame_values_or(
     let mut object = dicom_object::OpenFileOptions::new()
         .from_reader(file)
         .map_err(|error| cannot_read(&frame.source.path, error.into()))?;
+    crate::unknown_vr::restore(&mut object);
     check_object(&object, false)?;
     crate::codec_guard::check(&object, Some(frame.index))?;
     widen_encapsulated_bits(&mut object);
@@ -1648,6 +1649,7 @@ fn volume_as<T: Sample>(source: &SourceSeries) -> Result<Vec<T>> {
         let mut object = dicom_object::OpenFileOptions::new()
             .from_reader(file)
             .map_err(|error| cannot_read(path, error.into()))?;
+        crate::unknown_vr::restore(&mut object);
         check_object(&object, true)?;
         crate::codec_guard::check(&object, None)?;
         widen_encapsulated_bits(&mut object);
