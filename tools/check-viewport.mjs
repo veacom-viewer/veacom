@@ -143,6 +143,18 @@ try {
   await page.evaluate(()=>{window.viewportTest.setOptions({wheelAction:'rotate'});window.viewportTest.reset();});await settle();
   await page.evaluate(async()=>{const canvas=document.querySelector('canvas'),box=canvas.getBoundingClientRect(),at={clientX:box.x+box.width/2,clientY:box.y+box.height/2,bubbles:true,cancelable:true};canvas.dispatchEvent(new WheelEvent('wheel',{deltaY:25,wheelDeltaY:-30,...at}));await new Promise(resolve=>setTimeout(resolve,100));canvas.dispatchEvent(new WheelEvent('wheel',{deltaY:100,wheelDeltaY:-120,...at}));});await settle();
   check('Wheel rotation turns 5° a notch, also just after a touchpad swipe',(await state()).view.rotation===5);
+  // The picture is mirrored after it is turned: with one mirror the view's rotation goes back for the picture on the
+  // screen to go clockwise, as the notch and the pointer do.
+  await page.evaluate(()=>{window.viewportTest.reset();window.viewportTest.setView({flipX:true});});await settle();
+  await page.evaluate(()=>{const canvas=document.querySelector('canvas'),box=canvas.getBoundingClientRect();canvas.dispatchEvent(new WheelEvent('wheel',{deltaY:100,wheelDeltaY:-120,clientX:box.x+box.width/2,clientY:box.y+box.height/2,bubbles:true,cancelable:true}));});await settle();
+  check('Wheel rotation turns a mirrored picture the same way on the screen',(await state()).view.rotation===355);
+  const shown=await page.locator('canvas').boundingBox(),cx=shown.x+shown.width/2,cy=shown.y+shown.height/2;
+  for(const [mirrors,rotation] of [[{},90],[{flipX:true},270],[{flipY:true},270],[{flipX:true,flipY:true},90]]){
+    await page.evaluate(mirrors=>{window.viewportTest.setOptions({});window.viewportTest.reset();window.viewportTest.setView(mirrors);},mirrors);await tool('rotate');
+    await drag([cx+100,cy],[cx,cy+100]);
+    check(`The Rotate tool turns the picture with the pointer (${Object.keys(mirrors).join(' and ')||'no mirror'})`,Math.abs((await state()).view.rotation-rotation)<1e-6);
+  }
+  await tool('scroll');
   await page.evaluate(()=>{window.viewportTest.setOptions({});window.viewportTest.reset();});await settle();
   const cdp=await page.context().newCDPSession(page);
   await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x:250,y:300,id:1},{x:350,y:300,id:2}]});
