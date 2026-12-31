@@ -267,6 +267,65 @@ export function buildDisplayVolume(volume: Volume, fullMask: Uint8Array, max3DTe
   return { stride, dimensions: dims, downsampled: true, data: outData, mask: outMask };
 }
 
+/** Voxels a side of the blocks the 3D view's ray march steps over. */
+export const COARSE_BLOCK = 8;
+const NO_VALUE = -3.402823e38;
+
+interface CoarseGrid {
+  /** Two numbers a block: the highest value an interpolated sample in it can take, and 1 with padding in its reach. */
+  data: Float32Array;
+  dimensions: Vec3;
+  /** The lowest and highest value outside padding; null when there is none. */
+  range: [number, number] | null;
+}
+
+/**
+ * What the 3D view's ray march knows of each block of a display volume, found in one pass. A sample in a block reads the
+ * block's own voxels and the first ones of the next block, so its highest value is over 9 voxels a side: a block whose
+ * highest value is below the threshold holds nothing to draw. The padding flag also covers the samples one voxel to each
+ * side, which the shading reads. `padded`: the mask marks padding (3) somewhere.
+ */
+export function coarseGrid(data: DisplayVolumeLevel['data'], mask: Uint8Array, dimensions: Vec3, padded: boolean): CoarseGrid {
+  const [nx, ny, nz] = dimensions;
+  const cx = Math.ceil(nx / COARSE_BLOCK), cy = Math.ceil(ny / COARSE_BLOCK), cz = Math.ceil(nz / COARSE_BLOCK);
+  const highest = new Float32Array(cx * cy * cz).fill(NO_VALUE), holdsPadding = new Uint8Array(padded ? highest.length : 0);
+  let low = Infinity, high = -Infinity;
+  for (let z = 0; z < nz; z++) {
+    const lastZ = z >> 3, firstZ = z > 0 && (z & 7) === 0 ? lastZ - 1 : lastZ;
+    for (let y = 0; y < ny; y++) {
+      const lastY = y >> 3, firstY = y > 0 && (y & 7) === 0 ? lastY - 1 : lastY, row = (z * ny + y) * nx;
+      for (let x = 0; x < cx; x++) {
+        const end = Math.min(row + nx - 1, row + x * COARSE_BLOCK + COARSE_BLOCK);
+        let start = row + x * COARSE_BLOCK, marks = 0;
+        if (padded) for (let i = start; i <= end; i++) marks |= mask[i];
+        if (marks !== 0) {
+          holdsPadding[(lastZ * cy + lastY) * cx + x] = 1;
+          while (start <= end && mask[start] === 3) start++;
+          if (start > end) continue;
+        }
+        // Math.max and Math.min on the array's own numbers: a comparison with a jump is wrong too often in image noise.
+        let most = data[start], least = most;
+        if (marks === 0) for (let i = start; i <= end; i++) { const value = data[i]; most = Math.max(most, value); least = Math.min(least, value); }
+        else for (let i = start; i <= end; i++) if (mask[i] !== 3) { const value = data[i]; most = Math.max(most, value); least = Math.min(least, value); }
+        if (least < low) low = least;
+        if (most > high) high = most;
+        for (let bz = firstZ; bz <= lastZ; bz++) for (let by = firstY; by <= lastY; by++) {
+          const block = (bz * cy + by) * cx + x;
+          if (most > highest[block]) highest[block] = most;
+        }
+      }
+    }
+  }
+  const out = new Float32Array(highest.length * 2);
+  for (let block = 0; block < highest.length; block++) out[block * 2] = highest[block];
+  if (padded) for (let z = 0; z < cz; z++) for (let y = 0; y < cy; y++) for (let x = 0; x < cx; x++) {
+    if (!holdsPadding[(z * cy + y) * cx + x]) continue;
+    for (let bz = Math.max(0, z - 1); bz <= Math.min(cz - 1, z + 1); bz++) for (let by = Math.max(0, y - 1); by <= Math.min(cy - 1, y + 1); by++)
+      for (let bx = Math.max(0, x - 1); bx <= Math.min(cx - 1, x + 1); bx++) out[((bz * cy + by) * cx + bx) * 2 + 1] = 1;
+  }
+  return { data: out, dimensions: [cx, cy, cz], range: low <= high ? [low, high] : null };
+}
+
 /** Recomputes the display-level mask voxels covering full-resolution box `[min, max]` (inclusive). */
 export function syncDisplayMaskBox(
   fullMask: Uint8Array,

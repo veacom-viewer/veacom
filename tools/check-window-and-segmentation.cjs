@@ -128,7 +128,7 @@ async function main() {
 
     await page.getByTestId('tool-3d').click();
     const view3d = page.getByTestId('volume-view');
-    await page.waitForFunction(() => document.querySelector('[data-testid="volume-3d-canvas"]')?.width > 10, undefined, { timeout: 60_000 });
+    await page.waitForFunction(() => document.querySelector('[data-testid="volume-3d-canvas"]')?.dataset.renderer, undefined, { timeout: 60_000 });
     await view3d.getByTestId('volume-segment-legend').waitFor();
     await view3d.getByTestId('volume-crop').click();
     await view3d.getByTestId('volume-crop-around-point').click();

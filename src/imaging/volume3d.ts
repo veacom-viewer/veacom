@@ -1,5 +1,5 @@
 import type { Annotation, Plane, Series, Vec3, ViewMode, ViewState, Volume } from '../model';
-import { getPlaneFrame, isPaddingValue, screenMapping } from './geometry';
+import { getPlaneFrame, screenMapping } from './geometry';
 import { t } from '../i18n';
 
 export interface CropBounds { min: Vec3; max: Vec3 }
@@ -53,19 +53,22 @@ function validateVolume(volume: Volume, mask?: Uint8Array): void {
   if (mask && mask.length !== count) throw new Error('The removal mask does not match the volume.');
 }
 
-function paddingFrames(volume: Volume): Array<Series | null> {
+/** The lowest and highest stored value each frame marks as padding (as isPaddingValue reads them), or null. */
+type PaddingBounds = readonly [number, number] | null;
+function paddingFrames(volume: Volume): PaddingBounds[] {
   const series = volume.series;
   const pixelType = volume.data instanceof Float32Array ? 'float32' : volume.data instanceof Float64Array ? 'float64' : series.pixelType;
   return Array.from({ length: series.dimensions[2] }, (_, frame) => {
     const range = series.frameMetadata?.[frame]?.paddingRange ?? series.paddingRange;
     if (!range) return null;
     if (!range.every(Number.isFinite)) throw new Error(t('volume.paddingRange'));
-    return { ...series, pixelType, frameMetadata: undefined, paddingRange: range };
+    const [first, second] = pixelType === 'float32' ? [Math.fround(range[0]), Math.fround(range[1])] : range;
+    return [Math.min(first, second), Math.max(first, second)];
   });
 }
 
-function invalidValue(value: number, padding: Series | null): boolean {
-  return !Number.isFinite(value) || (padding !== null && isPaddingValue(padding, value));
+function invalidValue(value: number, padding: PaddingBounds): boolean {
+  return !Number.isFinite(value) || (padding !== null && value >= padding[0] && value <= padding[1]);
 }
 
 /** Permanent exclusions: 3 means source padding or an invalid scalar; original values stay intact. */
@@ -73,8 +76,10 @@ export function createPaddingMask(volume: Volume): Uint8Array {
   validateVolume(volume);
   const mask = new Uint8Array(volume.data.length), frames = paddingFrames(volume);
   const frameLength = volume.series.dimensions[0] * volume.series.dimensions[1];
+  const whole = !(volume.data instanceof Float32Array || volume.data instanceof Float64Array);
   for (let frame = 0; frame < frames.length; frame++) {
     const padding = frames[frame], end = (frame + 1) * frameLength;
+    if (whole && !padding) continue; // Whole numbers are all finite: without padding there is nothing to find.
     for (let i = frame * frameLength; i < end; i++) if (invalidValue(volume.data[i], padding)) mask[i] = 3;
   }
   return mask;
