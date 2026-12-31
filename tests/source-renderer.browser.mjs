@@ -97,6 +97,14 @@ export function verifySourceGpu(nativeColors = []){
    renderer.render(c,volume,{...baseView,voiLut:0});
    [0,250,10,120].forEach((grey,x)=>checkPixel(`VOI LUT looks up the interpolated value, pixel ${x}`,c,x,0,[grey,grey,grey,255]));
   });
+  attempt('Values within one unit',()=>{
+   // A window narrower than one, as measured on a map in mm²/s: on the acquired frame and on a reconstructed plane.
+   const values=[.0005,.001,.0015,.0025],volume=vol('narrow-window',new Float32Array([...values,...values]),{dimensions:[4,1,2],pixelType:'float32'});
+   for(const mode of ['source','mpr']){
+    const c=canvas(4,1);renderer.render(c,volume,{...baseView,mode,windowCenter:.0015,windowWidth:.002,voiFunction:'LINEAR_EXACT',exactWindow:true});
+    [0,64,128,255].forEach((grey,x)=>checkPixel(`Values within one unit fill the greys (${mode}), pixel ${x}`,c,x,0,[grey,grey,grey,255]));
+   }
+  });
   attempt('Colour frame interpolation',()=>{
    // Red and blue, two screen pixels each: in between, the colours blend a quarter and three quarters of the way.
    const volume=vol('rgb-interpolation',new Uint8Array([255,0,0,0,0,255]),{dimensions:[2,1,1],components:3,pixelType:'uint8',photometricInterpretation:'RGB',modality:'XC'}),c=canvas(4,2);

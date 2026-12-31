@@ -1187,7 +1187,9 @@ class SharedSliceRenderer {
       gl.uniform1i(this.uniform('uSlabMode'), slab.mode); gl.uniform1i(this.uniform('uSlabHalf'), slab.half); gl.uniform3fv(this.uniform('uSlabStep'), slab.step);
     }
     if (mainKind !== 'rgb8') {
-      gl.uniform2f(this.uniform('uWindow'), view.windowCenter, displayWindowWidth(view.windowWidth, sourceFrame === undefined ? undefined : view.voiFunction));
+      // SIGMOID and LINEAR_EXACT shape an acquired frame's window (VOI LUT Function); MPR stays LINEAR, but for a narrow window.
+      const curve = sourceFrame === undefined && !view.exactWindow ? undefined : view.voiFunction;
+      gl.uniform2f(this.uniform('uWindow'), view.windowCenter, displayWindowWidth(view.windowWidth, curve));
       const monochrome1 = volume.series.photometricInterpretation.toUpperCase() === 'MONOCHROME1';
       gl.uniform1i(this.uniform('uInvert'), Number(view.inverted !== monochrome1));
       gl.uniform1i(this.uniform('uBasePalette'), ['hot', 'ge', 'rainbow'].indexOf(view.palette ?? 'gray'));
@@ -1196,8 +1198,7 @@ class SharedSliceRenderer {
       gl.activeTexture(gl.TEXTURE0 + VOI_UNIT); gl.bindTexture(gl.TEXTURE_2D, this.voiTexture(lut));
       gl.uniform1i(this.uniform('uVoiLut'), VOI_UNIT);
       gl.uniform1i(this.uniform('uVoi'), Number(!!lut));
-      // SIGMOID and LINEAR_EXACT shape an acquired frame's window (VOI LUT Function); MPR stays LINEAR.
-      gl.uniform1i(this.uniform('uVoiFunction'), sourceFrame === undefined ? 0 : view.voiFunction === 'SIGMOID' ? 2 : view.voiFunction === 'LINEAR_EXACT' ? 1 : 0);
+      gl.uniform1i(this.uniform('uVoiFunction'), curve === 'SIGMOID' ? 2 : curve === 'LINEAR_EXACT' ? 1 : 0);
       gl.uniform1f(this.uniform('uVoiFirst'), lut?.first ?? 0);
       gl.uniform1i(this.uniform('uVoiCount'), Math.max(1, lut?.data.length ?? 1));
       gl.uniform1f(this.uniform('uVoiMax'), 2 ** (lut?.bits ?? 16) - 1);

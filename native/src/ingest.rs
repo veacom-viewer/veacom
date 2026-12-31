@@ -8,6 +8,7 @@ use crate::{
         AcquisitionMetadata, Frame, FrameMetadata, Gate, PetAcquisition, PhaseHints, PhaseIdentity,
         Segment, Segmentation, Series, SourceSeries,
     },
+    window::{LINEAR_FROM, Measured, apart, range_window},
 };
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
@@ -1175,14 +1176,22 @@ fn share_gate_windows(sources: &mut [SourceSeries]) {
         .collect();
     for gates in files {
         let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        let function = gates
+            .iter()
+            .find_map(|&index| sources[index].info.voi_function);
         for &index in &gates {
             let info = &sources[index].info;
-            low = low.min(info.window_center - info.window_width / 2.);
-            high = high.max(info.window_center + info.window_width / 2.);
+            // Beside gates of small values, one whose frame holds a single value has no width of its own.
+            let single =
+                function.is_some() && info.voi_function.is_none() && info.window_width <= 1.;
+            let half = if single { 0. } else { info.window_width / 2. };
+            low = low.min(info.window_center - half);
+            high = high.max(info.window_center + half);
         }
         for index in gates {
             sources[index].info.window_center = (low + high) / 2.;
             sources[index].info.window_width = high - low;
+            sources[index].info.voi_function = function;
         }
     }
 }
@@ -2266,6 +2275,8 @@ fn read_frames_budget(
             });
         // PS3.3 C.11.2.1.2-3 allows widths below one for SIGMOID and LINEAR_EXACT.
         let window_width = window_width.filter(|width| *width >= 1. || voi_function.is_some());
+        // A center says nothing without its width.
+        let window_center = window_center.filter(|_| window_width.is_some());
         let padding_is_nan = activity.is_some()
             || lut.is_some()
                 && padding_range(
@@ -2701,22 +2712,23 @@ fn needs_pixel_window(source: &SourceSeries) -> bool {
 
 /// The window of the middle frame's pixels (see `display_window`). A frame that cannot
 /// be decoded keeps the modality default; opening it reports the error.
-fn pixel_window(source: &SourceSeries, index: usize) -> Option<(f64, f64)> {
+fn pixel_window(source: &SourceSeries, index: usize) -> Option<Measured> {
     let pixels = crate::decode::decode_frame(source, index).ok()?;
     let metadata = &source.frames[index].metadata;
     let padding = metadata.padding_range;
     let padding_is_nan = metadata.padding_is_nan;
-    display_window((0..pixels.len()).map(|i| pixels.value(i)).filter(|value| {
+    let shown = (0..pixels.len()).map(|i| pixels.value(i)).filter(|value| {
         !(padding_is_nan && value.is_nan())
             && !padding.is_some_and(|[low, high]| *value >= low && *value <= high)
-    }))
+    });
+    display_window(shown)
 }
 
 /// A display window for pixels that come with none: the 1st to 99th percentile of the
 /// values, leaving out the lowest value (background, as VEAcom 1.x's auto window does)
 /// and the highest (burned-in labels and saturation; a digitized mammogram holds 2% of
-/// its pixels at 65535) while enough values remain. Returns (center, width).
-pub fn display_window(values: impl Iterator<Item = f64> + Clone) -> Option<(f64, f64)> {
+/// its pixels at 65535) while enough values remain.
+pub fn display_window(values: impl Iterator<Item = f64> + Clone) -> Option<Measured> {
     const BINS: usize = 65536;
     let (mut low, mut high, mut count) = (f64::INFINITY, f64::NEG_INFINITY, 0usize);
     for value in values.clone().filter(|v| v.is_finite()) {
@@ -2728,7 +2740,7 @@ pub fn display_window(values: impl Iterator<Item = f64> + Clone) -> Option<(f64,
         return None;
     }
     if high <= low {
-        return Some((low, 1.));
+        return Some(range_window(low, low, true));
     }
     // Integer data within 65536 values fall one value to a bin; wider or fractional
     // data fall into equal bins across the range.
@@ -2740,7 +2752,7 @@ pub fn display_window(values: impl Iterator<Item = f64> + Clone) -> Option<(f64,
         (high - low) / (BINS - 1) as f64
     };
     let mut histogram = vec![0usize; BINS];
-    for value in values.filter(|v| v.is_finite()) {
+    for value in values.clone().filter(|v| v.is_finite()) {
         histogram[(((value - low) / step) as usize).min(BINS - 1)] += 1;
     }
     let last = (((high - low) / step) as usize).min(BINS - 1);
@@ -2761,8 +2773,34 @@ pub fn display_window(values: impl Iterator<Item = f64> + Clone) -> Option<(f64,
         }
         low + (end - 1) as f64 * step
     };
-    let (bottom, top) = (percentile(0.01), percentile(0.99));
-    Some(((bottom + top) / 2., (top - bottom).max(1.)))
+    let (from, to) = (percentile(0.01), percentile(0.99));
+    if integral || to - from >= 100. * step {
+        return Some(range_window(from, to, integral));
+    }
+    // A few values far from the others (a quotient near zero) make the bins too wide to tell the others apart: a narrow
+    // range is then taken from the values themselves. Where nearly all of them are the same one, the few others are
+    // what there is to see.
+    let mut kept: Vec<f64> = values.clone().filter(|v| *v > low && *v < high).collect();
+    if kept.len() < 16 {
+        kept = values.filter(|v| v.is_finite()).collect();
+    }
+    kept.sort_unstable_by(f64::total_cmp);
+    let percentile = |fraction: f64| kept[((kept.len() - 1) as f64 * fraction).round() as usize];
+    let whole = kept.iter().all(|v| v.fract() == 0.);
+    let ranges = [
+        (percentile(0.01), percentile(0.99)),
+        (kept[0], kept[kept.len() - 1]),
+        (low, high),
+    ];
+    let (first, last) = ranges
+        .into_iter()
+        .find(|(first, last)| whole || apart(*first, *last))
+        .unwrap_or(ranges[0]);
+    Some(if last - first >= LINEAR_FROM && to > from {
+        range_window(from, to, false)
+    } else {
+        range_window(first, last, whole)
+    })
 }
 
 /// `import_session` without early series, at source revision 0: for the tests, the desktop transport's among them
@@ -3876,10 +3914,10 @@ fn catalogue(
         workers,
         windows.into_iter(),
         |(source, middle)| {
-            if let Some((center, width)) = pixel_window(source, middle) {
-                source.info.window_center = center;
-                source.info.window_width = width;
-                source.info.voi_function = None;
+            if let Some(window) = pixel_window(source, middle) {
+                source.info.window_center = window.center;
+                source.info.window_width = window.width;
+                source.info.voi_function = window.exact.then_some("LINEAR_EXACT");
                 source.info.window_from_pixels = true;
             }
         },
@@ -3932,7 +3970,7 @@ impl PlanWatch {
     fn publish(
         &mut self,
         plan: &Plan,
-        windows: &[Option<(f64, f64)>],
+        windows: &[Option<EarlyWindow>],
         files: &[PathBuf],
         slots: &[Slot],
         sink: EarlySink,
@@ -3998,11 +4036,12 @@ impl PlanWatch {
                     });
                     // A window measured from the pixels of the series as far as it is read would change as it grows:
                     // the one its picture was measured with stands until it is read whole.
-                    if let (true, Some((center, width))) =
+                    if let (true, Some((center, width, function))) =
                         (info.window_from_pixels, windows[series])
                     {
                         info.window_center = center;
                         info.window_width = width;
+                        info.voi_function = function;
                     }
                 }
             }
@@ -4100,7 +4139,7 @@ struct PreviewWatch {
     waiting: Vec<(usize, usize)>,
     /// For each series of the plan, the window its picture was measured with from its pixels, where the file stores
     /// none (see PlanWatch).
-    windows: Vec<Option<(f64, f64)>>,
+    windows: Vec<Option<EarlyWindow>>,
 }
 
 impl PreviewWatch {
@@ -4155,7 +4194,8 @@ impl PreviewWatch {
             if let Some(mut series) = picture {
                 let info = &mut Arc::make_mut(&mut series).info;
                 if info.window_from_pixels {
-                    windows[planned] = Some((info.window_center, info.window_width));
+                    windows[planned] =
+                        Some((info.window_center, info.window_width, info.voi_function));
                 }
                 info.id = format!("preview:{}", info.id);
                 sink(HandOver::Preview { planned, series });
@@ -4164,6 +4204,9 @@ impl PreviewWatch {
         });
     }
 }
+
+/// The window a series' picture was measured with: its center, width and function.
+type EarlyWindow = (f64, f64, Option<&'static str>);
 
 /// Follows an import's reading for series that can be shown before it ends (see `import_with`).
 struct EarlyWatch {
@@ -7653,7 +7696,7 @@ mod tests {
         };
         let take = || std::mem::take(&mut *handed.lock().unwrap());
         // The window the second series' picture was measured with; the slices store none.
-        let windows = [None, Some((12., 34.))];
+        let windows = [None, Some((12., 34., Some("LINEAR_EXACT")))];
         // Two files of the second series read, and it is asked for: it goes as far as it is read.
         read(1, second[0]);
         read(1, second[1]);
@@ -7671,10 +7714,12 @@ mod tests {
         assert_eq!(part[0].info.reading, reading);
         assert!(!part[0].info.can_reconstruct);
         // Its window is its picture's while it is read, not one measured from what is read of it.
-        let window =
-            |series: &Arc<SourceSeries>| (series.info.window_center, series.info.window_width);
+        let window = |series: &Arc<SourceSeries>| {
+            let info = &series.info;
+            (info.window_center, info.window_width, info.voi_function)
+        };
         assert!(part[0].info.window_from_pixels);
-        assert_eq!(window(&part[0]), (12., 34.));
+        assert_eq!(window(&part[0]), (12., 34., Some("LINEAR_EXACT")));
         // Not again until it has grown and a pause has passed.
         read(1, second[2]);
         watch.publish(&plan, &windows, &files, &slots, &sink, 0);
@@ -7688,7 +7733,7 @@ mod tests {
             (1, 4, None)
         );
         assert_eq!(whole[0].info.id, part[0].info.id);
-        assert_eq!(window(&whole[0]), (1000., 1.));
+        assert_eq!(window(&whole[0]), (1000., 1., None));
         watch.publish(&plan, &windows, &files, &slots, &sink, 0);
         assert!(take().is_empty());
         // A series nobody asked for goes once it is read whole.
@@ -7769,7 +7814,7 @@ mod tests {
         );
         assert!(watch.waiting.is_empty());
         // The window the picture was measured with, from its pixels, holds for its series while that is read.
-        assert_eq!(watch.windows[..3], [Some((1000., 1.)), None, None]);
+        assert_eq!(watch.windows[..3], [Some((1000., 1., None)), None, None]);
         // A series of the plan is handed over only with the patient the plan gives it, too, where both name one.
         let mut watch = PlanWatch::new(vec![first, vec![named], vec![named], vec![named]]);
         let handed = std::sync::Mutex::new(Vec::new());
@@ -9373,26 +9418,178 @@ mod tests {
     }
 
     #[test]
+    fn a_few_values_far_from_the_others_do_not_hide_them() {
+        // A quotient map: 0 to 0.003, and a few pixels where the divisor was near zero.
+        let map = |far: &[f64], scale: f64| {
+            let values = (0..=3000).map(|i| f64::from(i) * scale);
+            shown(values.chain(far.iter().copied()).collect()).unwrap()
+        };
+        for far in [&[1000.][..], &[-500., 1e7, 1e7 + 0.5], &[1e30, 1e31]] {
+            let (center, width, exact) = map(far, 1e-6);
+            assert!((center - 0.0015).abs() < 1e-5, "{far:?} {center}");
+            assert!((width - 0.00294).abs() < 1e-5, "{far:?} {width}");
+            assert!(exact);
+        }
+        // Bins of about 800 units, and the others on both sides of the edge of one.
+        let step = 4.5e7 / 55_535.;
+        let both = (0..=3000).map(|i| f64::from(i) / 150. - 10.);
+        let (center, width, exact) = shown(both.chain([-10_000. * step, 4.5e7]).collect()).unwrap();
+        assert!(center.abs() < 0.1 && (width - 19.6).abs() < 0.1 && exact);
+        // Nearly all the same value: a plateau in a masked map, and one seen between a few others.
+        let plateau = |others: &[f64]| {
+            let same = [vec![0.; 500], vec![0.0007; 1000]].concat();
+            shown(same.into_iter().chain(others.iter().copied()).collect()).unwrap()
+        };
+        for (others, expected) in [
+            (&[][..], (0.00035, 0.0007)),
+            (&[0.0002, 0.0012, 0.002], (0.0007, 0.001)),
+        ] {
+            let (center, width, exact) = plateau(others);
+            assert!((center - expected.0).abs() < 1e-9 && (width - expected.1).abs() < 1e-9);
+            assert!(exact);
+        }
+        // Whole numbers stay such.
+        assert!(!map(&[1e9], 0.).2);
+        let whole = (0..=300).map(|i| f64::from(i % 50)).chain([1e9]);
+        assert_eq!(shown(whole.collect()), Some((25., 48., false)));
+    }
+
+    fn shown(values: Vec<f64>) -> Option<(f64, f64, bool)> {
+        display_window(values.into_iter()).map(|w| (w.center, w.width, w.exact))
+    }
+
+    #[test]
     fn display_window_handles_flat_two_level_and_fractional_pixels() {
-        assert_eq!(display_window([7., 7., 7.].into_iter()), Some((7., 1.)));
-        assert_eq!(display_window([f64::NAN].into_iter()), None);
+        assert_eq!(shown(vec![7., 7., 7.]), Some((7., 1., false)));
+        assert_eq!(shown(vec![0.0007; 9]), Some((0.0007, 1., false)));
+        assert_eq!(shown(vec![f64::NAN]), None);
         // Nothing lies between the extremes, so they are kept.
-        let two_levels = (0..100).map(|i| if i < 50 { 0. } else { 10. });
-        assert_eq!(display_window(two_levels), Some((5., 10.)));
+        let two_levels = (0..100).map(|i| if i < 50 { 0. } else { 10. }).collect();
+        assert_eq!(shown(two_levels), Some((5., 10., false)));
         // 0.0 to 100.0 in tenths: the 1st and 99th percentiles of 0.1..99.9 are 1.1 and
         // 98.9, to within one of the 65536 bins across the range.
         let fractional = (0..=1000).map(|i| f64::from(i) / 10.);
-        let (center, width) = display_window(fractional).unwrap();
+        let (center, width, exact) = shown(fractional.collect()).unwrap();
         assert!(
-            (center - 50.).abs() < 0.01 && (width - 97.8).abs() < 0.01,
+            (center - 50.).abs() < 0.01 && (width - 97.8).abs() < 0.01 && exact,
             "{center} {width}"
         );
-        // The viewer draws no window narrower than one unit.
+        // The same as whole numbers keeps LINEAR, and so do wider ranges.
+        let whole = (0..=1000).map(|i| f64::from(i / 10)).collect();
+        assert_eq!(shown(whole), Some((50., 96., false)));
+        let wide = (0..=2000).map(|i| f64::from(i) / 10.).collect();
+        assert!(!shown(wide).unwrap().2);
+        // However narrow the range is.
         assert_eq!(
-            display_window((0..=10).map(|i| f64::from(i) / 100.))
-                .unwrap()
-                .1,
-            1.
+            shown((0..=10).map(|i| f64::from(i) / 1024.).collect()),
+            Some((5. / 1024., 10. / 1024., true))
+        );
+    }
+
+    /// The window the reader asks for on the first series of a folder, on this frame or plane.
+    fn asked_window(
+        dir: &crate::test_dir::TempDir,
+        request: serde_json::Value,
+    ) -> (f64, f64, bool) {
+        let source = &import_dir(dir).sources[0];
+        let pixels = crate::decode::decode_volume(source).unwrap();
+        let request = serde_json::from_value(request).unwrap();
+        let window = crate::window::calculate(source, &pixels, &request).unwrap();
+        let number = |name: &str| window[name].as_f64().unwrap();
+        (
+            number("windowCenter"),
+            number("windowWidth"),
+            window["exactWindow"] == true,
+        )
+    }
+
+    #[test]
+    fn a_window_asked_for_on_a_tilted_plane_goes_by_the_values_the_image_holds() {
+        for (slope, exact) in [("1", false), ("2", false), ("0.001", true)] {
+            let slices = (0..4).map(|n| {
+                let mut obj = classic_slice(n + 1, 5. * n as f64);
+                obj.put(ds(Tag(0x0028, 0x1053), slope));
+                obj.put(ds(Tag(0x0028, 0x1052), "0"));
+                obj.put(DataElement::new(
+                    Tag(0x7fe0, 0x0010),
+                    VR::OW,
+                    PrimitiveValue::U16([10, 13, 20, 27].as_slice().into()),
+                ));
+                obj
+            });
+            let dir = write_slices(slices.collect());
+            for automatic in [false, true] {
+                let plane = serde_json::json!({ "origin": [0., 0., 0.], "right": [0.25, 0., 0.25],
+                    "down": [0., 0.25, 0.25], "columns": 3, "rows": 3 });
+                let request =
+                    serde_json::json!({ "frame": null, "plane": plane, "automatic": automatic });
+                let window = asked_window(&dir, request);
+                // The samples lie between the voxels, and none of their windows is as wide as the image's range.
+                assert_eq!(window.2, exact, "{slope} {window:?}");
+                assert!(window.1 < 17. * slope.parse::<f64>().unwrap() && window.1 > 0.);
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_asked_for_on_nearly_equal_values_shows_the_few_others() {
+        for (slope, expected) in [("0.000001", (0.0005, 0.001, true)), ("1", (0., 1., false))] {
+            let mut pixels = vec![0; 2100];
+            (pixels[5], pixels[1000]) = (1000, 300);
+            let mut obj = scalar_image("MR", 70, 30, pixels);
+            obj.put(ds(Tag(0x0028, 0x1053), slope));
+            obj.put(ds(Tag(0x0028, 0x1052), "0"));
+            let request = serde_json::json!({ "frame": { "index": 0, "sopInstanceUid": "2.25.71",
+                "sourceFrameNumber": 1 }, "plane": null, "automatic": true });
+            let window = asked_window(&write_slices(vec![obj]), request);
+            assert!((window.0 - expected.0).abs() < 1e-9 && (window.1 - expected.1).abs() < 1e-9);
+            assert_eq!(window.2, expected.2);
+        }
+    }
+
+    #[test]
+    fn a_map_of_small_values_is_shown_over_its_own_range() {
+        // Diffusion coefficients in mm2/s: 0.0005 to 0.0025, and the function the window has to have for them.
+        let map = |window: Option<(&str, &str, &str)>| {
+            let pixels = (0..2100).map(|i| 500 + i % 2001).collect();
+            let mut obj = scalar_image("MR", 70, 30, pixels);
+            obj.put(ds(Tag(0x0028, 0x1053), "0.000001"));
+            obj.put(ds(Tag(0x0028, 0x1052), "0"));
+            if let Some((center, width, function)) = window {
+                obj.put(ds(Tag(0x0028, 0x1050), center));
+                obj.put(ds(Tag(0x0028, 0x1051), width));
+                obj.put_str(Tag(0x0028, 0x1056), VR::CS, function);
+            }
+            let info = import_object(obj).0.info.clone();
+            // What a frame states goes before what its series does.
+            let frame = &info.frame_metadata[0];
+            (
+                (info.window_from_pixels, info.voi_function),
+                (
+                    frame.window_center.unwrap_or(info.window_center),
+                    frame.window_width.unwrap_or(info.window_width),
+                ),
+            )
+        };
+        // LINEAR allows no width below one: such a stored window says nothing, its center neither.
+        for stored in [
+            None,
+            Some(("0.0005", "0.002", "LINEAR")),
+            Some(("0", "0", "LINEAR")),
+        ] {
+            let (kind, (center, width)) = map(stored);
+            assert_eq!(kind, (true, Some("LINEAR_EXACT")));
+            assert!((center - 0.0015).abs() < 2e-5, "{center}");
+            assert!((width - 0.00196).abs() < 2e-5, "{width}");
+        }
+        // Any other window the file states stands.
+        assert_eq!(
+            map(Some(("0.001", "0.001", "LINEAR_EXACT"))),
+            ((false, Some("LINEAR_EXACT")), (0.001, 0.001))
+        );
+        assert_eq!(
+            map(Some(("0.5", "1", "LINEAR"))),
+            ((false, None), (0.5, 1.))
         );
     }
 

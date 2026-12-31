@@ -140,7 +140,7 @@ function sameNumbers(a?: readonly number[], b?: readonly number[]): boolean {
   return true;
 }
 const sameOverlayWindow = (a: ViewState, b: ViewState) => a.windowCenter === b.windowCenter && a.windowWidth === b.windowWidth
-  && a.voiLut === b.voiLut && a.voiFunction === b.voiFunction;
+  && a.voiLut === b.voiLut && a.voiFunction === b.voiFunction && a.exactWindow === b.exactWindow;
 const sameOverlaySlice = (a: ViewState, b: ViewState) => a.slice === b.slice && a.plane === b.plane
   && (a.mode ?? 'mpr') === (b.mode ?? 'mpr') && a.projection === b.projection
   && a.slab?.mode === b.slab?.mode && a.slab?.thickness === b.slab?.thickness
@@ -207,7 +207,7 @@ function WindowOverlayText({ store, series, y, width, fontFamily }: {
   const text = series.components === 3 ? 'RGB'
     : view.voiLut !== undefined ? `${t('viewport.voiLut')}${series.voiLuts?.[view.voiLut]?.explanation ? ` · ${series.voiLuts[view.voiLut].explanation}` : ''}`
     // A PET with SUV reads its window in SUV (imaging/quantity.ts); every other series in its stored values.
-    : suvWindowText(series, view) ?? `W ${general(view.windowWidth)} / L ${general(view.windowCenter)} ${storedUnit(series)}${view.voiFunction ? ` · ${t(view.voiFunction === 'SIGMOID' ? 'viewport.sigmoid' : 'viewport.linearExact')}` : ''}${windowPreset ? ` [${t(`preset.${windowPreset.key}` as const)}]` : ''}`;
+    : suvWindowText(series, view) ?? `W ${general(view.windowWidth)} / L ${general(view.windowCenter)} ${storedUnit(series)}${view.voiFunction && !view.exactWindow ? ` · ${t(view.voiFunction === 'SIGMOID' ? 'viewport.sigmoid' : 'viewport.linearExact')}` : ''}${windowPreset ? ` [${t(`preset.${windowPreset.key}` as const)}]` : ''}`;
   return <OverlayText text={text} y={y} width={width} fontFamily={fontFamily} />;
 }
 function SliceDetailOverlayText({ store, series, y, width, fontFamily }: {
@@ -241,7 +241,7 @@ function SliceNumberOverlayText({ store, series, joined, y, width, fontFamily }:
   const text = projected ? t('projection.label', { angle: projectionAngle(view.slice) }) : `${planeName ? `${planeName} · ` : ''}${!source && view.slab ? `${t('slab.label', { mode: t(`slab.${view.slab.mode}` as const), thickness: view.slab.thickness })} · ` : ''}${numbered.number} / ${numbered.total}`;
   return <OverlayText text={text} y={y} width={width} fontFamily={fontFamily} />;
 }
-const sameView = (a: ViewState, b: ViewState) => a.plane === b.plane && a.slice === b.slice && a.windowCenter === b.windowCenter && a.windowWidth === b.windowWidth && a.voiLut === b.voiLut && a.voiFunction === b.voiFunction
+const sameView = (a: ViewState, b: ViewState) => a.plane === b.plane && a.slice === b.slice && a.windowCenter === b.windowCenter && a.windowWidth === b.windowWidth && a.voiLut === b.voiLut && a.voiFunction === b.voiFunction && a.exactWindow === b.exactWindow
   && a.zoom === b.zoom && a.rotation === b.rotation && a.flipX === b.flipX && a.flipY === b.flipY && a.inverted === b.inverted
   && a.pan[0] === b.pan[0] && a.pan[1] === b.pan[1] && (a.oblique?.[0] ?? 0) === (b.oblique?.[0] ?? 0) && (a.oblique?.[1] ?? 0) === (b.oblique?.[1] ?? 0)
   && (a.palette ?? 'gray') === (b.palette ?? 'gray') && a.mode === b.mode && a.windowMode === b.windowMode

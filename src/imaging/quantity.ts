@@ -8,8 +8,8 @@ import { general } from '../ui/overlayCorners';
 
 export type QuantityUnit = 'SUV' | 'HU';
 export interface QuantityWindow { unit: QuantityUnit; from: number; to: number }
-type DisplayWindow = Pick<ViewState, 'windowCenter' | 'windowWidth' | 'voiFunction'>;
-type LinearRange = Pick<ViewState, 'windowCenter' | 'windowWidth' | 'sharedWindow'>;
+type DisplayWindow = Pick<ViewState, 'windowCenter' | 'windowWidth' | 'voiFunction' | 'exactWindow' | 'sharedWindow'>;
+type LinearRange = Pick<ViewState, 'windowCenter' | 'windowWidth' | 'sharedWindow' | 'exactWindow'>;
 
 /** What a stored value is multiplied by to read in `unit`, or null when the series has no such quantity. A PET without
  * SUV has none: nothing on it is called SUV. */
@@ -33,15 +33,17 @@ export function windowFor(series: Series, window: QuantityWindow): LinearRange |
   const scale = quantityScale(series, window.unit);
   if (!scale || !(window.to > window.from)) return null;
   const low = window.from / scale, high = window.to / scale;
-  return { windowCenter: (low + high) / 2 + 0.5, windowWidth: high - low + 1, sharedWindow: true };
+  return { windowCenter: (low + high) / 2 + 0.5, windowWidth: high - low + 1, sharedWindow: true, exactWindow: false };
 }
 
 /** The window a view draws, in `unit`: where its grey starts and where it ends. */
 export function windowIn(series: Series, view: DisplayWindow, unit: QuantityUnit): QuantityWindow | null {
   const scale = quantityScale(series, unit);
-  if (!scale || view.voiFunction === 'SIGMOID') return null;
-  const offset = view.voiFunction === 'LINEAR_EXACT' ? 0 : 1;
-  const half = (displayWindowWidth(view.windowWidth, view.voiFunction) - offset) / 2, middle = view.windowCenter - offset / 2;
+  // As resolveView has it: a pane that took its window from another keeps the function of its own last picture beside it.
+  const curve = view.exactWindow ? 'LINEAR_EXACT' : view.sharedWindow ? undefined : view.voiFunction;
+  if (!scale || curve === 'SIGMOID') return null;
+  const offset = curve === 'LINEAR_EXACT' ? 0 : 1;
+  const half = (displayWindowWidth(view.windowWidth, curve) - offset) / 2, middle = view.windowCenter - offset / 2;
   return { unit, from: (middle - half) * scale, to: (middle + half) * scale };
 }
 
@@ -56,7 +58,7 @@ export function sameRangeWindow(from: Series, view: DisplayWindow, to: Series, u
 export function suvWindowText(series: Series, view: DisplayWindow): string | null {
   const window = windowIn(series, view, 'SUV');
   if (!window) return null;
-  const round = window.to - window.from < 0.1 || view.voiFunction === 'LINEAR_EXACT' ? general : (value: number) => general(Math.round(value * 10) / 10 || 0);
+  const round = window.to - window.from < 0.1 || (view.voiFunction === 'LINEAR_EXACT' && !view.exactWindow) ? general : (value: number) => general(Math.round(value * 10) / 10 || 0);
   return `SUV ${round(window.from)}–${round(window.to)}`;
 }
 

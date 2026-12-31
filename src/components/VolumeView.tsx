@@ -121,7 +121,7 @@ function VoiEditor({ volume, initialView, annotations, disabled, onApply }: {
   const initialPlane = initialView?.plane ?? 'axial';
   const initialMode = initialView?.mode ?? 'mpr';
   const [view, setView] = useState<ViewState>(() => ({ plane: initialPlane, slice: initialView?.slice ?? 0, mode: initialMode, windowMode: initialView?.windowMode ?? 'dicom',
-    windowCenter: initialView?.windowCenter ?? volume.series.windowCenter, windowWidth: initialView?.windowWidth ?? volume.series.windowWidth,
+    windowCenter: initialView?.windowCenter ?? volume.series.windowCenter, windowWidth: initialView?.windowWidth ?? volume.series.windowWidth, exactWindow: initialView?.exactWindow,
     zoom: 1, pan: [0, 0], rotation: 0, flipX: false, flipY: false, inverted: false }));
   const [selection, setSelection] = useState<VoiSelection>({ plane: initialPlane, mode: initialMode, keys: [] });
   const [tool, setTool] = useState<'rectangle' | 'ellipse' | 'polygon' | 'freehand' | 'window'>('ellipse');
