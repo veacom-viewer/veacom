@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useEffectEvent, useId, useLayoutEffect, useR
 import type { CSSProperties, KeyboardEvent, PointerEvent as ReactPointerEvent, RefObject } from 'react';
 import type { Annotation, CaliperTag, FusionSettings, NmFrame, Series, Tool, Vec3, ViewportProps, ViewState, Volume } from '../model';
 import { fusedPetSummary, measurementSpace, quantitativeScale, shownOnView, storedUnit } from '../imaging/annotations';
-import { acquiredPlane as seriesPlane, add, clamp, cross, dot, getPlaneFrame, isProjection, length, orientationLabel, parallelToAcquired, referenceSegment, projectionAngle, scale, screenMapping, screenToWorld, simplifyPolyline, sliceCount, sourceFrameSeries, stepSlice, sub, worldToIndex, worldToScreen } from '../imaging/geometry';
+import { acquiredPlane as seriesPlane, add, clamp, cross, dot, getPlaneFrame, isProjection, length, orientationLabel, parallelToAcquired, referenceSegment, projectionAngle, scale, screenMapping, screenToWorld, simplifyPolyline, sliceCount, sourceFrameSeries, stepSlice, sub, turnedOnScreen, worldToIndex, worldToScreen } from '../imaging/geometry';
 import { MIN_SPHERE_RADIUS_MM, PEAK_RADIUS_MM, sphereOf, sphereSection, sphereStatisticsFor, thresholdVolumeFor } from '../imaging/voi';
 import { currentDeauville } from '../imaging/deauvilleReading';
 import { hottestAlongRay } from '../imaging/projection';
@@ -847,7 +847,7 @@ export function Viewport(props: ViewportProps) {
     wheelAccumulator.current += (action === 'rotate' ? read.steps : streamSlices(read, props.touchpadSpeed ?? TOUCHPAD_SPEED.default, event.timeStamp, wheelStream.current)) * (props.reverseWheel ? -1 : 1);
     const steps = Math.trunc(wheelAccumulator.current); wheelAccumulator.current -= steps;
     if (!steps) return;
-    if (action === 'rotate') changeView({ rotation: ((view.rotation + steps * 5) % 360 + 360) % 360 });
+    if (action === 'rotate') changeView({ rotation: (turnedOnScreen(view, steps * 5) % 360 + 360) % 360 });
     else pageBy(view, steps);
   });
   useEffect(() => {
@@ -1130,7 +1130,7 @@ export function Viewport(props: ViewportProps) {
       // Free rotation, as in VEAcom Next: the image turns as far as the pointer goes round the pane's centre.
       const [w, h] = size.current, angle = (p: Point2) => Math.atan2(p[1] - h / 2, p[0] - w / 2) * 180 / Math.PI;
       const turned = angle(point) - angle(active.start);
-      changeView({ rotation: ((initial.rotation + turned) % 360 + 360) % 360 });
+      changeView({ rotation: (turnedOnScreen(initial, turned) % 360 + 360) % 360 });
     } else if (active.mode === 'crosshair') {
       pendingCrosshair.current = pickAt(...point); queue(false);
     } else if (annotationTools.has(active.mode)) {

@@ -25,7 +25,7 @@ import { joinedWith, referenceImages } from './ui/referenceImages';
 import { hideUpdateNotice, updateNoticeHidden } from './ui/updateNotice';
 import { measuredSlice, openingSlice, pageStep, pagesBackwards, placeInSequence, shownSlice, stackSliceAt } from './imaging/paging';
 import { advanceCine, cineCycle, recordedFps } from './imaging/cine';
-import { acquiredPlane, autoWindow, fullRangeWindow, getPlaneFrame, indexToWorld, isProjection, planeAxes, reconstructedWindow, scale, sliceAtWorld, sliceCount, sourceFrameSeries, stepSlice } from './imaging/geometry';
+import { acquiredPlane, autoWindow, fullRangeWindow, getPlaneFrame, indexToWorld, isProjection, planeAxes, reconstructedWindow, scale, sliceAtWorld, sliceCount, sourceFrameSeries, stepSlice, turnedOnScreen } from './imaging/geometry';
 import { CALIPERS, caliperMmScale, caliperName, caliperRefusal, caliperResult, onCaliperPlane, planeView, sectionView, showsPlane, snapCaliper } from './imaging/calipers';
 import { caliperRecorded, keepCaliper, keepChecklist, keptChecklist } from './ui/checklistStore';
 import { caliperNote, isCochleaItem, remeasureRecords, type SliceNote } from './ui/preopChecklist';
@@ -3346,8 +3346,8 @@ export default function App() {
   const overlayItems = <>{overlayOptions.map(option => <MenuItem action="display-choice" key={option.key} kind="checkbox" checked={option.shown} shortcut={option.shortcut} onClick={() => setSettings(current => ({ ...current, [option.key]: !current[option.key] }))}>{option.label}</MenuItem>)}
     <MenuDivider /><MenuItem action="toolbar-show-tags" icon={<Tag size={16} />} shortcut={combo(mod, mod === '⌘' ? '⌥' : 'Alt', 'T')} onClick={() => act(() => showPanel('tags'))}>{t('toolbar.showTags')}</MenuItem></>;
   const orientationItems = () => <>
-    <MenuItem action="toolbar-rotate-clockwise" icon={<RotateCwSquare size={16} />} onClick={() => act(() => updateView(activeSlot.id, { rotation: activeSlot.view.rotation + 90 }))}>{t('toolbar.rotateClockwise')}</MenuItem>
-    <MenuItem action="toolbar-rotate-counterclockwise" icon={<RotateCcwSquare size={16} />} onClick={() => act(() => updateView(activeSlot.id, { rotation: activeSlot.view.rotation - 90 }))}>{t('toolbar.rotateCounterclockwise')}</MenuItem>
+    <MenuItem action="toolbar-rotate-clockwise" icon={<RotateCwSquare size={16} />} onClick={() => act(() => updateView(activeSlot.id, { rotation: turnedOnScreen(activeSlot.view, 90) }))}>{t('toolbar.rotateClockwise')}</MenuItem>
+    <MenuItem action="toolbar-rotate-counterclockwise" icon={<RotateCcwSquare size={16} />} onClick={() => act(() => updateView(activeSlot.id, { rotation: turnedOnScreen(activeSlot.view, -90) }))}>{t('toolbar.rotateCounterclockwise')}</MenuItem>
     <MenuDivider />
     <MenuItem action="toolbar-flip-horizontal" kind="checkbox" icon={<FlipHorizontal2 size={16} />} checked={activeSlot.view.flipX} onClick={() => act(() => updateView(activeSlot.id, { flipX: !activeSlot.view.flipX }))}>{t('toolbar.flipHorizontal')}</MenuItem>
     <MenuItem action="toolbar-flip-vertical" kind="checkbox" icon={<FlipVertical2 size={16} />} checked={activeSlot.view.flipY} onClick={() => act(() => updateView(activeSlot.id, { flipY: !activeSlot.view.flipY }))}>{t('toolbar.flipVertical')}</MenuItem>
@@ -3701,8 +3701,8 @@ export default function App() {
           </PanelSection>
           <PanelSection id="orientation" title={t('inspector.orientation')} open={openSections.has('orientation')} onToggle={toggleSection}>
             <div className="display-buttons">
-              <ToolButton action="inspector-rotate-left" icon={<RotateCcwSquare size={17} />} label={t('inspector.rotateLeft')} disabled={!activeVolume} onClick={() => updateView(activeSlot.id, { rotation: activeSlot.view.rotation - 90 })} />
-              <ToolButton action="inspector-rotate-right" icon={<RotateCwSquare size={17} />} label={t('inspector.rotateRight')} disabled={!activeVolume} onClick={() => updateView(activeSlot.id, { rotation: activeSlot.view.rotation + 90 })} />
+              <ToolButton action="inspector-rotate-left" icon={<RotateCcwSquare size={17} />} label={t('inspector.rotateLeft')} disabled={!activeVolume} onClick={() => updateView(activeSlot.id, { rotation: turnedOnScreen(activeSlot.view, -90) })} />
+              <ToolButton action="inspector-rotate-right" icon={<RotateCwSquare size={17} />} label={t('inspector.rotateRight')} disabled={!activeVolume} onClick={() => updateView(activeSlot.id, { rotation: turnedOnScreen(activeSlot.view, 90) })} />
               <ToolButton action="toolbar-flip-horizontal" icon={<FlipHorizontal2 size={17} />} label={t('toolbar.flipHorizontal')} active={activeSlot.view.flipX} disabled={!activeVolume} onClick={() => updateView(activeSlot.id, { flipX: !activeSlot.view.flipX })} />
               <ToolButton action="toolbar-flip-vertical" icon={<FlipVertical2 size={17} />} label={t('toolbar.flipVertical')} active={activeSlot.view.flipY} disabled={!activeVolume} onClick={() => updateView(activeSlot.id, { flipY: !activeSlot.view.flipY })} />
               <button type="button" className="text-button" disabled={!activeVolume || (!activeSlot.view.rotation && !activeSlot.view.flipX && !activeSlot.view.flipY)} onClick={() => updateView(activeSlot.id, { rotation: 0, flipX: false, flipY: false })}>{t('toolbar.resetOrientation')}</button>

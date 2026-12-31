@@ -226,6 +226,12 @@ export function screenMapping(series: Series, view: ViewState, width: number, he
   return { center: frame.center, right, down, pixelsPerMm, width, height, pan: view.pan };
 }
 
+/** The rotation of a view turned `degrees` clockwise as the pane shows it. The picture is mirrored after it is turned
+ * (screenMapping), so one mirror reverses the way `rotation` goes; two are a half turn and reverse nothing. */
+export function turnedOnScreen(view: Pick<ViewState, 'rotation' | 'flipX' | 'flipY'>, degrees: number): number {
+  return view.rotation + (view.flipX === view.flipY ? degrees : -degrees);
+}
+
 export function screenToWorld(mapping: ScreenMapping, x: number, y: number): Vec3 {
   return add(mapping.center, add(scale(mapping.right, (x - mapping.width / 2 - mapping.pan[0]) / mapping.pixelsPerMm),
     scale(mapping.down, (y - mapping.height / 2 - mapping.pan[1]) / mapping.pixelsPerMm)));

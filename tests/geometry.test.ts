@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { assertClose } from './support';
 import type { Series, Vec3, ViewState } from '../src/model';
-import { acquiredPlane, autoWindow, fullRangeWindow, getPlaneFrame, sameFacing, indexToWorld, inverse3, isPaddingValue, orientationLabel, reconstructedWindow, sampleVolume, screenMapping, screenToWorld, sliceAtWorld, sliceCount, sourceFrameSeries, windowPlane, worldToIndex, worldToScreen } from '../src/imaging/geometry';
+import { acquiredPlane, autoWindow, fullRangeWindow, getPlaneFrame, sameFacing, indexToWorld, inverse3, isPaddingValue, orientationLabel, reconstructedWindow, sampleVolume, screenMapping, screenToWorld, sliceAtWorld, sliceCount, sourceFrameSeries, turnedOnScreen, windowPlane, worldToIndex, worldToScreen } from '../src/imaging/geometry';
 
 const base: Series = {
   id: 'geometry', uid: '1', studyUid: '2', patientId: 'TEST', patientName: 'Synthetic',
@@ -191,6 +191,23 @@ describe('screen transforms and sampling', () => {
     // Centre is (85,72). Screen-right is patient +y, screen-down is patient +x, 20px/mm.
     expectPoint(screenToWorld(mapping, 125, 92), [14, 28, 38]);
     expectPoint(worldToScreen(mapping, [14, 28, 38]), [125, 92]);
+  });
+  it('turns the picture the way it is asked to on the screen, mirrored or not', () => {
+    const point: Vec3 = [14, 29, 38];
+    for (const rotation of [0, 90, 30, 250]) for (const flipX of [false, true]) for (const flipY of [false, true]) {
+      const shown = { ...view, rotation, flipX, flipY };
+      const place = (turn: number) => {
+        const [x, y] = worldToScreen(screenMapping(base, { ...shown, rotation: turnedOnScreen(shown, turn) }, 200, 200), point);
+        return [x - 100, y - 100];
+      };
+      const [x, y] = place(0), message = JSON.stringify({ rotation, flipX, flipY });
+      for (const degrees of [90, -90, 5, 137]) {
+        // Clockwise on a screen whose y runs down: right goes to down.
+        const c = Math.cos(degrees * Math.PI / 180), s = Math.sin(degrees * Math.PI / 180), after = place(degrees);
+        assertClose(after[0], x * c - y * s, 9, message);
+        assertClose(after[1], x * s + y * c, 9, message);
+      }
+    }
   });
   it('samples a known linear field and clamps only within voxel-edge extent', () => {
     const series = { ...base, dimensions: [2, 2, 2] as Vec3, spacing: [1, 1, 1] as Vec3, origin: [0, 0, 0] as Vec3 };
