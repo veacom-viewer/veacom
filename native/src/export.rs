@@ -400,6 +400,7 @@ fn decompress_instance(obj: &mut DefaultDicomObject) -> Result<()> {
             "Decoded instance exceeds the 2 GiB export limit"
         );
         crate::codec_guard::check(obj, None)?;
+        crate::jpeg_color::name_components(obj, None)?;
         let decoded = obj
             .decode_pixel_data()
             .context("Unsupported or damaged compressed transfer syntax")?;

@@ -829,6 +829,7 @@ fn frame_values_or(
     check_object(&object, false)?;
     crate::codec_guard::check(&object, Some(frame.index))?;
     widen_encapsulated_bits(&mut object);
+    crate::jpeg_color::name_components(&mut object, Some(frame.index))?;
     if source.info.photometric_interpretation == "PALETTE COLOR"
         && source.info.segmentation.is_none()
     {
@@ -1651,6 +1652,7 @@ fn volume_as<T: Sample>(source: &SourceSeries) -> Result<Vec<T>> {
         check_object(&object, true)?;
         crate::codec_guard::check(&object, None)?;
         widen_encapsulated_bits(&mut object);
+        crate::jpeg_color::name_components(&mut object, None)?;
         let first = &source.frames[first_idx];
         if let Some(values) = special_scalar_values(source, &object, first)? {
             let mut iter = group_slots.into_iter();
