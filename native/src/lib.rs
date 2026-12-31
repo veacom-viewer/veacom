@@ -63,6 +63,7 @@ pub mod tags;
 /// Private temporary folders, for the engine's tests and the desktop transport's.
 #[doc(hidden)]
 pub mod test_dir;
+mod unknown_vr;
 pub mod vfs;
 pub mod window;
 

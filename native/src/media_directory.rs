@@ -133,6 +133,7 @@ fn read_index(
     let mut obj = dicom_object::OpenFileOptions::new()
         .read_until(Tag(0x7fe0, 0x0010))
         .from_reader(header)?;
+    crate::unknown_vr::restore(&mut obj);
     crate::charset::correct(&mut obj);
     ensure!(
         obj.meta().media_storage_sop_class_uid()

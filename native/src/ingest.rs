@@ -1981,16 +1981,15 @@ fn read_frames_budget(
     };
     budget.reserve_index(1, source.retained_bytes())?;
     budget.reserve_header(input.frames, input.metadata_bytes)?;
-    let obj = match input.fast_object {
+    let mut obj = match input.fast_object {
         Some(obj) => obj,
-        None => {
-            let mut obj = OpenFileOptions::new()
-                .read_until(Tag(0x7fe0, 0x0008))
-                .from_reader(header)?;
-            crate::charset::correct(&mut obj);
-            obj
-        }
+        None => OpenFileOptions::new()
+            .read_until(Tag(0x7fe0, 0x0008))
+            .from_reader(header)?,
     };
+    // Text gets its Turkish letters only once it is text, and the set that says so once it has its type.
+    crate::unknown_vr::restore(&mut obj);
+    crate::charset::correct(&mut obj);
     if let Some(reference) = reference {
         ensure!(
             text(&obj, Tag(0x0008, 0x0016)) == reference.class
@@ -9684,6 +9683,76 @@ mod tests {
         obj.put(sequence(Tag(0x5200, 0x9230), per_frame));
         obj.put(pixels);
         obj
+    }
+
+    #[test]
+    fn a_file_whose_elements_are_stored_without_their_type_reads_as_the_file_that_has_them() {
+        let whole = |n: usize, (set, name): (&str, &str)| {
+            let mut obj = classic_slice(n, n as f64 * 2.);
+            for (tag, vr, value) in [
+                (Tag(0x0008, 0x0005), VR::CS, set),
+                (Tag(0x0008, 0x0016), VR::UI, "1.2.840.10008.5.1.4.1.1.2"),
+                (Tag(0x0008, 0x0060), VR::CS, "CT"),
+                (Tag(0x0010, 0x0010), VR::PN, name),
+                (Tag(0x0010, 0x0020), VR::LO, "P1"),
+                (Tag(0x0028, 0x1052), VR::DS, "-1024"),
+                (Tag(0x0028, 0x1053), VR::DS, "1"),
+            ] {
+                obj.put_str(tag, vr, value);
+            }
+            obj
+        };
+        let read = |text_of: (&str, &str), stored: &[Tag], untyped: bool| {
+            let dir = crate::test_dir::tempdir().unwrap();
+            for n in 1..4 {
+                let mut obj = whole(n, text_of);
+                let meta = dicom_object::FileMetaTableBuilder::new()
+                    .media_storage_sop_class_uid(text(&obj, Tag(0x0008, 0x0016)))
+                    .media_storage_sop_instance_uid(text(&obj, Tag(0x0008, 0x0018)))
+                    .transfer_syntax("1.2.840.10008.1.2.1")
+                    .build()
+                    .unwrap();
+                if untyped {
+                    crate::unknown_vr::tests::untype(&mut obj, stored);
+                }
+                let path = dir.path().join(format!("{n}.dcm"));
+                obj.with_exact_meta(meta).write_to_file(path).unwrap();
+            }
+            let imported = import_dir(&dir);
+            let [source] = imported.sources.as_slice() else {
+                panic!("{} series", imported.sources.len());
+            };
+            let volume = crate::decode::decode_volume(source).unwrap();
+            let values: Vec<f64> = (0..volume.len()).map(|n| volume.value(n)).collect();
+            let frame = crate::decode::decode_frame(source, 1).unwrap();
+            assert_eq!(frame.value(0), values[4]);
+            let mut info = serde_json::to_value(&source.info).unwrap();
+            // These two number the imports of this process.
+            for own in ["catalogRevision", "sourceRevision"] {
+                info.as_object_mut().unwrap().remove(own);
+            }
+            (info, values)
+        };
+        let size = [2, 8, 0x10, 0x11, 0x100, 0x101, 0x102, 0x103].map(|n| Tag(0x0028, n));
+        // In Unicode, and in ISO_IR 148 as the library writes it, from the Latin-1 letters at the same codes.
+        for text_of in [("ISO_IR 192", "ŞEKER^AYŞE"), ("ISO_IR 148", "ÞEKER^AYÞE")] {
+            let typed = read(text_of, &[], false);
+            assert_eq!(typed.0["patientName"], "ŞEKER^AYŞE");
+            assert_eq!((&typed.0["valueUnit"], typed.1[0]), (&"HU".into(), -24.));
+            // All of its elements, and all but those of its size, as the public test files of this kind have them.
+            assert_eq!(read(text_of, &[], true), typed);
+            assert_eq!(read(text_of, &size, true), typed);
+        }
+        // Another type than UN is not read as if it were one: the size would then differ from what is decoded.
+        let dir = crate::test_dir::tempdir().unwrap();
+        let mut obj = whole(1, ("ISO_IR 192", "HASTA"));
+        obj.put(DataElement::new(
+            Tag(0x0028, 0x0010),
+            VR::OB,
+            PrimitiveValue::from(vec![2u8, 0]),
+        ));
+        write_metadata(obj, &dir.path().join("1.dcm"));
+        assert!(import(&[dir.path().to_string_lossy().into_owned()]).is_err());
     }
 
     fn write_with_syntax(obj: InMemDicomObject, path: &Path, syntax: &str) {
