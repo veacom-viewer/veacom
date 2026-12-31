@@ -398,6 +398,15 @@ describe('quantitative units', () => {
   it('retains known activity units when SUV inputs are missing', () => {
     assert.deepEqual(quantitativeScale({ ...series, modality: 'PT', valueUnit: 'BQML', suvFactor: null }), { factor: 1, unit: 'BQML' });
   });
+  it('gives a dose in gray, to a hundredth of one', () => {
+    const dose = volume(() => 1.996, { modality: 'RTDOSE', valueUnit: 'Gy' });
+    assert.deepEqual(quantitativeScale(dose.series), { factor: 1, unit: 'Gy' });
+    assert.equal(annotationSummary(roi('probe', [[1, 1, 1]]), dose), '2.00 Gy');
+    assert.match(annotationSummary(roi('rectangle', box), dose), /2\.00 Gy/);
+    // Of another dose, or without its factor: the numbers of the file, in no unit.
+    assert.equal(annotationSummary(roi('probe', [[1, 1, 1]]), volume(() => 1.996, { modality: 'RTDOSE', valueUnit: 'a.u.' })), '2.0 a.u.');
+  });
+
   it('calls values a file stores as SUV SUV only where the engine calibrated them, else gives them in g/ml', () => {
     // Units GML that the engine refused (not corrected for attenuation): its unit still says SUVbw, but no SUV factor.
     const refused: Partial<Series> = { modality: 'PT', valueUnit: 'SUVbw', suvFactor: null };

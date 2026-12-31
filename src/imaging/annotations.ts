@@ -94,8 +94,8 @@ export function quantitativeScale(series: Series): { factor: number; unit: strin
   return { factor: 1, unit };
 }
 
-/** Decimals for a value in `unit`: two for an SUV or SUL, one otherwise. */
-const quantityDigits = (unit: string) => /^SU[VL]/i.test(unit) ? 2 : 1;
+/** Decimals for a value in `unit`: two for an SUV or SUL and for a dose in gray, one otherwise. */
+const quantityDigits = (unit: string) => /^SU[VL]/i.test(unit) || unit === 'Gy' ? 2 : 1;
 /** A value with its unit as the probe writes it: "3.42 SUVbw", "-12.0 HU". */
 export const quantityText = (value: number, unit: string) => `${format(value, quantityDigits(unit))} ${unit}`;
 

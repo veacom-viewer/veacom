@@ -1371,7 +1371,7 @@ pub fn storage_type(bits: u32, signed: bool, slope: f64, intercept: f64) -> &'st
         "float32"
     }
 }
-fn valid_orientation(o: [f64; 6]) -> bool {
+pub(crate) fn valid_orientation(o: [f64; 6]) -> bool {
     let norm_a = (o[0] * o[0] + o[1] * o[1] + o[2] * o[2]).sqrt();
     let norm_b = (o[3] * o[3] + o[4] * o[4] + o[5] * o[5]).sqrt();
     (norm_a - 1.).abs() <= 1.0e-4
@@ -2111,6 +2111,7 @@ fn read_frames_budget(
         .flatten()
         .map(Arc::new);
     let has_mapping = camera.is_some() && obj.get(Tag(0x0040, 0x9096)).is_some();
+    let dose = crate::dose::DoseGrid::read(&obj, frames);
     let pet_units = text(&obj, Tag(0x0054, 0x1001));
     let value_unit = if modality == "PT" {
         pet_value_unit(&obj)
@@ -2120,6 +2121,8 @@ fn read_frames_budget(
         "Bq/ml".into()
     } else if has_mapping {
         "a.u.".into()
+    } else if let Some(unit) = dose.as_ref().and_then(|dose| dose.unit()) {
+        unit.into()
     } else if !raw_unit.is_empty() {
         raw_unit
     } else if modality == "CT" {
@@ -2163,7 +2166,8 @@ fn read_frames_budget(
                     })
             })
         });
-    let shared_voi = if segmentation.is_none() && !frame_vois {
+    let scaled_dose = dose.as_ref().is_some_and(|dose| dose.scaling.is_some());
+    let shared_voi = if segmentation.is_none() && !frame_vois && !scaled_dose {
         crate::modality_lut::voi_lut(&obj, 0, little_endian).map(Arc::new)
     } else {
         None
@@ -2189,7 +2193,8 @@ fn read_frames_budget(
                 None
             }
         })
-        .or_else(|| camera.as_ref().and_then(|camera| camera.position(index)));
+        .or_else(|| camera.as_ref().and_then(|camera| camera.position(index)))
+        .or_else(|| dose.as_ref().and_then(|dose| dose.position(index)));
         let orientation = frame_value(&obj, index, Tag(0x0020, 0x9116), |v| {
             numbers(v, Tag(0x0020, 0x0037))
         })
@@ -2230,8 +2235,13 @@ fn read_frames_budget(
         };
         let rescale_unread = (slope_read.is_none() && held(Tag(0x0028, 0x1053)))
             || (intercept_read.is_none() && held(Tag(0x0028, 0x1052)));
-        let slope = slope_read.unwrap_or(1.);
-        let intercept = intercept_read.unwrap_or(0.);
+        // A dose's own factor gives the dose from the stored value, whatever rescale stands beside it.
+        let scaling = dose.as_ref().and_then(|dose| dose.scaling);
+        let rescale_unread = rescale_unread && scaling.is_none();
+        let (slope, intercept) = match scaling {
+            Some(scaling) => (scaling, 0.),
+            None => (slope_read.unwrap_or(1.), intercept_read.unwrap_or(0.)),
+        };
         let lut = if activity.is_some() {
             None
         } else {
@@ -2252,15 +2262,17 @@ fn read_frames_budget(
         // A Modality LUT or a gamma camera's activity, not the rescale, gives these values.
         let rescale_unread = rescale_unread && activity.is_none() && lut.is_none();
         // A stored window is in the rescaled values: not for values whose rescale could not be read, which take a
-        // window measured from their pixels (see `needs_pixel_window`).
+        // window measured from their pixels (see `needs_pixel_window`). Nor for doses: their module has no window or
+        // VOI LUT, and one that stands there all the same can be meant for the stored values.
+        let own_values = rescale_unread || scaled_dose;
         let window_center = frame_value(&obj, index, Tag(0x0028, 0x9132), |v| {
             first_number(v, Tag(0x0028, 0x1050))
         })
-        .filter(|_| !rescale_unread);
+        .filter(|_| !own_values);
         let window_width = frame_value(&obj, index, Tag(0x0028, 0x9132), |v| {
             first_number(v, Tag(0x0028, 0x1051))
         })
-        .filter(|n| *n > 0. && !rescale_unread);
+        .filter(|n| *n > 0. && !own_values);
         // A stored window's own curve; LINEAR, absent or unknown values keep the linear window.
         let voi_function = window_width
             .and_then(|_| {
@@ -2395,15 +2407,21 @@ fn read_frames_budget(
         };
         // The gates of a gated SPECT are phases of the one acquisition its file holds: another file's gates, in the
         // same series or gated otherwise, are another family, never part of these volumes.
-        let gated_file = gate
-            .map(|_| {
+        // So are the planes of a dose in one file: a series can hold a dose of its own for every beam, on one grid.
+        let own_volume = if gate.is_some() {
+            Some("gated")
+        } else {
+            (dose.is_some() && frames > 1).then_some("dose")
+        };
+        let own_file = own_volume
+            .map(|kind| {
                 let instance = text(&obj, Tag(0x0008, 0x0018));
                 let file = if instance.is_empty() {
                     path.display().to_string()
                 } else {
                     instance
                 };
-                format!("|gated={file}")
+                format!("|{kind}={file}")
             })
             .unwrap_or_default();
         let orientation_key = orientation.map(|v| v.map(|x| (x * 10000.).round() as i64));
@@ -2432,7 +2450,7 @@ fn read_frames_budget(
             ),
             temporal: temporal.to_string(),
             tail: format!(
-                "|{echo}|{echo_time:?}|{image_type}|{reference}|{samples}|{photometric}|{diffusion_key:?}|{repetition_time:?}|{inversion_time:?}|{}|{}|{}|{}|{:?}|unit={unit}{unread}{gated_file}",
+                "|{echo}|{echo_time:?}|{image_type}|{reference}|{samples}|{photometric}|{diffusion_key:?}|{repetition_time:?}|{inversion_time:?}|{}|{}|{}|{}|{:?}|unit={unit}{unread}{own_file}",
                 acquisition.acquisition_contrast,
                 acquisition.contrast_bolus_phase,
                 acquisition.contrast_bolus_administered,
@@ -2566,7 +2584,7 @@ fn read_frames_budget(
                     .map(|n| n as u32);
             }
         }
-        let voi_lut = if frame_vois && segmentation.is_none() {
+        let voi_lut = if frame_vois && segmentation.is_none() && !scaled_dose {
             crate::modality_lut::voi_lut(&obj, index, little_endian).map(Arc::new)
         } else {
             shared_voi.clone()
@@ -10728,5 +10746,228 @@ mod tests {
         assert_eq!(ordered[0].info.window_width, 200.0);
         assert!(ordered[1].info.window_from_pixels);
         assert_eq!(ordered[1].info.voi_function, None);
+    }
+
+    /// A dose of four planes in one file, 1000 stored in every voxel.
+    fn dose_planes(instance: usize, offsets: &str) -> InMemDicomObject {
+        let mut obj = metadata_object(4);
+        for (tag, vr, value) in [
+            (Tag(0x0008, 0x0016), VR::UI, "1.2.840.10008.5.1.4.1.1.481.2"),
+            (Tag(0x0008, 0x0060), VR::CS, "RTDOSE"),
+            (Tag(0x0020, 0x0032), VR::DS, "10\\20\\-30"),
+            (Tag(0x3004, 0x0002), VR::CS, "GY"),
+            (Tag(0x3004, 0x000c), VR::DS, offsets),
+            (Tag(0x3004, 0x000e), VR::DS, "0.002"),
+        ] {
+            obj.put_str(tag, vr, value);
+        }
+        obj.put_str(Tag(0x0008, 0x0018), VR::UI, format!("1.2.3.4.5.{instance}"));
+        obj.remove_element(Tag(0x0018, 0x0050));
+        obj
+    }
+
+    #[test]
+    fn a_dose_in_one_file_has_its_planes_and_its_values_in_gray() {
+        // The planes from the lowest: their first pixel, and the distance between them.
+        for (offsets, orientation, expected) in [
+            (
+                "0\\5\\10\\15",
+                "1\\0\\0\\0\\1\\0",
+                Some(([10., 20., -30.], 5.)),
+            ),
+            (
+                "-30\\-25\\-20\\-15",
+                "1\\0\\0\\0\\1\\0",
+                Some(([10., 20., -30.], 5.)),
+            ),
+            // Downwards from the first.
+            (
+                "0\\-3\\-6\\-9",
+                "1\\0\\0\\0\\1\\0",
+                Some(([10., 20., -39.], 3.)),
+            ),
+            // Lying prone, and sagittal: along the cross product of rows and columns, which is z and x here.
+            (
+                "0\\5\\10\\15",
+                "-1\\0\\0\\0\\-1\\0",
+                Some(([10., 20., -30.], 5.)),
+            ),
+            (
+                "0\\2\\4\\6",
+                "0\\1\\0\\0\\0\\1",
+                Some(([10., 20., -30.], 2.)),
+            ),
+            // What says nothing certain: neither 0 nor the z of the first plane first; that z in a grid along other
+            // axes; planes there and back, planes twice, and fewer distances than planes.
+            ("7\\12\\17\\22", "1\\0\\0\\0\\1\\0", None),
+            ("-30\\-25\\-20\\-15", "0\\1\\0\\0\\0\\1", None),
+            ("0\\5\\2\\7", "1\\0\\0\\0\\1\\0", None),
+            ("0\\5\\5\\10", "1\\0\\0\\0\\1\\0", None),
+            ("0\\5\\10", "1\\0\\0\\0\\1\\0", None),
+        ] {
+            let mut obj = dose_planes(1, offsets);
+            obj.put_str(Tag(0x0020, 0x0037), VR::DS, orientation);
+            let dir = write_slices(vec![obj]);
+            let imported = import_dir(&dir);
+            let source = &imported.sources[0];
+            let info = &source.info;
+            let placed = info.frame_metadata.iter().all(|frame| frame.position_known);
+            assert_eq!(placed, expected.is_some(), "{offsets} {orientation}");
+            assert_eq!(info.can_reconstruct, expected.is_some());
+            if let Some((origin, step)) = expected {
+                assert_eq!((info.origin, info.spacing[2]), (origin, step), "{offsets}");
+                let volume = crate::decode::decode_volume(source).unwrap();
+                assert!((0..volume.len()).all(|n| (volume.value(n) - 2.).abs() < 1e-6));
+            }
+            // In gray with or without the places.
+            assert_eq!(info.value_unit, "Gy");
+            let frame = crate::decode::decode_frame(source, 2).unwrap();
+            assert!((frame.value(0) - 2.).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn a_dose_is_scaled_only_by_its_own_factor() {
+        for (unit, scaling, rescale, expected) in [
+            ("GY", Some("0.002"), None, ("Gy", 2.)),
+            // Of another dose, not in gray.
+            ("RELATIVE", Some("0.002"), None, ("a.u.", 2.)),
+            ("GY", Some("0.002"), Some("3"), ("Gy", 2.)),
+            // Without a factor the stored values are no doses.
+            ("GY", None, None, ("a.u.", 1000.)),
+            ("GY", Some("0"), None, ("a.u.", 1000.)),
+            ("GY", Some(""), None, ("a.u.", 1000.)),
+            ("GY", None, Some("3"), ("a.u.", 3000.)),
+        ] {
+            let mut obj = dose_planes(1, "0\\5\\10\\15");
+            obj.put_str(Tag(0x3004, 0x0002), VR::CS, unit);
+            match scaling {
+                Some(scaling) => drop(obj.put_str(Tag(0x3004, 0x000e), VR::DS, scaling)),
+                None => drop(obj.take_element(Tag(0x3004, 0x000e))),
+            }
+            if let Some(slope) = rescale {
+                obj.put(ds(Tag(0x0028, 0x1053), slope));
+                obj.put(ds(Tag(0x0028, 0x1052), "0"));
+            }
+            let dir = write_slices(vec![obj]);
+            let imported = import_dir(&dir);
+            let source = &imported.sources[0];
+            let volume = crate::decode::decode_volume(source).unwrap();
+            assert_eq!(source.info.value_unit, expected.0, "{unit} {scaling:?}");
+            assert!((volume.value(0) - expected.1).abs() < 1e-4);
+        }
+        // The same elements in an image that is no dose say nothing.
+        let mut obj = dose_planes(1, "0\\5\\10\\15");
+        obj.put_str(Tag(0x0008, 0x0016), VR::UI, "1.2.840.10008.5.1.4.1.1.4.1");
+        let dir = write_slices(vec![obj]);
+        let info = &import_dir(&dir).sources[0].info;
+        assert_eq!(info.value_unit, "a.u.");
+        assert!(!info.frame_metadata[0].position_known);
+    }
+
+    #[test]
+    fn a_dose_within_one_gray_is_shown_over_its_own_range() {
+        let mut obj = dose_planes(1, "0\\5\\10\\15");
+        obj.put(DataElement::new(
+            Tag(0x7fe0, 0x0010),
+            VR::OW,
+            PrimitiveValue::U16([100, 200, 300, 400].repeat(4).into()),
+        ));
+        let dir = write_slices(vec![obj]);
+        let imported = import_dir(&dir);
+        let info = &imported.sources[0].info;
+        assert!(info.window_from_pixels);
+        // 0.2 to 0.8 Gy.
+        assert_eq!(info.voi_function, Some("LINEAR_EXACT"));
+        assert!((info.window_center - 0.5).abs() < 1e-3);
+        assert!((info.window_width - 0.6).abs() < 1e-3);
+        // Automatic and full range, as the reader asks for them on a frame, are such windows too.
+        for automatic in [false, true] {
+            let volume = crate::decode::decode_volume(&imported.sources[0]).unwrap();
+            let request = serde_json::json!({
+                "frame": { "index": 0, "sopInstanceUid": "1.2.3.4.5.1", "sourceFrameNumber": 1 },
+                "plane": null,
+                "automatic": automatic
+            });
+            let window = serde_json::from_value(request).unwrap();
+            let window = crate::window::calculate(&imported.sources[0], &volume, &window).unwrap();
+            let number = |name: &str| window[name].as_f64().unwrap();
+            assert!((number("windowCenter") - 0.5).abs() < 0.01, "{window}");
+            assert!((number("windowWidth") - 0.6).abs() < 0.02, "{window}");
+            assert_eq!(window["exactWindow"], true);
+        }
+    }
+
+    #[test]
+    fn a_window_or_lut_stored_with_a_dose_is_not_used_for_its_scaled_values() {
+        for lut in [false, true] {
+            let mut obj = dose_planes(1, "0\\5\\10\\15");
+            if lut {
+                let mut item = InMemDicomObject::new_empty();
+                item.put(DataElement::new(
+                    Tag(0x0028, 0x3002),
+                    VR::US,
+                    PrimitiveValue::U16([2, 1000, 16].as_slice().into()),
+                ));
+                item.put(DataElement::new(
+                    Tag(0x0028, 0x3006),
+                    VR::US,
+                    PrimitiveValue::U16([0, 65535].as_slice().into()),
+                ));
+                obj.put(DataElement::new(
+                    Tag(0x0028, 0x3010),
+                    VR::SQ,
+                    dicom_core::value::DataSetSequence::from(vec![item]),
+                ));
+            } else {
+                obj.put(ds(Tag(0x0028, 0x1050), "500"));
+                obj.put(ds(Tag(0x0028, 0x1051), "1000"));
+            }
+            let window = |obj: &InMemDicomObject| {
+                let dir = write_slices(vec![obj.clone()]);
+                let info = import_dir(&dir).sources[0].info.clone();
+                let lut = info.frame_metadata[0].voi_lut.is_some();
+                (info.window_from_pixels, info.window_center, lut)
+            };
+            // Every voxel is 2 Gy.
+            assert_eq!(window(&obj), (true, 2., false));
+            // Without the factor the values are the stored ones, and so is the window.
+            obj.take_element(Tag(0x3004, 0x000e)).unwrap();
+            let (measured, center, has_lut) = window(&obj);
+            assert_eq!((measured, has_lut), (false, lut));
+            assert!(center >= 500.);
+        }
+    }
+
+    #[test]
+    fn doses_of_one_series_on_one_grid_are_volumes_of_their_own() {
+        let doses = [1, 2].map(|instance| dose_planes(instance, "0\\5\\10\\15"));
+        let dir = write_slices(doses.into());
+        let imported = import_dir(&dir);
+        assert_eq!(imported.sources.len(), 2);
+        for source in &imported.sources {
+            assert_eq!(source.info.dimensions, [2, 2, 4]);
+            assert!(source.info.can_reconstruct);
+        }
+        // One plane to a file, each with its own factor: one volume.
+        let planes = (0..4).map(|n| {
+            let mut obj = dose_planes(n, "0");
+            obj.put_str(Tag(0x0028, 0x0008), VR::IS, "1");
+            obj.put_str(Tag(0x0020, 0x0032), VR::DS, format!("0\\0\\{n}"));
+            obj.put_str(Tag(0x3004, 0x000e), VR::DS, format!("0.00{}", n + 1));
+            obj.put(DataElement::new(
+                Tag(0x7fe0, 0x0010),
+                VR::OW,
+                PrimitiveValue::U16(vec![1000; 4].into()),
+            ));
+            obj
+        });
+        let dir = write_slices(planes.collect());
+        let imported = import_dir(&dir);
+        assert_eq!(imported.sources.len(), 1);
+        let volume = crate::decode::decode_volume(&imported.sources[0]).unwrap();
+        for plane in 0..4 {
+            assert!((volume.value(plane * 4) - (plane + 1) as f64).abs() < 1e-6);
+        }
     }
 }
