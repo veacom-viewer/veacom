@@ -1,7 +1,7 @@
 import { sampleSeries } from '../api';
 import { t } from '../i18n';
 import type { Annotation, Series, SuvNormalization, Vec3, ViewState, Volume } from '../model';
-import { annotationSourceIndex, planePoints, roiPlane, voxelPlane, type RoiStatistics } from './annotations';
+import { annotationSourceIndex, measuredSeries, planePoints, roiPlane, voxelPlane, type RoiStatistics } from './annotations';
 import { isProjection, sourceFrameSeries, windowPlane, type WindowPlane } from './geometry';
 import { usesSourceFrames } from './viewState';
 
@@ -34,7 +34,7 @@ export async function measureSourceRegion(annotation: Annotation, volume: Volume
   if ((volume.sourceFrameIndex !== undefined && volume.sourceFrameIndex !== index)
     || !['rectangle', 'ellipse', 'polygon'].includes(annotation.type) || series.components === 3) return null;
   if (annotation.mode === 'source' && index === null) return null;
-  const film = index === null ? series : sourceFrameSeries(series, index);
+  const film = measuredSeries(annotation.points, index === null ? series : sourceFrameSeries(series, index));
   const plane = roiPlane(annotation, film);
   if (!plane) return null;
   const points = planePoints(plane);

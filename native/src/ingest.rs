@@ -6,7 +6,7 @@ use crate::{
     geometry::{self, FrameGeometry},
     model::{
         AcquisitionMetadata, Frame, FrameMetadata, Gate, PetAcquisition, PhaseHints, PhaseIdentity,
-        Segment, Segmentation, Series, SourceSeries,
+        Segment, Segmentation, Series, SourceSeries, UltrasoundRegions,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -1335,6 +1335,7 @@ fn frame_metadata(
         voi_function: None,
         nm: None,
         projection: None,
+        ultrasound: None,
     }
 }
 
@@ -1370,47 +1371,65 @@ fn valid_orientation(o: [f64; 6]) -> bool {
         && (o[0] * o[3] + o[1] * o[4] + o[2] * o[5]).abs() <= 1.0e-4
 }
 
-fn ultrasound_spacing(obj: &InMemDicomObject, rows: usize, columns: usize) -> Option<[f64; 2]> {
+/// Where on an ultrasound image its millimetres hold, and the one scale its 2D regions share. None where the file
+/// describes no 2D or trace region. A viewer draws an image at one scale: where the 2D regions give none or more than
+/// one, or a box cannot be read, no part of the image is in millimetres, whatever its Pixel Spacing says.
+fn ultrasound_regions(
+    obj: &InMemDicomObject,
+    rows: usize,
+    columns: usize,
+) -> Option<UltrasoundRegions> {
     let regions = obj.get(Tag(0x0018, 0x6011))?.items()?;
-    let mut spacing: Option<[f64; 2]> = None;
-    for region in regions {
-        if number(region, Tag(0x0018, 0x6012)).unwrap_or(1.) != 1. {
-            continue;
-        }
-        if number(region, Tag(0x0018, 0x6024)) != Some(3.)
-            || number(region, Tag(0x0018, 0x6026)) != Some(3.)
-        {
-            return None;
-        }
+    // A box ends at its last column and row; one that ends at the image's size, one further, is held to the image.
+    let location = |region: &InMemDicomObject| -> Option<[u32; 4]> {
+        let x0 = number(region, Tag(0x0018, 0x6018))?;
+        let y0 = number(region, Tag(0x0018, 0x601a))?;
+        let x1 = number(region, Tag(0x0018, 0x601c))?;
+        let y1 = number(region, Tag(0x0018, 0x601e))?;
+        let (width, height) = (columns as f64, rows as f64);
+        (x0 >= 0. && y0 >= 0. && x1 > x0 && y1 > y0 && x1 <= width && y1 <= height)
+            .then(|| [x0, y0, x1.min(width - 1.), y1.min(height - 1.)].map(|end| end as u32))
+    };
+    let scale = |region: &InMemDicomObject| -> Option<[f64; 2]> {
+        let cm = |unit: u16| number(region, Tag(0x0018, unit)) == Some(3.);
         let x = number(region, Tag(0x0018, 0x602c))?.abs() * 10.;
         let y = number(region, Tag(0x0018, 0x602e))?.abs() * 10.;
-        let x0 = number(region, Tag(0x0018, 0x6018))?;
-        let x1 = number(region, Tag(0x0018, 0x601c))?;
-        let y0 = number(region, Tag(0x0018, 0x601a))?;
-        let y1 = number(region, Tag(0x0018, 0x601e))?;
-        if x <= 0.
-            || y <= 0.
-            || x0 < 0.
-            || y0 < 0.
-            || x1 <= x0
-            || y1 <= y0
-            || x1 >= columns as f64
-            || y1 >= rows as f64
-        {
-            return None;
-        }
-        let candidate = [y, x];
-        if let Some(reference) = spacing {
-            if (0..2).any(|axis| {
-                (reference[axis] - candidate[axis]).abs() > 1e-6_f64.max(reference[axis] * 1e-4)
-            }) {
-                return None;
+        (cm(0x6024) && cm(0x6026) && x > 0. && y > 0.).then_some([y, x])
+    };
+    let mut found = UltrasoundRegions::default();
+    let mut described = false;
+    let mut readable = true;
+    for region in regions {
+        let format = number(region, Tag(0x0018, 0x6012)).unwrap_or(1.);
+        let place = location(region);
+        if format == 1. {
+            match (place, scale(region)) {
+                (Some(place), Some(scale))
+                    if found
+                        .spacing
+                        .is_none_or(|first| crate::geometry::same_spacing(first, scale)) =>
+                {
+                    found.spacing.get_or_insert(scale);
+                    found.scaled.push(place);
+                }
+                _ => readable = false,
+            }
+        } else if matches!(format, 2. ..=4.) {
+            // M-mode, spectral or waveform.
+            match place {
+                Some(place) => found.traces.push(place),
+                None => readable = false,
             }
         } else {
-            spacing = Some(candidate);
+            // Graphics and "none" have no axes that could be taken for the patient's.
+            continue;
         }
+        described = true;
     }
-    spacing
+    if !readable {
+        found = UltrasoundRegions::default();
+    }
+    described.then_some(found)
 }
 fn diffusion(obj: &InMemDicomObject, frame: usize) -> (Option<f64>, Option<[f64; 3]>) {
     let mut b = frame_value(obj, frame, Tag(0x0018, 0x9117), |v| {
@@ -2160,6 +2179,11 @@ fn read_frames_budget(
         None
     };
     let time_dimension = time_dimension(&obj);
+    let ultrasound = if modality == "US" {
+        ultrasound_regions(&obj, rows, columns)
+    } else {
+        None
+    };
     let mut result = Vec::new();
     let mut reserved_per_frame = 0usize;
     for index in 0..frames {
@@ -2188,13 +2212,15 @@ fn read_frames_budget(
         let pixel_spacing = frame_value(&obj, index, Tag(0x0028, 0x9110), |v| {
             numbers(v, Tag(0x0028, 0x0030))
         })
-        .or_else(|| {
-            if modality == "US" {
-                ultrasound_spacing(&obj, rows, columns)
-            } else {
-                None
-            }
-        });
+        .filter(|stored| {
+            // The scale an ultrasound image's own regions give comes before its Pixel Spacing, which the US Image
+            // IODs do not define. Where the two agree the stored value stays as it is.
+            ultrasound
+                .as_ref()
+                .and_then(|regions| regions.spacing)
+                .is_none_or(|scale| crate::geometry::same_spacing(scale, *stored))
+        })
+        .or_else(|| ultrasound.as_ref().and_then(|regions| regions.spacing));
         // A projection radiograph measures with the spacing the DICOM rules give (projection.rs), named with it. A frame
         // placed in the patient by Image Orientation is a cross-section, even of a projection modality (a breast
         // tomosynthesis or XA 3D slice), and keeps its Pixel Spacing as before.
@@ -2533,6 +2559,7 @@ fn read_frames_budget(
         metadata.voi_function = voi_function;
         metadata.nm = camera.as_ref().and_then(|camera| camera.frame(index));
         metadata.projection = projection;
+        metadata.ultrasound = ultrasound.clone();
         metadata.sop_instance_uid = text(&obj, Tag(0x0008, 0x0018));
         metadata.source_frame_number = (frames > 1).then_some(index as u32 + 1);
         if segmentation.is_some() {
@@ -6323,7 +6350,10 @@ mod tests {
             Tag(0x0018, 0x6011),
             vec![us_region(-0.02, 0.03, 3, 1)],
         )]);
-        assert_eq!(ultrasound_spacing(&obj, 32, 64), Some([0.3, 0.2]));
+        let regions = ultrasound_regions(&obj, 32, 64).unwrap();
+        assert_eq!(regions.spacing, Some([0.3, 0.2]));
+        assert_eq!(regions.scaled, [[0, 0, 63, 31]]);
+        assert!(regions.traces.is_empty());
     }
     #[test]
     fn ultrasound_rejects_conflicting_units_spacing_and_region_geometry() {
@@ -6333,13 +6363,22 @@ mod tests {
             vec![us_region(0., 0.03, 3, 1)],
         ] {
             let obj = InMemDicomObject::from_element_iter([sequence(Tag(0x0018, 0x6011), regions)]);
-            assert_eq!(ultrasound_spacing(&obj, 32, 64), None);
+            assert_eq!(
+                ultrasound_regions(&obj, 32, 64),
+                Some(UltrasoundRegions::default())
+            );
         }
         let obj = InMemDicomObject::from_element_iter([sequence(
             Tag(0x0018, 0x6011),
             vec![us_region(0.02, 0.03, 3, 1)],
         )]);
-        assert_eq!(ultrasound_spacing(&obj, 16, 64), None);
+        // The box ends at row 31: on an image of 31 rows that is one further, on a smaller one it is no place on it.
+        let held = ultrasound_regions(&obj, 31, 64).unwrap();
+        assert_eq!(held.scaled, [[0, 0, 63, 30]]);
+        assert_eq!(
+            ultrasound_regions(&obj, 30, 64),
+            Some(UltrasoundRegions::default())
+        );
     }
     #[test]
     fn ultrasound_ignores_spectral_regions_and_requires_tissue_calibration() {
@@ -6347,12 +6386,126 @@ mod tests {
             Tag(0x0018, 0x6011),
             vec![us_region(0.02, 0.03, 3, 1), us_region(10., 20., 4, 3)],
         )]);
-        assert_eq!(ultrasound_spacing(&obj, 32, 64), Some([0.3, 0.2]));
+        let regions = ultrasound_regions(&obj, 32, 64).unwrap();
+        assert_eq!(regions.spacing, Some([0.3, 0.2]));
         let obj = InMemDicomObject::from_element_iter([sequence(
             Tag(0x0018, 0x6011),
             vec![us_region(10., 20., 4, 3)],
         )]);
-        assert_eq!(ultrasound_spacing(&obj, 32, 64), None);
+        let regions = ultrasound_regions(&obj, 32, 64).unwrap();
+        assert_eq!((regions.spacing, regions.scaled.len()), (None, 0));
+        assert_eq!(regions.traces, [[0, 0, 63, 31]]);
+        let obj = InMemDicomObject::from_element_iter([sequence(
+            Tag(0x0018, 0x6011),
+            vec![us_region(0., 0., 0, 5)],
+        )]);
+        assert_eq!(ultrasound_regions(&obj, 32, 64), None);
+    }
+    #[test]
+    fn ultrasound_says_where_its_millimetres_hold() {
+        let at = |mut region: InMemDicomObject, ends: [u32; 4]| {
+            for (element, value) in [0x6018, 0x601a, 0x601c, 0x601e].into_iter().zip(ends) {
+                region.put(DataElement::new(
+                    Tag(0x0018, element),
+                    VR::UL,
+                    dicom_core::PrimitiveValue::from(value),
+                ));
+            }
+            region
+        };
+        let mut obj = metadata_object(2);
+        obj.put_str(Tag(0x0008, 0x0060), VR::CS, "US");
+        obj.remove_element(Tag(0x0028, 0x0030));
+        obj.put(DataElement::new(
+            Tag(0x0028, 0x0010),
+            VR::US,
+            PrimitiveValue::from(40u16),
+        ));
+        obj.put(DataElement::new(
+            Tag(0x0028, 0x0011),
+            VR::US,
+            PrimitiveValue::from(64u16),
+        ));
+        obj.put(DataElement::new(
+            Tag(0x7fe0, 0x0010),
+            VR::OW,
+            PrimitiveValue::U16(vec![0; 2 * 40 * 64].into()),
+        ));
+        obj.put(sequence(
+            Tag(0x0018, 0x6011),
+            vec![
+                at(us_region(0.02, 0.03, 3, 1), [2, 3, 30, 20]),
+                at(us_region(0.02, 0.03, 3, 1), [32, 3, 60, 20]),
+                // An M-mode, a spectral and a waveform region have axes of their own; a grey bar has none.
+                at(us_region(0.01, 0.03, 4, 2), [2, 21, 60, 25]),
+                at(us_region(0.01, 2., 4, 3), [2, 26, 60, 32]),
+                at(us_region(0.01, 1., 4, 4), [2, 33, 60, 38]),
+                at(us_region(0., 0., 0, 5), [61, 3, 63, 20]),
+            ],
+        ));
+        let expected = UltrasoundRegions {
+            spacing: Some([0.3, 0.2]),
+            scaled: vec![[2, 3, 30, 20], [32, 3, 60, 20]],
+            traces: vec![[2, 21, 60, 25], [2, 26, 60, 32], [2, 33, 60, 38]],
+        };
+        assert_eq!(ultrasound_regions(&obj, 40, 64), Some(expected.clone()));
+        let imported = |obj: InMemDicomObject| {
+            let temp = crate::test_dir::tempdir().unwrap();
+            write_metadata(obj, &temp.path().join("ultrasound.dcm"));
+            let sources = import_dir(&temp).sources;
+            assert_eq!(sources.len(), 1);
+            sources[0].info.clone()
+        };
+        // Every frame carries them, also where Pixel Spacing gives the spacing; another modality has none.
+        let info = imported(obj.clone());
+        assert_eq!(info.frame_metadata.len(), 2);
+        for frame in &info.frame_metadata {
+            assert_eq!(frame.ultrasound.as_ref(), Some(&expected));
+            assert_eq!(frame.spacing[..2], [0.2, 0.3]);
+        }
+        obj.put(ds(Tag(0x0028, 0x0030), "0.3\\0.2"));
+        let info = imported(obj.clone());
+        assert_eq!(info.frame_metadata[1].ultrasound.as_ref(), Some(&expected));
+        // The regions' own scale comes before a Pixel Spacing that says another one, or nothing that can be used; one
+        // that agrees stays as the file has it.
+        for (stored, across, down) in [
+            ("1\\1", 0.2, 0.3),
+            ("0.3\\0.21", 0.2, 0.3),
+            ("0\\0", 0.2, 0.3),
+            ("0.30001\\0.20001", 0.20001, 0.30001),
+        ] {
+            let mut other = obj.clone();
+            other.put(ds(Tag(0x0028, 0x0030), stored));
+            let info = imported(other);
+            assert!(info.spacing_known);
+            assert_eq!(info.spacing[..2], [across, down], "{stored}");
+            for frame in &info.frame_metadata {
+                assert_eq!(frame.spacing[..2], [across, down], "{stored}");
+                assert_eq!(frame.ultrasound.as_ref(), Some(&expected));
+            }
+        }
+        let mut other = obj.clone();
+        other.put_str(Tag(0x0008, 0x0060), VR::CS, "MR");
+        assert!(imported(other).frame_metadata[0].ultrasound.is_none());
+        // Pixel Spacing does not make millimetres of what the regions leave without a scale: two scales, a trace
+        // alone, a trace whose place on the image cannot be told.
+        for regions in [
+            vec![
+                at(us_region(0.02, 0.03, 3, 1), [2, 3, 30, 20]),
+                at(us_region(0.04, 0.03, 3, 1), [32, 3, 60, 20]),
+            ],
+            vec![at(us_region(0.01, 0.03, 4, 2), [2, 21, 60, 25])],
+            vec![
+                at(us_region(0.02, 0.03, 3, 1), [0, 0, 63, 39]),
+                at(us_region(0.01, 0.03, 4, 2), [2, 21, 90, 25]),
+            ],
+        ] {
+            obj.put(sequence(Tag(0x0018, 0x6011), regions));
+            let info = imported(obj.clone());
+            assert_eq!(info.frame_metadata[0].spacing[..2], [0.2, 0.3]);
+            let found = info.frame_metadata[0].ultrasound.as_ref().unwrap();
+            assert!(found.scaled.is_empty());
+        }
     }
     #[test]
     fn enhanced_diffusion_uses_each_frame_and_nested_gradients() {

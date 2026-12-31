@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import type { Annotation, PixelArray, Series, Volume } from '../model';
-import { annotationSourceIndex, annotationSummary, formatRoiStatistics, withCalibration } from './annotations';
+import { annotationSourceIndex, annotationSummary, formatRoiStatistics, measuredSeries, withCalibration } from './annotations';
 import { sourceFrameSeries, worldToIndex } from './geometry';
 import { measureSourceRegion } from './nativeMeasurements';
 import { requestSourceRoi } from './roiStatisticsService';
@@ -44,7 +44,7 @@ function createEntry(annotation: Annotation, volume: Volume, locale: Locale): Su
 
     try { return sync(annotationSummary(annotation, volume)); } catch { return sync(t('annotation.unavailable')); }
   }
-  const frame = frameIndex === null ? volume.series : sourceFrameSeries(volume.series, frameIndex);
+  const frame = measuredSeries(annotation.points, frameIndex === null ? volume.series : sourceFrameSeries(volume.series, frameIndex));
   const metadata = frameIndex === null ? undefined : volume.series.frameMetadata?.[frameIndex];
   const key = JSON.stringify([locale, annotation.id, annotation.type, annotation.mode, annotation.plane, annotation.oblique, annotation.points,
     annotation.sourceSopInstanceUid, annotation.sourceFrameNumber, frameIndex, volume.sourceFrameIndex, volume.series.id, volume.series.uid, volume.series.engineGeneration, volume.series.sourceRevision,

@@ -262,6 +262,25 @@ pub struct FrameMetadata {
     /// A projection radiograph: the spacing measurements use and what it means, the side and orientation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub projection: Option<crate::projection::Projection>,
+    /// An ultrasound image whose file describes its regions: where on the image its millimetres hold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ultrasound: Option<UltrasoundRegions>,
+}
+
+/// Where on an ultrasound image its millimetres hold (US Region Calibration, PS3.3 C.8.5.5). Each region is
+/// calibrated for itself: nothing is said of the image between them. A box is a region's first and last column and
+/// row, [x0, y0, x1, y1], counted from 0 and both included.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UltrasoundRegions {
+    /// Row then column spacing in mm, the same in every box of `scaled`.
+    #[serde(skip)]
+    pub spacing: Option<[f64; 2]>,
+    /// The 2D regions, in cm both ways. Empty where no part of the image has millimetres.
+    pub scaled: Vec<[u32; 4]>,
+    /// The M-mode, spectral and waveform regions: their axes are time, velocity or a signal, not the patient.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub traces: Vec<[u32; 4]>,
 }
 
 /// What a gamma camera (NM) frame is, from the vectors its file's Frame Increment Pointer names (PS3.3 C.8.4.8). The
@@ -852,6 +871,20 @@ impl FrameMetadata {
             total += optional_str_bound("bodyPart", &projection.body_part);
             total += optional_str_bound("viewPosition", &projection.view_position);
         }
+        if let Some(regions) = &self.ultrasound {
+            let boxes = |boxes: &[[u32; 4]]| {
+                2 + boxes
+                    .iter()
+                    .map(|ends| 6 + ends.iter().map(|n| uint_len(u64::from(*n))).sum::<usize>())
+                    .sum::<usize>()
+            };
+            total += field_key_bytes("ultrasound")
+                + 1
+                + field_key_bytes("scaled")
+                + boxes(&regions.scaled)
+                + field_key_bytes("traces")
+                + boxes(&regions.traces);
+        }
         total
     }
 }
@@ -1280,6 +1313,11 @@ mod tests {
                 view_position: "PA".into(),
                 ignored_magnification: None,
             }),
+            ultrasound: Some(UltrasoundRegions {
+                spacing: Some([0.3, 0.2]),
+                scaled: vec![[0, 0, 639, 300], [1000, 1000, 100_000, 100_000]],
+                traces: vec![[0, 301, 639, 479]],
+            }),
         };
         assert!(
             populated_frame.estimated_serialized_bytes()
@@ -1429,6 +1467,7 @@ mod tests {
             voi_function: None,
             nm: None,
             projection: None,
+            ultrasound: None,
         };
         let typical_ct_series = Series {
             id: "1.2.826.0.1.3680043.8.498.100".into(),

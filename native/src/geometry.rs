@@ -103,7 +103,7 @@ fn matrix(i: [f64; 3], j: [f64; 3], k: [f64; 3]) -> [f64; 9] {
     [i[0], j[0], k[0], i[1], j[1], k[1], i[2], j[2], k[2]]
 }
 
-fn same_spacing(a: [f64; 2], b: [f64; 2]) -> bool {
+pub(crate) fn same_spacing(a: [f64; 2], b: [f64; 2]) -> bool {
     (0..2).all(|axis| (a[axis] - b[axis]).abs() <= 1.0e-6_f64.max(a[axis] * 1.0e-4))
 }
 
