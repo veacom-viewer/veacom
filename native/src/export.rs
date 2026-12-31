@@ -492,12 +492,7 @@ fn value(obj: &InMemDicomObject, tag: Tag) -> String {
 }
 
 fn uses_private_pet_calibration(obj: &InMemDicomObject) -> bool {
-    value(obj, Tag(0x0008, 0x0060)) == "PT"
-        && matches!(value(obj, Tag(0x0054, 0x1001)).as_str(), "CNTS" | "BQML")
-        && obj
-            .get(Tag(0x7053, 0x1000))
-            .and_then(|element| element.to_float64().ok())
-            .is_some_and(|factor| factor > 0.)
+    value(obj, Tag(0x0008, 0x0060)) == "PT" && crate::ingest::philips_count_factor(obj).is_some()
 }
 
 #[derive(Default)]
@@ -1794,7 +1789,7 @@ mod tests {
         fixture(&source, "2.25.401");
         let mut obj = open_file(&source).unwrap();
         obj.put_str(Tag(0x0008, 0x0060), VR::CS, "PT");
-        obj.put_str(Tag(0x0054, 0x1001), VR::CS, "BQML");
+        obj.put_str(Tag(0x0054, 0x1001), VR::CS, "CNTS");
         obj.put_str(Tag(0x7053, 0x0010), VR::LO, "Philips PET Private Group");
         obj.put_str(Tag(0x7053, 0x1000), VR::DS, "0.0025");
         obj.write_to_file(&source).unwrap();
@@ -1820,6 +1815,13 @@ mod tests {
             fs::read(&source).unwrap(),
             fs::read(Path::new(&result.directory).join("DICOM/IM000001")).unwrap()
         );
+        // In Bq/ml the SUV comes from weight and dose, which the cleanup keeps: the factor may go.
+        obj.put_str(Tag(0x0054, 0x1001), VR::CS, "BQML");
+        obj.write_to_file(&source).unwrap();
+        opts.anonymize = true;
+        let result = export_series(std::slice::from_ref(&source), &opts).unwrap();
+        let cleaned = open_file(Path::new(&result.directory).join("DICOM/IM000001")).unwrap();
+        assert!(cleaned.get(Tag(0x7053, 0x1000)).is_none());
     }
 
     #[test]

@@ -5397,6 +5397,19 @@ fn elapsed_from_injection(
     (seconds >= 0.).then_some(seconds)
 }
 
+/// Philips' own SUVbw for each count, for a PET whose Units are CNTS (QIBA's pseudo-code, and Philips' conformance
+/// statements). The block is looked up by its private creator: another maker's element at the same number is no SUV
+/// factor. A series in Bq/ml takes its SUV from weight and dose, whatever this element holds.
+pub(crate) fn philips_count_factor(obj: &InMemDicomObject) -> Option<f64> {
+    if text(obj, Tag(0x0054, 0x1001)) != "CNTS" {
+        return None;
+    }
+    private_text(obj, 0x7053, "Philips PET Private Group", 0x00)?
+        .parse::<f64>()
+        .ok()
+        .filter(|factor| factor.is_finite() && *factor > 0.)
+}
+
 fn suv_factor(obj: &InMemDicomObject) -> (Option<SuvFactors>, Vec<crate::message::Note>) {
     // QIBA: SUV only from images corrected for attenuation and decay. An empty Corrected Image is not held against a
     // file; one that lists its corrections without ATTN or DECY (a non-attenuation-corrected series) gets none.
@@ -5439,9 +5452,7 @@ fn suv_factor(obj: &InMemDicomObject) -> (Option<SuvFactors>, Vec<crate::message
         };
         return (Some(factors), Vec::new());
     }
-    if matches!(units.as_str(), "CNTS" | "BQML")
-        && let Some(factor) = number(obj, Tag(0x7053, 0x1000)).filter(|v| *v > 0.)
-    {
+    if let Some(factor) = philips_count_factor(obj) {
         return (Some(with_body(factor)), Vec::new());
     }
     if units != "BQML" {
@@ -6453,6 +6464,67 @@ mod tests {
         assert!((suv_factor(&obj).0.unwrap().bw - 0.0007).abs() < 1e-12);
         obj.put_str(Tag(0x0054, 0x1102), VR::CS, "NONE");
         assert!(suv_factor(&obj).0.is_none());
+    }
+    #[test]
+    fn a_philips_factor_scales_counts_under_its_own_private_creator() {
+        let codes = |notes: Vec<crate::message::Note>| -> Vec<&'static str> {
+            notes.iter().map(|note| note.code).collect()
+        };
+        let mut obj = InMemDicomObject::from_element_iter([
+            DataElement::new(Tag(0x0054, 0x1001), VR::CS, "CNTS"),
+            DataElement::new(Tag(0x7053, 0x0010), VR::LO, "Philips PET Private Group"),
+            DataElement::new(Tag(0x7053, 0x1000), VR::DS, "0.0007"),
+        ]);
+        let factor = |obj: &InMemDicomObject| suv_factor(obj).0.map(|factors| factors.bw);
+        assert_eq!(factor(&obj), Some(0.0007));
+        // A file without value types (Implicit VR) gives private elements as bytes: they are still its digits.
+        obj.put(DataElement::new(
+            Tag(0x7053, 0x1000),
+            VR::UN,
+            PrimitiveValue::U8(b"0.0007".as_slice().into()),
+        ));
+        assert_eq!(factor(&obj), Some(0.0007));
+        // Philips writes 0 where counts cannot become an SUV.
+        for unusable in ["0.0", "-1", "", "NaN", "inf"] {
+            obj.put_str(Tag(0x7053, 0x1000), VR::DS, unusable);
+            assert_eq!(factor(&obj), None, "{unusable}");
+        }
+        obj.put_str(Tag(0x7053, 0x1000), VR::DS, "0.0007");
+        // The same number under another maker's name, or under none, says nothing about SUV.
+        obj.put_str(Tag(0x7053, 0x0010), VR::LO, "ANOTHER MAKER 01");
+        let (factors, notes) = suv_factor(&obj);
+        assert_eq!(
+            (factors, codes(notes)),
+            (None, vec!["series.suvNotCalibrated"])
+        );
+        obj.remove_element(Tag(0x7053, 0x0010));
+        assert_eq!(factor(&obj), None);
+        // The creator may reserve another block of the group.
+        obj.put_str(Tag(0x7053, 0x0011), VR::LO, "Philips PET Private Group");
+        assert_eq!(factor(&obj), None);
+        obj.put_str(Tag(0x7053, 0x1100), VR::DS, "0.0009");
+        assert_eq!(factor(&obj), Some(0.0009));
+    }
+    #[test]
+    fn bq_per_ml_takes_its_suv_from_weight_and_dose_beside_a_philips_factor() {
+        let drug = InMemDicomObject::from_element_iter([
+            DataElement::new(Tag(0x0018, 0x1074), VR::DS, "100000000"),
+            DataElement::new(Tag(0x0018, 0x1075), VR::DS, "3600"),
+        ]);
+        let mut obj = InMemDicomObject::from_element_iter([
+            DataElement::new(Tag(0x0054, 0x1001), VR::CS, "BQML"),
+            DataElement::new(Tag(0x0054, 0x1102), VR::CS, "ADMIN"),
+            DataElement::new(Tag(0x0010, 0x1030), VR::DS, "70"),
+            DataElement::new(Tag(0x7053, 0x0010), VR::LO, "Philips PET Private Group"),
+            DataElement::new(Tag(0x7053, 0x1000), VR::DS, "0.0025"),
+            sequence(Tag(0x0054, 0x0016), vec![drug]),
+        ]);
+        assert!((suv_factor(&obj).0.unwrap().bw - 0.0007).abs() < 1e-12);
+        // Without them there is no SUV, and the series says why.
+        obj.remove_element(Tag(0x0010, 0x1030));
+        let (factors, notes) = suv_factor(&obj);
+        assert!(factors.is_none());
+        assert_eq!(notes[0].code, "series.suvIncomplete");
     }
     /// A START-corrected PET whose series was made days after the scan: injected at 10:00 (time only), scanned
     /// from 11:00, this bed acquired at 11:10 on 1 January, Series Date and Time 5 January 13:00. Its SUV factor is
